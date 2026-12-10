@@ -206,11 +206,17 @@ func (s *Scope) finalize(deadline time.Time) error {
 	}
 
 	// Children detach themselves from this list when their disposal
-	// completes; a stuck child stays registered for the retry. A child's
+	// completes; a stuck child stays registered for the retry. A child
+	// whose disposal has not begun is skipped: its body may still be
+	// running, and finalizing it here would run its cleanups under live
+	// work and again at its own disposal. A child's
 	// failure does not stop the drain: this scope's own operations have
 	// already been asked to stop and joined.
 	var childErr error
 	for i := len(s.closingChildren) - 1; i >= 0; i-- {
+		if !s.closingChildren[i].closing {
+			continue
+		}
 		if err := s.closingChildren[i].finalize(deadline); err != nil {
 			childErr = joinErr(childErr, err)
 		}

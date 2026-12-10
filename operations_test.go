@@ -839,7 +839,6 @@ func TestWaitPrefersCompletion(t *testing.T) {
 // a capture whose invocation has returned routes to the state.
 func TestDisposalInsideLiveCaptureKeepsSinkRouting(t *testing.T) {
 	h := newOperationHarness(t)
-	mustRegister(t, h, "wait", script.Wait())
 	mustRegister(t, h, "emitter", script.Command(
 		script.CmdUsage{Summary: "emit output in the background", Async: true},
 		func(inv *script.Invocation) (script.Task, error) {
@@ -862,16 +861,20 @@ func TestDisposalInsideLiveCaptureKeepsSinkRouting(t *testing.T) {
 			return nil, res.Err
 		}))
 
-	h.run(t, "supervise\n")
+	out := h.run(t, "supervise\n")
 	if want := "captured:emitted\n"; !slices.Contains(h.log, want) {
 		t.Errorf("log = %q; want the live capture to carry the output", h.log)
 	}
-	if h.state.Stdout() != "" {
-		t.Errorf("stdout buffer = %q; want it untouched by the capture", h.state.Stdout())
+	// The output went to the capture: it is not routed to the state's log.
+	if strings.Contains(out, "[stdout]") {
+		t.Errorf("transcript = %q; want no state routing while the capture is live", out)
 	}
 	var log bytes.Buffer
 	if err := h.state.CloseAndWait(&log); err != nil {
 		t.Fatalf("close: %v", err)
+	}
+	if strings.Contains(log.String(), "emitted") {
+		t.Errorf("log = %q; want no re-routed output at the disposal", log.String())
 	}
 }
 
@@ -1045,6 +1048,97 @@ func TestStaleInvocationCannotRegisterOperations(t *testing.T) {
 	var log bytes.Buffer
 	if err := h.state.CloseAndWait(&log); err != nil {
 		t.Fatalf("close: %v", err)
+	}
+}
+
+// TestCloseAndWaitInsideOpenScope pins that a disposal begun while a scope's
+// body is still running skips that scope: its cleanups run exactly once, at
+// its own disposal after the body returns — not under live work and again
+// at the deferred disposal.
+func TestCloseAndWaitInsideOpenScope(t *testing.T) {
+	h := newOperationHarness(t)
+	bodyLive := false
+	mustRegister(t, h, "teardown", script.Command(
+		script.CmdUsage{Summary: "tear the execution down inside an open scope"},
+		func(inv *script.Invocation) (script.Task, error) {
+			return nil, inv.InScope(func(s *script.Scope) error {
+				bodyLive = true
+				defer func() { bodyLive = false }()
+				if err := s.OnCleanup(func(context.Context) error {
+					h.appendLog(fmt.Sprintf("cleanup bodyLive=%v", bodyLive))
+					return nil
+				}); err != nil {
+					return err
+				}
+				return inv.State.CloseAndWait(io.Discard)
+			})
+		}))
+
+	var log bytes.Buffer
+	// Tearing the execution down inside the script cancels the state's
+	// context: Execute reports it after the statement, and the disposal
+	// stays clean.
+	err := h.engine.Execute(h.state, "script.txt", bufio.NewReader(strings.NewReader("teardown\n")), &log)
+	if err == nil || !strings.Contains(err.Error(), "context canceled") {
+		t.Fatalf("execute error = %v; want the state cancellation reported", err)
+	}
+	if err := h.state.CloseAndWait(&log); err != nil {
+		t.Fatalf("close: %v", err)
+	}
+	if want := "cleanup bodyLive=false"; !slices.Contains(h.log, want) || len(h.log) != 1 {
+		t.Errorf("log = %q; want exactly one cleanup, run after the body returned", h.log)
+	}
+}
+
+// TestCaptureClosedOnPanic pins that a capture closes even when the captured
+// dispatch panics: an operation started under it is collected at the
+// disposal with its output routed to the state, not dropped into the dead
+// capture.
+func TestCaptureClosedOnPanic(t *testing.T) {
+	h := newOperationHarness(t)
+	mustRegister(t, h, "emitter", script.Command(
+		script.CmdUsage{Summary: "emit output in the background", Async: true},
+		func(inv *script.Invocation) (script.Task, error) {
+			return func(context.Context) (string, string, error) {
+				return "emitted\n", "", nil
+			}, nil
+		}))
+	mustRegister(t, h, "paniccap", script.Command(
+		script.CmdUsage{Summary: "capture a nested execution that panics"},
+		func(inv *script.Invocation) (script.Task, error) {
+			func() {
+				defer func() {
+					if r := recover(); r != nil {
+						h.appendLog("recovered")
+					}
+				}()
+				_ = inv.Invoke(script.Call{Name: "innerpanic", CaptureOutput: true})
+			}()
+			return nil, nil
+		}))
+	mustRegister(t, h, "innerpanic", script.Command(
+		script.CmdUsage{Summary: "start an emitter and panic"},
+		func(inv *script.Invocation) (script.Task, error) {
+			if err := inv.Invoke(script.Call{Name: "emitter", Background: true, OperationName: "c"}).Err; err != nil {
+				return nil, err
+			}
+			panic("captured explosion")
+		}))
+
+	var log bytes.Buffer
+	if err := h.engine.Execute(h.state, "script.txt", bufio.NewReader(strings.NewReader("paniccap\n")), &log); err != nil {
+		t.Fatalf("execute: %v", err)
+	}
+	if !slices.Contains(h.log, "recovered") {
+		t.Errorf("log = %q; want the handler's recovery recorded", h.log)
+	}
+	if err := h.state.CloseAndWait(&log); err != nil {
+		t.Fatalf("close: %v", err)
+	}
+	for _, want := range []string{"[stdout]", "emitted\n"} {
+		if !strings.Contains(log.String(), want) {
+			t.Errorf("log = %q; want it to contain %q", log.String(), want)
+		}
 	}
 }
 

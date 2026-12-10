@@ -336,9 +336,10 @@ func (inv *Invocation) waitOperations(names []string) error {
 		scope = inv.State.root
 	}
 	s := inv.State
-	// A capture opened by an enclosing invocation holds the collected
-	// output; the state's buffers are left untouched in that case.
-	route := inv.sink == nil
+	// A live capture holds the collected output; a closed one — the
+	// capturing invocation has returned, or a stale retained invocation
+	// collected after it — routes to the state like no capture at all.
+	route := inv.sink == nil || inv.sink.closed
 
 	var stdouts, stderrs []string
 	var evalErrs error

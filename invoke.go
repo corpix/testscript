@@ -246,14 +246,17 @@ func (inv *Invocation) Invoke(call Call) Result {
 		background: call.Background,
 		opName:     call.OperationName,
 	}
+	if call.CaptureOutput {
+		// The capture closes when this invocation returns — normally or
+		// through a panic — so output collected later routes to the state.
+		defer func() { f.sink.closed = true }()
+	}
 	res := inv.engine.dispatch(inv.State, st, f)
 	if call.CaptureOutput {
 		// The frame opened a fresh capture: report the whole subtree's
-		// accumulated output, not just the head command's. The capture is
-		// closed now: output collected later routes to the state.
+		// accumulated output, not just the head command's.
 		res.Stdout = f.sink.stdout.String()
 		res.Stderr = f.sink.stderr.String()
-		f.sink.closed = true
 	}
 	return res
 }
@@ -406,10 +409,10 @@ func (inv *Invocation) run(impl Cmd) Result {
 
 	s := inv.State
 	stdout, stderr, waitErr := task(inv.ctx)
-	if inv.sink != nil {
-		// A capture opened by this invocation or by an enclosing one holds
-		// the output; engine diagnostics the command wrote to the state log
-		// stay there.
+	if inv.sink != nil && !inv.sink.closed {
+		// A live capture opened by this invocation or by an enclosing one
+		// holds the output; engine diagnostics the command wrote to the
+		// state log stay there.
 		inv.sink.stdout.WriteString(stdout)
 		inv.sink.stderr.WriteString(stderr)
 	} else {
