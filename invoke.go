@@ -42,6 +42,19 @@ type Invocation struct {
 	// ctx is the context governing this invocation: the state's base
 	// context, or a context derived from it for this invocation.
 	ctx context.Context
+
+	// scope is the scope the invocation runs in, or nil when it resolves
+	// directly against the engine-level registry.
+	scope *Scope
+}
+
+// Value returns the value stored under key in the invocation's scope chain.
+// Invocations outside any scope report nothing.
+func (inv *Invocation) Value(key any) (any, bool) {
+	if inv.scope == nil {
+		return nil, false
+	}
+	return inv.scope.Value(key)
 }
 
 // Context returns the context governing this invocation: the state's base
@@ -155,6 +168,7 @@ func (inv *Invocation) Invoke(call Call) Result {
 type frame struct {
 	ctx     context.Context
 	cancel  context.CancelFunc
+	scope   *Scope
 	capture bool
 }
 
@@ -200,11 +214,14 @@ func (e *Engine) dispatch(s *State, st *stmt, f *frame) Result {
 		stmt:   st,
 		ctx:    s.ctx,
 	}
-	if f != nil && f.ctx != nil {
-		inv.ctx = f.ctx
+	if f != nil {
+		if f.ctx != nil {
+			inv.ctx = f.ctx
+		}
+		inv.scope = f.scope
 	}
 
-	if impl := e.lookupCmd(st.name); impl != nil {
+	if impl := e.resolve(st.name, inv.scope); impl != nil {
 		// Determine which arguments the command interprets as regular
 		// expressions, then expand variables in the arguments.
 		var regexpArgs []int

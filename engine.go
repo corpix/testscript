@@ -382,9 +382,14 @@ func (e *Engine) ListCmds(w io.Writer, verbose bool, names ...string) error {
 	if names == nil {
 		names = e.cmdNames()
 	}
+	return e.listCmds(w, verbose, e.lookupCmd, names)
+}
 
+// listCmds renders commands resolved through lookup, so callers can list
+// effective scope bindings instead of the engine registry.
+func (e *Engine) listCmds(w io.Writer, verbose bool, lookup func(string) Cmd, names []string) error {
 	for _, name := range names {
-		cmd := e.lookupCmd(name)
+		cmd := lookup(name)
 		if cmd == nil {
 			return fmt.Errorf("unknown command %q", name)
 		}

@@ -760,7 +760,21 @@ func Help() Cmd {
 				if len(args) == 0 {
 					out.WriteString("\ncommands:\n\n")
 				}
-				if err := inv.engine.ListCmds(out, verbose, cmds...); err != nil {
+				// resolve through the invocation's scope chain, so help
+				// describes the bindings this invocation actually sees
+				resolve := func(name string) Cmd {
+					if inv.scope != nil {
+						if cmd, ok := inv.scope.Lookup(name); ok {
+							return cmd
+						}
+					}
+					return inv.engine.lookupCmd(name)
+				}
+				names := cmds
+				if names == nil && inv.scope != nil {
+					names = inv.scope.Names()
+				}
+				if err := inv.engine.listCmds(out, verbose, resolve, names); err != nil {
 					return nil, Usage(err)
 				}
 			}
