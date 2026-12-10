@@ -134,7 +134,8 @@ type Call struct {
 	Background bool
 
 	// OperationName names the operation started by a background call. A name
-	// held by an unfinished operation in the same scope is a collision.
+	// held by an unfinished operation anywhere in the scope chain is a
+	// collision.
 	OperationName string
 
 	// Args are the command's arguments, unexpanded.

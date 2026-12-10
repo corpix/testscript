@@ -164,8 +164,9 @@ func (op *Operation) resultErr() error {
 		return op.err
 	}
 	switch cause := context.Cause(op.ctx); cause {
-	case nil:
-		// the operation reported context.Canceled on its own
+	case nil, context.Canceled:
+		// The operation ended on its own: a nil result stays nil, and a
+		// self-reported context.Canceled stands without a cause attribution.
 		return op.err
 	case errCanceledByRequest:
 		return nil
@@ -183,6 +184,7 @@ func (op *Operation) resultErr() error {
 // operation is complete: its context is canceled and its result is
 // published.
 func (op *Operation) start(task Task) {
+	op.started = true
 	go func() {
 		defer func() {
 			// A panicking task becomes an engine-classified failure; the
@@ -204,8 +206,15 @@ func (op *Operation) start(task Task) {
 // context values and effective deadline under owner-controlled cancellation.
 func (s *Scope) claimOperation(name string, inv *Invocation) (*Operation, error) {
 	if name != "" {
-		if s.lookupOperation(name) != nil {
-			return nil, internal(fmt.Errorf("operation name %q is already used by an unfinished operation", name))
+		if holder := s.lookupOperation(name); holder != nil {
+			if holder.started {
+				// A started operation keeps its name: starting another under
+				// the same name anywhere in the scope chain is a collision.
+				return nil, internal(fmt.Errorf("operation name %q is already used by an unfinished operation", name))
+			}
+			// An unstarted claim belongs to a delegating caller: transfer the
+			// name to the nested operation.
+			holder.scope.releaseClaim(holder)
 		}
 	}
 	op := &Operation{
@@ -254,6 +263,16 @@ func (op *Operation) release() {
 	}
 }
 
+// releaseClaim drops an unstarted operation's name reservation: the claim
+// was transferred to a nested operation.
+func (s *Scope) releaseClaim(op *Operation) {
+	if op.name != "" {
+		if cur, ok := s.byName[op.name]; ok && cur == op {
+			delete(s.byName, op.name)
+		}
+	}
+}
+
 // lookupOperation resolves name through the scope chain, innermost first.
 func (s *Scope) lookupOperation(name string) *Operation {
 	if name == "" {
@@ -292,16 +311,21 @@ func (inv *Invocation) waitOperations(names []string) error {
 		scope = inv.State.root
 	}
 	s := inv.State
+	// A capture opened by an enclosing invocation holds the collected
+	// output; the state's buffers are left untouched in that case.
+	route := inv.sink == nil
 
 	var stdouts, stderrs []string
 	var evalErrs error
 	join := func(op *Operation) {
 		stdout, stderr, evalErr := inv.collectOperation(op)
-		if stdout != "" {
-			stdouts = append(stdouts, stdout)
-		}
-		if stderr != "" {
-			stderrs = append(stderrs, stderr)
+		if route {
+			if stdout != "" {
+				stdouts = append(stdouts, stdout)
+			}
+			if stderr != "" {
+				stderrs = append(stderrs, stderr)
+			}
 		}
 		evalErrs = joinErr(evalErrs, evalErr)
 	}
@@ -321,10 +345,12 @@ func (inv *Invocation) waitOperations(names []string) error {
 		}
 	}
 
-	// The buffers hold the collected operations' output, exactly as the old
-	// aggregate wait did.
-	s.stdout = strings.Join(stdouts, "")
-	s.stderr = strings.Join(stderrs, "")
+	// Outside a capture the buffers hold the collected operations' output,
+	// exactly as the old aggregate wait did.
+	if route {
+		s.stdout = strings.Join(stdouts, "")
+		s.stderr = strings.Join(stderrs, "")
+	}
 	if evalErrs != nil {
 		return internal(evalErrs)
 	}

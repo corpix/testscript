@@ -46,6 +46,10 @@ type Scope struct {
 	values map[any]any
 	sink   *outputSink
 
+	// origin is the invocation that opened the scope: background intent
+	// delegated through [Scope.Invoke] is marked on it.
+	origin *Invocation
+
 	cleanups []func(context.Context) error
 
 	// operations started in this scope, in start order; named operations are
@@ -83,6 +87,7 @@ func (inv *Invocation) InScope(fn func(*Scope) error) (err error) {
 		engine: inv.engine,
 		state:  inv.State,
 		parent: inv.scope,
+		origin: inv,
 		ctx:    inv.Context(),
 		sink:   inv.sink,
 		file:   inv.stmt.file,
@@ -326,6 +331,11 @@ func (s *Scope) Invoke(call Call) Result {
 	f, err := newFrame(call, s.ctx, s, s.sink)
 	if err != nil {
 		return Result{Err: err}
+	}
+	if call.Background && s.origin != nil {
+		// Background intent delegated through this scope belongs to the
+		// opening invocation: producing no task is its normal outcome.
+		s.origin.delegatedBackground = true
 	}
 	st := &stmt{
 		file:       s.file,
