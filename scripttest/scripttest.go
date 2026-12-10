@@ -101,17 +101,18 @@ func Run(t testing.TB, e *script.Engine, s *script.State, filename string, testS
 		return e.Execute(s, filename, bufio.NewReader(testScript), log)
 	}()
 
-	if skip := (skipError{}); errors.As(err, &skip) {
-		// A skip is a control outcome: failures joined next to it — a cleanup
-		// failure, for one — cannot be absorbed by it and are surfaced here.
-		for _, member := range skipSideFailures(err) {
-			t.Errorf("SKIP left a failure behind: %v", member)
-		}
+	// A skip is a control outcome: only a pure skip — one that carries no
+	// other failure, such as a cleanup failure joined next to it — ends the
+	// script cleanly. An impure skip fails the script with both outcomes
+	// preserved.
+	var skip skipError
+	if errors.As(err, &skip) && pureSkipOutcome(err) {
 		if skip.msg == "" {
 			t.Skip("SKIP")
 		} else {
 			t.Skipf("SKIP: %v", skip.msg)
 		}
+		return
 	}
 	if err != nil {
 		t.Errorf("FAIL: %v", err)
@@ -122,56 +123,27 @@ func Run(t testing.TB, e *script.Engine, s *script.State, filename string, testS
 // a multi-error join that is not the skip outcome itself: the failures a
 // skip cannot absorb. Single-error wrappers are descended but not reported,
 // so a member is reported once, with its full text.
-// skipSideFailures walks the unwrap tree of err and collects the failures a
-// skip cannot absorb: the leaves of multi-error joins that are not the skip
-// outcome itself. A member that carries the skip and nothing else — such as
-// the command frame of a dispatched skip — is not reported.
-func skipSideFailures(err error) []error {
-	var out []error
-	seen := make(map[string]bool)
-	var walk func(error)
-	walk = func(e error) {
-		if e == nil || isPureSkip(e) {
-			return
-		}
-		if joined, ok := e.(interface{ Unwrap() []error }); ok {
-			for _, member := range joined.Unwrap() {
-				walk(member)
-			}
-			return
-		}
-		if u, ok := e.(interface{ Unwrap() error }); ok {
-			walk(u.Unwrap())
-			return
-		}
-		if !seen[e.Error()] {
-			seen[e.Error()] = true
-			out = append(out, e)
-		}
-	}
-	walk(err)
-	return out
-}
-
-// isPureSkip reports whether every leaf of err's unwrap tree is the skip
-// outcome: the error carries nothing besides the skip.
-func isPureSkip(err error) bool {
+// pureSkipOutcome reports whether every leaf of err's unwrap tree is a skip
+// outcome: the error carries nothing besides the skip, so the script can end
+// cleanly. An error that carries a skip together with any other failure is
+// not pure and fails the script.
+func pureSkipOutcome(err error) bool {
 	if err == nil {
 		return true
 	}
 	if joined, ok := err.(interface{ Unwrap() []error }); ok {
 		for _, member := range joined.Unwrap() {
-			if !isPureSkip(member) {
+			if !pureSkipOutcome(member) {
 				return false
 			}
 		}
 		return true
 	}
 	if u, ok := err.(interface{ Unwrap() error }); ok {
-		return isPureSkip(u.Unwrap())
+		return pureSkipOutcome(u.Unwrap())
 	}
-	_, isSkip := err.(skipError)
-	return isSkip
+	var skip skipError
+	return errors.As(err, &skip)
 }
 
 // Skip returns a sentinel error that causes Run to mark the test as skipped.

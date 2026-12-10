@@ -818,23 +818,6 @@ func TestNestedScopes(t *testing.T) {
 	}
 }
 
-// TestCleanupFailureNextToStop pins that a cleanup failure next to a control
-// outcome is reported through the log: the stop still ends the script with a
-// nil error, and the cleanup failure is not silently dropped.
-func TestCleanupFailureNextToStop(t *testing.T) {
-	h := newHarness(t, context.Background(), nil, nil)
-	mustRegister(t, h, "brokenresource", &resourceCmd{h: h, brokenRelease: true})
-
-	transcript := h.run(t, "brokenresource first stop\n")
-
-	if !strings.Contains(transcript, "[scope] cleanup: release failed") {
-		t.Errorf("transcript:\n%s\nwant the cleanup failure reported", transcript)
-	}
-	if !strings.Contains(transcript, "stop") {
-		t.Errorf("transcript:\n%s\nwant the stop", transcript)
-	}
-}
-
 // TestTopLevelHelpListsCommands pins that bare help lists the engine-level
 // commands even when no scope is active.
 func TestTopLevelHelpListsCommands(t *testing.T) {
@@ -845,6 +828,19 @@ func TestTopLevelHelpListsCommands(t *testing.T) {
 	}
 	if !strings.Contains(transcript, "grep [-count=N] [-q] 'pattern'") {
 		t.Errorf("transcript:\n%s\nwant the engine commands listed", transcript)
+	}
+}
+
+// TestStopNextToCleanupFailureFailsTheScript pins that a stop next to a
+// cleanup failure is not a pure control outcome: the script fails with both
+// outcomes preserved instead of stopping cleanly.
+func TestStopNextToCleanupFailureFailsTheScript(t *testing.T) {
+	h := newHarness(t, context.Background(), nil, nil)
+	mustRegister(t, h, "brokenresource", &resourceCmd{h: h, brokenRelease: true})
+
+	err := h.runErr(t, "brokenresource first stop\n")
+	if !strings.Contains(err.Error(), "stop") || !strings.Contains(err.Error(), "cleanup: release failed") {
+		t.Fatalf("error = %v; want the stop and the cleanup failure preserved", err)
 	}
 }
 

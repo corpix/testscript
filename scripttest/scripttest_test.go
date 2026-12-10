@@ -16,10 +16,10 @@ import (
 	"git.tatikoma.dev/corpix/testscript/scripttest"
 )
 
-// TestSkipSurfacesCleanupFailure pins that a cleanup failure joined next to
-// a skip is reported: the run skips, and the failure is surfaced to the
-// caller's testing.TB as a reported failure.
-func TestSkipSurfacesCleanupFailure(t *testing.T) {
+// TestSkipWithCleanupFailureFailsTheScript pins that a skip next to a
+// cleanup failure is not a pure control outcome: the script fails with both
+// outcomes preserved instead of being skipped.
+func TestSkipWithCleanupFailureFailsTheScript(t *testing.T) {
 	t.Run("script", func(t *testing.T) {
 		engine := scripttest.NewEngine()
 		s, err := script.NewState(context.Background(), t.TempDir(), os.Environ())
@@ -39,36 +39,55 @@ func TestSkipSurfacesCleanupFailure(t *testing.T) {
 						return err
 					}
 					// dispatch the skip through the scope: the real path
-					// frames it in a command error
-					return s.Invoke(script.Call{Name: "skip", Args: inv.Raw[1:]}).Err
+					// frames it in a command error. All raw arguments are
+					// the skip command's arguments.
+					return s.Invoke(script.Call{Name: "skip", Args: inv.Raw}).Err
 				})
 			})); err != nil {
 			t.Fatal(err)
 		}
 
-		// A recorder isolates scripttest.Run's failure reports: the skip
-		// marks the run skipped, and the cleanup failure lands in failures
-		// instead of failing this test.
+		// A recorder isolates scripttest.Run's failure reports: the impure
+		// skip lands in failures instead of failing this test.
 		tb := &tbRecorder{TB: t}
 		scripttest.Run(tb, engine, s, "inline.txt", strings.NewReader("scopedskip reason\n"))
+
+		if tb.Skipped() {
+			t.Error("an impure skip skipped the script; want a failure")
+		}
+		foundSkip, foundCleanup := false, false
+		for _, failure := range tb.failures {
+			if strings.Contains(failure, "skip reason") {
+				foundSkip = true
+			}
+			if strings.Contains(failure, "cleanup: release failed") {
+				foundCleanup = true
+			}
+		}
+		if !foundSkip || !foundCleanup {
+			t.Errorf("failures = %q; want the skip and the cleanup failure preserved", tb.failures)
+		}
+	})
+}
+
+// TestPureSkipSkipsCleanly pins the control side: a skip that carries no
+// other failure skips the script without reported failures.
+func TestPureSkipSkipsCleanly(t *testing.T) {
+	t.Run("script", func(t *testing.T) {
+		engine := scripttest.NewEngine()
+		s, err := script.NewState(context.Background(), t.TempDir(), os.Environ())
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		tb := &tbRecorder{TB: t}
+		scripttest.Run(tb, engine, s, "inline.txt", strings.NewReader("skip reason\n"))
 
 		if !tb.Skipped() {
 			t.Error("the script did not skip")
 		}
-		for _, failure := range tb.failures {
-			if strings.Contains(failure, "SKIP left a failure behind") && !strings.Contains(failure, "release failed") {
-				t.Errorf("the framed skip was misreported as a side failure: %v", failure)
-			}
-		}
-		want := "SKIP left a failure behind: release failed"
-		found := false
-		for _, failure := range tb.failures {
-			if strings.Contains(failure, want) {
-				found = true
-			}
-		}
-		if !found {
-			t.Errorf("failures = %q; want %q recorded", tb.failures, want)
+		if len(tb.failures) != 0 {
+			t.Errorf("failures = %q; want none", tb.failures)
 		}
 	})
 }

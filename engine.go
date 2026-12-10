@@ -317,9 +317,12 @@ func (e *Engine) Execute(s *State, file string, script *bufio.Reader, log io.Wri
 		// positioned, so they are not wrapped again here.
 		if res := e.dispatch(s, cmd, &frame{}); res.Err != nil {
 			err := res.Err
-			if stop := (stopError{}); errors.As(err, &stop) {
-				// Since the 'stop' command halts execution of the entire script,
-				// log its message separately from the section in which it appears.
+			var stop stopError
+			if errors.As(err, &stop) && isControlStop(err) {
+				// A pure stop ends the script cleanly. An error that carries
+				// a stop together with any other failure — a cleanup failure,
+				// for one — is not pure and fails the script with both
+				// outcomes preserved.
 				err = endSection(true)
 				s.Logf("%v\n", stop)
 				if err == nil {

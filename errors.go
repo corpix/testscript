@@ -198,6 +198,38 @@ func evaluate(inv *Invocation, err error) error {
 	}
 }
 
+// isControlStop reports whether err is a pure stop outcome: every leaf of
+// its unwrap tree is a stop, so Execute may end the script cleanly. An error
+// that carries a stop together with any other failure — a cleanup failure,
+// for one — is not pure and must fail the script.
+func isControlStop(err error) bool {
+	return pureOutcome(err, func(e error) bool {
+		var stop stopError
+		return errors.As(e, &stop)
+	})
+}
+
+// pureOutcome reports whether every leaf of err's unwrap tree satisfies
+// want: the error carries only want-classified outcomes and no other
+// failure.
+func pureOutcome(err error, want func(error) bool) bool {
+	if err == nil {
+		return true
+	}
+	if joined, ok := err.(interface{ Unwrap() []error }); ok {
+		for _, member := range joined.Unwrap() {
+			if !pureOutcome(member, want) {
+				return false
+			}
+		}
+		return true
+	}
+	if u, ok := err.(interface{ Unwrap() error }); ok {
+		return pureOutcome(u.Unwrap(), want)
+	}
+	return want(err)
+}
+
 // A UsageError reports the valid arguments for a command.
 //
 // It may be returned in response to invalid arguments.

@@ -70,27 +70,17 @@ func (inv *Invocation) InScope(fn func(*Scope) error) (err error) {
 		line:   inv.stmt.line,
 	}
 	defer func() {
+		// Cleanups run on every path. Their failures join the body outcome:
+		// a stop or skip next to a cleanup failure is not a pure control
+		// outcome, so the execution fails instead of stopping cleanly.
 		cleanupErr := s.dispose()
 		if r := recover(); r != nil {
-			// The body panicked: the cleanups have run. Cleanup failures
-			// cannot ride on a panic, so they go to the state log before the
-			// panic continues.
 			if cleanupErr != nil {
 				inv.State.Logf("[scope] %v\n", cleanupErr)
 			}
 			panic(r)
 		}
-		if cleanupErr != nil {
-			var stop stopError
-			if errors.As(err, &stop) {
-				// A control outcome ends the script on its own terms; the
-				// joined cleanup failure would be dropped together with it,
-				// so it is reported through the log instead.
-				inv.State.Logf("[scope] %v\n", cleanupErr)
-			} else {
-				err = joinErr(err, cleanupErr)
-			}
-		}
+		err = joinErr(err, cleanupErr)
 	}()
 	return fn(s)
 }
