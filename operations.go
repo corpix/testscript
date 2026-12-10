@@ -96,11 +96,13 @@ func (op *Operation) Name() string { return op.name }
 // and the effective deadline of the invocation that started the operation.
 func (op *Operation) Context() context.Context { return op.ctx }
 
-// Cancel asks the operation to stop. Cancel is idempotent and does nothing
-// once the operation has completed; it never changes an outcome the
+// Cancel asks the operation to stop. Cancel is idempotent: the first call
+// records the cause and cancels the operation context; later calls, and
+// calls on a completed operation, do nothing and never change an outcome the
 // operation has already recorded.
 func (op *Operation) Cancel() {
 	if op.cancelCause == nil {
+		op.cancelCause = errCanceledByRequest
 		op.cancel(errCanceledByRequest)
 	}
 }
@@ -140,19 +142,29 @@ func (op *Operation) Collect() Result {
 }
 
 // resultErr is the operation's classified outcome: an explicit cancellation
-// request is not a failure; a cancellation by scope disposal is; any other
-// error the operation reported is.
+// request is not a failure; any other cancellation — scope disposal, a
+// deadline, the enclosing state — is a failure named by its cause; and any
+// independent error the operation reported stands on its own.
 func (op *Operation) resultErr() error {
 	if op.err == nil {
 		return nil
 	}
-	if op.cancelCause == errCanceledByRequest && errors.Is(op.err, context.Canceled) {
+	if !errors.Is(op.err, context.Canceled) {
+		return op.err
+	}
+	if op.cancelCause == errCanceledByRequest {
 		return nil
 	}
-	if op.cancelCause == errScopeClosing && errors.Is(op.err, context.Canceled) {
-		return fmt.Errorf("operation %q was canceled by its scope closing: %w", op.name, op.err)
+	if op.name == "" {
+		// Anonymous operations keep the plain cancellation error, matching
+		// the aggregate wait's long-standing diagnostics.
+		return op.err
 	}
-	return op.err
+	cause := context.Cause(op.ctx)
+	if cause == nil || errors.Is(cause, context.Canceled) {
+		return op.err
+	}
+	return fmt.Errorf("operation %q was canceled by %v: %w", op.name, cause, op.err)
 }
 
 // start runs the operation's task in a goroutine. When the task returns the
@@ -206,6 +218,9 @@ func (s *Scope) claimOperation(name string, inv *Invocation) (*Operation, error)
 func (s *Scope) register(op *Operation) {
 	s.ops = append(s.ops, op)
 	if op.name != "" {
+		if s.byName == nil {
+			s.byName = make(map[string]*Operation)
+		}
 		s.byName[op.name] = op
 	}
 }

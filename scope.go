@@ -88,6 +88,11 @@ func (inv *Invocation) InScope(fn func(*Scope) error) (err error) {
 		file:   inv.stmt.file,
 		line:   inv.stmt.line,
 	}
+	if s.parent != nil {
+		// A child scope whose disposal fails stays in its parent's closing
+		// list until it completes, so the parent's disposal drains it.
+		s.parent.closingChildren = append(s.parent.closingChildren, s)
+	}
 	defer func() {
 		// Cleanups run on every path. Their failures join the body outcome:
 		// a stop or skip next to a cleanup failure is not a pure control
@@ -121,12 +126,12 @@ func (inv *Invocation) InScope(fn func(*Scope) error) (err error) {
 func (s *Scope) finalize(bound time.Duration) error {
 	s.closing = true
 
+	// Children detach themselves from this list when their disposal
+	// completes; a stuck child stays registered for the retry.
 	for i := len(s.closingChildren) - 1; i >= 0; i-- {
-		child := s.closingChildren[i]
-		if err := child.finalize(bound); err != nil {
+		if err := s.closingChildren[i].finalize(bound); err != nil {
 			return fmt.Errorf("child scope did not close: %w", err)
 		}
-		s.closingChildren = append(s.closingChildren[:i], s.closingChildren[i+1:]...)
 	}
 
 	for _, op := range s.ops {
@@ -162,7 +167,8 @@ func (s *Scope) finalize(bound time.Duration) error {
 		op.collected = true
 	}
 
-	s.detach()
+	// The parent's drain loop splices this scope out of its closing list on
+	// success; on a stuck failure the scope stays registered for the retry.
 
 	ctx := context.WithoutCancel(s.ctx)
 	var cleanupErr error
@@ -170,20 +176,9 @@ func (s *Scope) finalize(bound time.Duration) error {
 		cleanupErr = joinErr(cleanupErr, runCleanup(ctx, s.cleanups[i]))
 	}
 	s.disposed = true
+	// Completed disposal detaches this scope from its parent's closing list.
+	s.detach()
 	return joinErr(opErr, cleanupErr)
-}
-
-// detach removes the scope from its parent's closing list.
-func (s *Scope) detach() {
-	if s.parent == nil {
-		return
-	}
-	for i, child := range s.parent.closingChildren {
-		if child == s {
-			s.parent.closingChildren = append(s.parent.closingChildren[:i], s.parent.closingChildren[i+1:]...)
-			return
-		}
-	}
 }
 
 func runCleanup(ctx context.Context, fn func(context.Context) error) (err error) {
@@ -334,12 +329,27 @@ func (s *Scope) Invoke(call Call) Result {
 		return Result{Err: err}
 	}
 	st := &stmt{
-		file: s.file,
-		line: s.line,
-		name: call.Name,
-		args: call.Args,
+		file:       s.file,
+		line:       s.line,
+		name:       call.Name,
+		args:       call.Args,
+		background: call.Background,
+		opName:     call.OperationName,
 	}
 	return s.engine.dispatch(s.state, st, f)
+}
+
+// detach removes this scope from its parent's closing list.
+func (s *Scope) detach() {
+	if s.parent == nil {
+		return
+	}
+	for i, child := range s.parent.closingChildren {
+		if child == s {
+			s.parent.closingChildren = append(s.parent.closingChildren[:i], s.parent.closingChildren[i+1:]...)
+			return
+		}
+	}
 }
 
 // resolve walks the scope chain ahead of the engine-level registry.

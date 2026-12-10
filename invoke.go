@@ -75,6 +75,17 @@ func (inv *Invocation) Value(key any) (any, bool) {
 	return inv.scope.Value(key)
 }
 
+// Operation returns the operation with the given name, resolving through
+// the invocation's scope chain. Collected operations release their names
+// and report not-found.
+func (inv *Invocation) Operation(name string) (*Operation, bool) {
+	op := inv.lookupOperation(name)
+	if op == nil {
+		return nil, false
+	}
+	return op, true
+}
+
 // lookupOperation resolves name through the invocation's scope chain.
 func (inv *Invocation) lookupOperation(name string) *Operation {
 	if inv.scope != nil {
@@ -189,6 +200,11 @@ func (inv *Invocation) Invoke(call Call) Result {
 	f, err := newFrame(call, inv.Context(), inv.scope, inv.sink)
 	if err != nil {
 		return Result{Err: err}
+	}
+	if call.Background {
+		// Forwarding a background call from this invocation is delegation:
+		// producing no task is then the normal outcome of this command.
+		inv.delegatedBackground = true
 	}
 	st := &stmt{
 		file:       inv.stmt.file,
@@ -375,9 +391,6 @@ func (inv *Invocation) run(impl Cmd) Result {
 // invocation, and the engine registers an operation owned by the
 // invocation's scope. Initiation is synchronous in the calling goroutine.
 func (e *Engine) runBackground(inv *Invocation, impl Cmd, st *stmt) Result {
-	if !impl.Usage().Async {
-		return Result{Err: inv.fail(internal(errors.New("command cannot be run in background")))}
-	}
 	// The operation identity is claimed before the command runs: a name
 	// collision is reported before any handler side effect.
 	op, err := inv.scope.claimOperation(st.opName, inv)
@@ -390,21 +403,29 @@ func (e *Engine) runBackground(inv *Invocation, impl Cmd, st *stmt) Result {
 
 	task, runErr := impl.Run(inv)
 	if task == nil {
-		if runErr == nil && inv.delegatedBackground {
-			// A delegating command forwarded the background intent to a
-			// nested call, which registered its own operation.
-			op.release()
-			return Result{}
-		}
 		op.release()
-		if runErr == nil {
-			return Result{Err: inv.fail(internal(errors.New("internal error: async command returned no task")))}
+		if runErr != nil {
+			return Result{Err: evaluate(inv, runErr)}
 		}
-		return Result{Err: evaluate(inv, runErr)}
+		if !inv.delegatedBackground {
+			// No delegation, no task: the command cannot run in background
+			// (a non-Async command), or an Async command forgot its task.
+			return Result{Err: inv.fail(internal(errors.New("command cannot be run in background")))}
+		}
+		// A delegating command forwarded the background intent to a nested
+		// call, which registered its own operation: the wrapper itself
+		// contributes no work.
+		return Result{}
 	}
 	if runErr != nil {
 		op.release()
-		return Result{Err: inv.fail(internal(errors.New("internal error: command returned both a task and an error")))}
+		return Result{Err: evaluate(inv, runErr)}
+	}
+	if !impl.Usage().Async && !inv.delegatedBackground {
+		// The command contributed work of its own but never declared itself
+		// meaningful in the background.
+		op.release()
+		return Result{Err: inv.fail(internal(errors.New("command cannot be run in background")))}
 	}
 
 	inv.scope.register(op)
