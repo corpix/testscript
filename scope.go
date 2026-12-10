@@ -81,9 +81,9 @@ type Scope struct {
 	closing  bool
 	disposed bool
 
-	// closingChildren are scopes opened inside this one whose disposal has
-	// begun but not completed: their parent drains them before its own
-	// cleanups.
+	// closingChildren are scopes opened inside this one, in creation order.
+	// Each detaches itself when its disposal completes; the drain visits
+	// only those whose disposal has begun, and reports the rest.
 	closingChildren []*Scope
 }
 
@@ -207,23 +207,28 @@ func (s *Scope) finalize(deadline time.Time) error {
 
 	// Children detach themselves from this list when their disposal
 	// completes; a stuck child stays registered for the retry. A child
-	// whose disposal has not begun is skipped: its body may still be
+	// whose disposal has not begun is skipped — its body may still be
 	// running, and finalizing it here would run its cleanups under live
-	// work and again at its own disposal. A child's
-	// failure does not stop the drain: this scope's own operations have
-	// already been asked to stop and joined.
+	// work and again at its own disposal — but it is reported: the caller's
+	// disposal did not complete. A closing child's failure does not stop
+	// the drain: this scope's own operations have already been asked to
+	// stop and joined.
 	var childErr error
 	for i := len(s.closingChildren) - 1; i >= 0; i-- {
-		if !s.closingChildren[i].closing {
+		child := s.closingChildren[i]
+		if !child.closing {
+			childErr = joinErr(childErr, internal(fmt.Errorf("child scope (opened at %s:%d) is still running",
+				child.file, child.line)))
 			continue
 		}
-		if err := s.closingChildren[i].finalize(deadline); err != nil {
+		if err := child.finalize(deadline); err != nil {
 			childErr = joinErr(childErr, err)
 		}
 	}
 	if len(s.closingChildren) > 0 {
-		// A child is still stuck: its operation may be using the resources
-		// this scope's cleanups would release. Stay closing — the disposal
+		// A child is still stuck, or its disposal has not begun (its body
+		// is still running): its operation may be using the resources this
+		// scope's cleanups would release. Stay closing — the disposal
 		// completes on a later attempt, after the child's own.
 		return joinErr(opErr, childErr)
 	}

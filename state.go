@@ -104,9 +104,10 @@ func NewState(ctx context.Context, workdir string, initialEnv []string) (*State,
 // context, finalizes the root scope — canceling and joining every background
 // operation, then running the cleanups registered at the top level — and
 // flushes the log. If any operation ended in an unexpected state, or an
-// operation did not stop in time, CloseAndWait returns a non-nil error and
-// the teardown stays retryable: calling it again resumes after stuck
-// operations terminate.
+// operation did not stop in time, or a nested scope's disposal has not
+// begun (its body is still running), CloseAndWait returns a non-nil error
+// and the teardown stays retryable: calling it again resumes after stuck
+// operations terminate and open scopes dispose themselves.
 func (s *State) CloseAndWait(log io.Writer) error {
 	// Mark the disposal begun before canceling: the lineage watchers then
 	// leave the cancellation cause to the disposal walk, which reports the

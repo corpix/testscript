@@ -1075,12 +1075,12 @@ func TestCloseAndWaitInsideOpenScope(t *testing.T) {
 		}))
 
 	var log bytes.Buffer
-	// Tearing the execution down inside the script cancels the state's
-	// context: Execute reports it after the statement, and the disposal
-	// stays clean.
+	// Tearing the execution down inside the script reports the incomplete
+	// disposal: the open scope is named, and the deferred disposal completes
+	// it cleanly.
 	err := h.engine.Execute(h.state, "script.txt", bufio.NewReader(strings.NewReader("teardown\n")), &log)
-	if err == nil || !strings.Contains(err.Error(), "context canceled") {
-		t.Fatalf("execute error = %v; want the state cancellation reported", err)
+	if err == nil || !strings.Contains(err.Error(), "child scope") || !strings.Contains(err.Error(), "still running") {
+		t.Fatalf("execute error = %v; want the open scope named", err)
 	}
 	if err := h.state.CloseAndWait(&log); err != nil {
 		t.Fatalf("close: %v", err)
