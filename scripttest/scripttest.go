@@ -122,29 +122,56 @@ func Run(t testing.TB, e *script.Engine, s *script.State, filename string, testS
 // a multi-error join that is not the skip outcome itself: the failures a
 // skip cannot absorb. Single-error wrappers are descended but not reported,
 // so a member is reported once, with its full text.
+// skipSideFailures walks the unwrap tree of err and collects the failures a
+// skip cannot absorb: the leaves of multi-error joins that are not the skip
+// outcome itself. A member that carries the skip and nothing else — such as
+// the command frame of a dispatched skip — is not reported.
 func skipSideFailures(err error) []error {
 	var out []error
 	seen := make(map[string]bool)
 	var walk func(error)
 	walk = func(e error) {
-		switch u := e.(type) {
-		case interface{ Unwrap() []error }:
-			for _, member := range u.Unwrap() {
-				if _, isSkip := member.(skipError); isSkip {
-					continue
-				}
-				if !seen[member.Error()] {
-					seen[member.Error()] = true
-					out = append(out, member)
-				}
+		if e == nil || isPureSkip(e) {
+			return
+		}
+		if joined, ok := e.(interface{ Unwrap() []error }); ok {
+			for _, member := range joined.Unwrap() {
 				walk(member)
 			}
-		case interface{ Unwrap() error }:
+			return
+		}
+		if u, ok := e.(interface{ Unwrap() error }); ok {
 			walk(u.Unwrap())
+			return
+		}
+		if !seen[e.Error()] {
+			seen[e.Error()] = true
+			out = append(out, e)
 		}
 	}
 	walk(err)
 	return out
+}
+
+// isPureSkip reports whether every leaf of err's unwrap tree is the skip
+// outcome: the error carries nothing besides the skip.
+func isPureSkip(err error) bool {
+	if err == nil {
+		return true
+	}
+	if joined, ok := err.(interface{ Unwrap() []error }); ok {
+		for _, member := range joined.Unwrap() {
+			if !isPureSkip(member) {
+				return false
+			}
+		}
+		return true
+	}
+	if u, ok := err.(interface{ Unwrap() error }); ok {
+		return isPureSkip(u.Unwrap())
+	}
+	_, isSkip := err.(skipError)
+	return isSkip
 }
 
 // Skip returns a sentinel error that causes Run to mark the test as skipped.

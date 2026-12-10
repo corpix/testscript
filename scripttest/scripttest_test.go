@@ -26,6 +26,9 @@ func TestSkipSurfacesCleanupFailure(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
+		if err := engine.Register("skip", scripttest.Skip()); err != nil {
+			t.Fatal(err)
+		}
 		if err := engine.Register("scopedskip", script.Command(
 			script.CmdUsage{Summary: "skip next to a failing cleanup"},
 			func(inv *script.Invocation) (script.WaitFunc, error) {
@@ -35,8 +38,9 @@ func TestSkipSurfacesCleanupFailure(t *testing.T) {
 					}); err != nil {
 						return err
 					}
-					_, err := scripttest.Skip().Run(inv)
-					return err
+					// dispatch the skip through the scope: the real path
+					// frames it in a command error
+					return s.Invoke(script.Call{Name: "skip", Args: inv.Raw[1:]}).Err
 				})
 			})); err != nil {
 			t.Fatal(err)
@@ -51,7 +55,12 @@ func TestSkipSurfacesCleanupFailure(t *testing.T) {
 		if !tb.Skipped() {
 			t.Error("the script did not skip")
 		}
-		want := "SKIP left a failure behind: cleanup: release failed"
+		for _, failure := range tb.failures {
+			if strings.Contains(failure, "SKIP left a failure behind") && !strings.Contains(failure, "release failed") {
+				t.Errorf("the framed skip was misreported as a side failure: %v", failure)
+			}
+		}
+		want := "SKIP left a failure behind: release failed"
 		found := false
 		for _, failure := range tb.failures {
 			if strings.Contains(failure, want) {
@@ -65,11 +74,12 @@ func TestSkipSurfacesCleanupFailure(t *testing.T) {
 }
 
 // tbRecorder isolates the failure reports of scripttest.Run: reports land in
-// failures instead of failing the surrounding test, while Skip still marks
-// the run skipped through the embedded testing.TB.
+// failures and the skip is recorded, instead of failing the surrounding test
+// or ending it through FailNow.
 type tbRecorder struct {
 	testing.TB
 	failures []string
+	skipped  bool
 }
 
 func (r *tbRecorder) Error(args ...any) {
@@ -82,12 +92,22 @@ func (r *tbRecorder) Errorf(format string, args ...any) {
 
 func (r *tbRecorder) Fatal(args ...any) {
 	r.failures = append(r.failures, fmt.Sprint(args...))
-	r.FailNow()
 }
 
 func (r *tbRecorder) Fatalf(format string, args ...any) {
 	r.failures = append(r.failures, fmt.Sprintf(format, args...))
-	r.FailNow()
+}
+
+func (r *tbRecorder) Skip(args ...any) {
+	r.skipped = true
+}
+
+func (r *tbRecorder) Skipf(format string, args ...any) {
+	r.skipped = true
+}
+
+func (r *tbRecorder) Skipped() bool {
+	return r.skipped
 }
 
 func TestAll(t *testing.T) {
