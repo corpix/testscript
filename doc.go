@@ -101,9 +101,18 @@
 // engine-classified: they join next to the primary outcome and no expectation
 // can absorb them.
 //
-// Background commands — a script statement with a trailing "&" — remain
-// script-wide: the state owns them, they run under the state's base context,
-// and the [Wait] command or [State.CloseAndWait] joins them. Neither scopes
-// nor nested invocations own background commands, and a nested invocation
-// always joins its command before returning.
+// A background command — a script statement with a trailing "&" marker,
+// optionally naming the operation ("&name") — registers an [Operation] owned
+// by the invocation's scope: the root scope at the top level, the innermost
+// open scope inside one. An operation outlives its initiating invocation and
+// is canceled when its owner scope is disposed; [Wait] collects operations
+// by name or in aggregate, and [Cancel] asks one to stop. Cancellation is a
+// request, not completion: an explicitly canceled operation is not a
+// failure, while an operation canceled by its scope's disposal is reported
+// when the state is torn down. Scope disposal joins owned operations before
+// running the scope's cleanups, so resources a dependent operation uses stay
+// available until the operation has terminated.
+//
+// A nested invocation that forwards background intent ([Call.Background])
+// registers exactly one operation: the one its nested command starts.
 package script
