@@ -34,6 +34,16 @@ type harness struct {
 	state  *script.State
 	dir    string
 	log    []string
+
+	logMu sync.Mutex
+}
+
+// appendLog records an entry from any goroutine: command handlers run on the
+// engine goroutine, but their tasks and cleanups may not.
+func (h *harness) appendLog(entry string) {
+	h.logMu.Lock()
+	defer h.logMu.Unlock()
+	h.log = append(h.log, entry)
 }
 
 func newHarness(t *testing.T, ctx context.Context, env []string, files map[string]string) *harness {

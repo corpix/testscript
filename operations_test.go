@@ -12,6 +12,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"sort"
 	"strings"
 	"sync"
 	"testing"
@@ -33,11 +34,11 @@ func (m *workerCmd) Usage() *script.CmdUsage {
 
 func (m *workerCmd) Run(inv *script.Invocation) (script.Task, error) {
 	ctx := inv.Context()
-	m.h.log = append(m.h.log, "start "+inv.OperationName)
+	m.h.appendLog("start " + inv.OperationName)
 	return func(context.Context) (string, string, error) {
 		<-ctx.Done()
 		if cause := context.Cause(ctx); cause != nil && cause != context.Canceled {
-			m.h.log = append(m.h.log, "cause "+cause.Error())
+			m.h.appendLog("cause " + cause.Error())
 		}
 		return "", "", ctx.Err()
 	}, nil
@@ -255,7 +256,7 @@ func TestDelegationAccounting(t *testing.T) {
 				return nil, errors.New("want the nested call to fail")
 			}
 			return func(context.Context) (string, string, error) {
-				h.log = append(h.log, "fallback ran")
+				h.appendLog("fallback ran")
 				return "", "", nil
 			}, nil
 		}))
@@ -333,6 +334,219 @@ func TestBackgroundDelegationThroughScopeCollectsInside(t *testing.T) {
 	var log bytes.Buffer
 	if err := h.state.CloseAndWait(&log); err != nil {
 		t.Fatalf("close = %v; want a clean disposal", err)
+	}
+}
+
+// TestTeardownStuckChildDefersParentDisposal pins that a scope whose child
+// is still stuck stays closing: its cleanups are not run — the child's
+// operation may still be using the resources they would release — the stuck
+// descendant stays registered for the retry, and once it terminates the
+// disposal completes innermost-first.
+func TestTeardownStuckChildDefersParentDisposal(t *testing.T) {
+	h := newOperationHarness(t)
+	h.state.ShutdownTimeout = 100 * time.Millisecond
+
+	release := make(chan struct{})
+	var mu sync.Mutex
+	var order []string
+	record := func(step string) {
+		mu.Lock()
+		defer mu.Unlock()
+		order = append(order, step)
+	}
+	snapshot := func() []string {
+		mu.Lock()
+		defer mu.Unlock()
+		return append([]string(nil), order...)
+	}
+	mustRegister(t, h, "stuck", script.Command(
+		script.CmdUsage{Summary: "ignore cancellation until released", Async: true},
+		func(inv *script.Invocation) (script.Task, error) {
+			return func(context.Context) (string, string, error) {
+				<-release
+				record("terminated")
+				return "", "", nil
+			}, nil
+		}))
+	mustRegister(t, h, "inner", script.Command(
+		script.CmdUsage{Summary: "open a scope holding the stuck operation"},
+		func(inv *script.Invocation) (script.Task, error) {
+			return nil, inv.InScope(func(g *script.Scope) error {
+				if err := g.OnCleanup(func(context.Context) error { record("cleanup G"); return nil }); err != nil {
+					return err
+				}
+				return g.Invoke(script.Call{Name: "stuck", Background: true}).Err
+			})
+		}))
+	mustRegister(t, h, "outer", script.Command(
+		script.CmdUsage{Summary: "open a scope around the inner one"},
+		func(inv *script.Invocation) (script.Task, error) {
+			return nil, inv.InScope(func(s *script.Scope) error {
+				if err := s.OnCleanup(func(context.Context) error { record("cleanup C"); return nil }); err != nil {
+					return err
+				}
+				return s.Invoke(script.Call{Name: "inner"}).Err
+			})
+		}))
+
+	var log bytes.Buffer
+	err := h.engine.Execute(h.state, "script.txt", bufio.NewReader(strings.NewReader("outer\n")), &log)
+	if err == nil || !strings.Contains(err.Error(), "did not stop") {
+		t.Fatalf("execute error = %v; want the stuck operation reported", err)
+	}
+	// No cleanup runs while the grandchild is stuck, at any scope level.
+	if err := h.state.CloseAndWait(&log); err == nil || !strings.Contains(err.Error(), "did not stop") {
+		t.Fatalf("close = %v; want the stuck grandchild reported", err)
+	}
+	if got := strings.Join(snapshot(), "|"); got != "" {
+		t.Errorf("order = %q; want no cleanups while the grandchild is stuck", got)
+	}
+	close(release)
+	if err := h.state.CloseAndWait(&log); err != nil {
+		t.Fatalf("retry: %v", err)
+	}
+	if got := strings.Join(snapshot(), "|"); got != "terminated|cleanup G|cleanup C" {
+		t.Errorf("order = %q; want the disposal completing innermost-first", got)
+	}
+}
+
+// TestStuckJoinKeepsSiblingsAndOutcomes pins the join under one shared
+// bound: a stuck operation does not consume the budget of its cooperative
+// siblings — the sibling is joined and its outcome reported, not marked
+// stuck — and outcomes already collected before the bound expired are
+// reported alongside the stuck operations.
+func TestStuckJoinKeepsSiblingsAndOutcomes(t *testing.T) {
+	h := newOperationHarness(t)
+	h.state.ShutdownTimeout = 100 * time.Millisecond
+
+	release := make(chan struct{})
+	stopped := make(chan struct{})
+	mustRegister(t, h, "stuck", script.Command(
+		script.CmdUsage{Summary: "ignore cancellation until released", Async: true},
+		func(inv *script.Invocation) (script.Task, error) {
+			return func(context.Context) (string, string, error) {
+				<-release
+				return "", "", nil
+			}, nil
+		}))
+	mustRegister(t, h, "quitter", script.Command(
+		script.CmdUsage{Summary: "stop when canceled", Async: true},
+		func(inv *script.Invocation) (script.Task, error) {
+			return func(ctx context.Context) (string, string, error) {
+				<-ctx.Done()
+				close(stopped)
+				return "", "", ctx.Err()
+			}, nil
+		}))
+	mustRegister(t, h, "failer", script.Command(
+		script.CmdUsage{Summary: "fail immediately", Async: true},
+		func(inv *script.Invocation) (script.Task, error) {
+			return func(context.Context) (string, string, error) {
+				return "", "", errors.New("boom")
+			}, nil
+		}))
+	mustRegister(t, h, "trio", script.Command(
+		script.CmdUsage{Summary: "start a stuck, a cooperative, and a failing operation"},
+		func(inv *script.Invocation) (script.Task, error) {
+			return nil, inv.InScope(func(s *script.Scope) error {
+				for _, c := range []script.Call{
+					{Name: "stuck", Background: true, OperationName: "a"},
+					{Name: "quitter", Background: true, OperationName: "b"},
+					{Name: "failer", Background: true, OperationName: "f"},
+				} {
+					if err := s.Invoke(c).Err; err != nil {
+						return err
+					}
+				}
+				return nil
+			})
+		}))
+
+	var log bytes.Buffer
+	err := h.engine.Execute(h.state, "script.txt", bufio.NewReader(strings.NewReader("trio\n")), &log)
+	if err == nil {
+		t.Fatal("execute = nil; want the stuck operation reported")
+	}
+	// The stuck list names only the stuck operation; the cooperative
+	// sibling is joined and reported by cause, and so is the failure.
+	for _, want := range []string{
+		`"a" did not stop`,
+		`"b" was canceled by scope is closing`,
+		"boom",
+	} {
+		if !strings.Contains(err.Error(), want) {
+			t.Errorf("error = %v; want it to mention %s", err, want)
+		}
+	}
+	if strings.Contains(err.Error(), `"a", "b"`) {
+		t.Errorf("error = %v; want the cooperative sibling outside the stuck list", err)
+	}
+	// The cooperative sibling was joined: its task observed the cancel.
+	<-stopped
+}
+
+// TestForegroundLaunchesMultipleBackgroundOperations pins that the
+// exactly-one-operation rule bounds a background statement's intent: a
+// foreground command may start several background operations — directly and
+// through handler-opened scopes — and a background delegating command may
+// re-forward after a failed attempt, until one forward registers.
+func TestForegroundLaunchesMultipleBackgroundOperations(t *testing.T) {
+	h := newOperationHarness(t)
+	mustRegister(t, h, "pair", script.Command(
+		script.CmdUsage{Summary: "start two workers directly"},
+		func(inv *script.Invocation) (script.Task, error) {
+			if err := inv.Invoke(script.Call{Name: "worker", Background: true, OperationName: "first"}).Err; err != nil {
+				return nil, err
+			}
+			return nil, inv.Invoke(script.Call{Name: "worker", Background: true, OperationName: "second"}).Err
+		}))
+	mustRegister(t, h, "scopedpair", script.Command(
+		script.CmdUsage{Summary: "start two workers through one handler-opened scope"},
+		func(inv *script.Invocation) (script.Task, error) {
+			return nil, inv.InScope(func(s *script.Scope) error {
+				for _, name := range []string{"s1", "s2"} {
+					if err := s.Invoke(script.Call{Name: "worker", Background: true, OperationName: name}).Err; err != nil {
+						return err
+					}
+				}
+				return nil
+			})
+		}))
+	mustRegister(t, h, "retryforwards", script.Command(
+		script.CmdUsage{Summary: "forward until a nested call registers"},
+		func(inv *script.Invocation) (script.Task, error) {
+			if err := inv.Invoke(script.Call{Name: "nosuch", Background: true}).Err; err == nil {
+				return nil, errors.New("want the first forward to fail")
+			}
+			return nil, inv.Invoke(script.Call{Name: "worker", Background: true, OperationName: "retry"}).Err
+		}))
+
+	h.run(t, "pair\ncancel first\nwait first\ncancel second\nwait second\n"+
+		"retryforwards &r\ncancel retry\nwait retry\n")
+	// The cause is logged by the worker goroutine, so the entries arrive
+	// unordered: compare as sets.
+	want := []string{
+		"start first", "start second", "start retry",
+		"cause canceled by request", "cause canceled by request", "cause canceled by request",
+	}
+	got := append([]string(nil), h.log...)
+	sort.Strings(got)
+	sort.Strings(want)
+	if strings.Join(got, "|") != strings.Join(want, "|") {
+		t.Errorf("log = %q; want %q", h.log, want)
+	}
+
+	// Through a handler-opened scope the operations are scope-owned: the
+	// disposal cancels both and the statement fails transiently — not with
+	// a double-forward engine error.
+	var log bytes.Buffer
+	err := h.engine.Execute(h.state, "script.txt", bufio.NewReader(strings.NewReader("scopedpair\n")), &log)
+	if err == nil || !strings.Contains(err.Error(), "scope is closing") ||
+		strings.Contains(err.Error(), "more than once") {
+		t.Fatalf("execute error = %v; want the scope-transient failure, not a double-forward rejection", err)
+	}
+	if err := h.state.CloseAndWait(&log); err != nil {
+		t.Fatalf("close: %v", err)
 	}
 }
 
@@ -571,7 +785,7 @@ func TestScopeTeardownSurvivesCleanupPanic(t *testing.T) {
 					return err
 				}
 				if err := s.OnCleanup(func(context.Context) error {
-					h.log = append(h.log, "later cleanup ran")
+					h.appendLog("later cleanup ran")
 					return nil
 				}); err != nil {
 					return err

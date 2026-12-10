@@ -211,12 +211,14 @@ func (inv *Invocation) Invoke(call Call) Result {
 	if err != nil {
 		return Result{Err: err}
 	}
-	if call.Background {
-		// Forwarding a background call from this invocation is delegation:
-		// producing no task is then the normal outcome of this command, once
-		// the nested call registers its operation. Forwarding twice would
-		// register two operations for one intent.
-		if inv.delegatedBackground {
+	if call.Background && inv.Background {
+		// Forwarding a background call from this background statement is
+		// delegation: producing no task is then the normal outcome of this
+		// command, once the nested call registers its operation. A forward
+		// after the intent was consumed would register a second operation;
+		// one after a failed attempt is a legitimate retry. A foreground
+		// statement carries no intent and may start several operations.
+		if inv.delegatedConsumed {
 			if f.cancel != nil {
 				f.cancel()
 			}

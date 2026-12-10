@@ -125,31 +125,48 @@ func (inv *Invocation) InScope(fn func(*Scope) error) (err error) {
 // error or panics becomes an engine-classified failure, and later cleanups
 // still run.
 //
-// If an owned operation does not stop within the bound, the scope stays
-// closing: its cleanups are not run — the operation may still be using the
-// resources they would release — and finalize reports a terminal failure
-// naming the stuck operations. Teardown is retryable: it resumes once the
-// operations terminate, and completes only when every cleanup has run.
+// If an owned operation does not stop within the bound, or a child scope is
+// still closing after the drain, the scope stays closing: its cleanups are
+// not run — a live operation may still be using the resources they would
+// release — and finalize reports a terminal failure naming what is stuck.
+// Teardown is retryable: it resumes once the operations terminate, and
+// completes only when every cleanup has run.
 func (s *Scope) finalize(deadline time.Time) error {
 	s.closing = true
 
 	// The scope's own operations are the closest resources: they are
-	// canceled and joined first, under the full bound. The remainder of the
-	// bound is shared with the child scopes drained afterwards.
+	// canceled and joined first, under the full bound. One shared timer
+	// bounds the whole join — a stuck operation does not consume the budget
+	// of its cooperative siblings. The remainder of the bound is shared
+	// with the child scopes drained afterwards.
 	for _, op := range s.ops {
 		op.cancel(errScopeClosing)
 	}
+	timer := time.NewTimer(time.Until(deadline))
+	defer timer.Stop()
 	var stuck []string
 	var opErr error
+	expired := false
 	for _, op := range s.ops {
 		if op.collected {
 			continue
 		}
-		select {
-		case <-op.done:
-		case <-time.After(time.Until(deadline)):
-			stuck = append(stuck, strconv.Quote(op.displayName()))
-			continue
+		if !expired {
+			select {
+			case <-op.done:
+			case <-timer.C:
+				expired = true
+			}
+		}
+		if expired {
+			// The bound is spent: an operation that has not stopped by now
+			// is stuck; one that has is still joined.
+			select {
+			case <-op.done:
+			default:
+				stuck = append(stuck, strconv.Quote(op.displayName()))
+				continue
+			}
 		}
 		if _, _, evalErr := op.inv.collectOperation(op); evalErr != nil {
 			opErr = joinErr(opErr, evalErr)
@@ -157,8 +174,12 @@ func (s *Scope) finalize(deadline time.Time) error {
 		op.collected = true
 	}
 	if len(stuck) > 0 {
-		return internal(fmt.Errorf("operation(s) %s did not stop within the shutdown bound (exceeded by %s); %d cleanup(s) were not run",
-			strings.Join(stuck, ", "), time.Since(deadline), len(s.cleanups)))
+		// The scope stays closing: its cleanups are not run — the stuck
+		// operations may still be using the resources they would release —
+		// and the disposal is retried once they terminate. The outcomes
+		// already joined are reported alongside.
+		return joinErr(opErr, internal(fmt.Errorf("operation(s) %s did not stop within the shutdown bound (exceeded by %s); %d cleanup(s) were not run",
+			strings.Join(stuck, ", "), time.Since(deadline), len(s.cleanups))))
 	}
 
 	// Children detach themselves from this list when their disposal
@@ -170,6 +191,12 @@ func (s *Scope) finalize(deadline time.Time) error {
 		if err := s.closingChildren[i].finalize(deadline); err != nil {
 			childErr = joinErr(childErr, err)
 		}
+	}
+	if len(s.closingChildren) > 0 {
+		// A child is still stuck: its operation may be using the resources
+		// this scope's cleanups would release. Stay closing — the disposal
+		// completes on a later attempt, after the child's own.
+		return joinErr(opErr, childErr)
 	}
 
 	// The parent's drain loop splices this scope out of its closing list on
@@ -348,11 +375,13 @@ func (s *Scope) Invoke(call Call) Result {
 	if err != nil {
 		return Result{Err: err}
 	}
-	if call.Background && s.origin != nil {
-		// The opening invocation's statement carries the intent: producing
-		// no task is its normal outcome once the nested call registers the
-		// operation. The operation remains owned by this scope.
-		if s.origin.delegatedBackground {
+	if call.Background && s.origin != nil && s.origin.Background {
+		// The opening statement carries the intent: producing no task is its
+		// normal outcome once the nested call registers the operation. The
+		// operation remains owned by this scope. A forward after the intent
+		// was consumed would register a second operation; a foreground
+		// statement carries no intent and may start several operations.
+		if s.origin.delegatedConsumed {
 			if f.cancel != nil {
 				f.cancel()
 			}
