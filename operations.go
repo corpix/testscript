@@ -8,6 +8,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"runtime/debug"
 	"strconv"
 	"strings"
 	"time"
@@ -188,10 +189,13 @@ func (op *Operation) resultErr() error {
 func (op *Operation) start(task Task) {
 	go func() {
 		defer func() {
-			// A panicking task becomes an engine-classified failure; the
-			// operation still completes, releasing its context.
+			// A panicking task is a programming defect, not an operation
+			// failure: the engine recovers it — one panic cannot take down
+			// the process or leave waiters blocked — and completes the
+			// operation with an engine-classified failure carrying the
+			// panic value and stack, which no expectation absorbs.
 			if r := recover(); r != nil {
-				op.stdout, op.stderr, op.err = "", "", internal(fmt.Errorf("operation panicked: %v", r))
+				op.stdout, op.stderr, op.err = "", "", internal(fmt.Errorf("operation panicked: %v\n%s", r, debug.Stack()))
 			}
 			op.cancel(context.Canceled)
 			close(op.done)

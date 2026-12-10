@@ -116,7 +116,11 @@
 // operation canceled by its scope's disposal is reported
 // when the state is torn down. Scope disposal joins owned operations before
 // running the scope's cleanups, so resources a dependent operation uses stay
-// available until the operation has terminated.
+// available until the operation has terminated. A panicking task is a
+// programming defect, not an operation failure: the engine recovers it — one
+// panic cannot take down the process or leave waiters blocked — completes
+// the operation, and reports an engine-classified failure carrying the panic
+// value and stack, which no expectation absorbs.
 //
 // A nested invocation that forwards background intent ([Call.Background])
 // registers exactly one operation: the one its nested command starts.

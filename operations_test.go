@@ -1055,11 +1055,14 @@ func TestIndependentCancellationIsNotConcealed(t *testing.T) {
 	}
 }
 
-// TestPanickingBackgroundTaskIsReported pins that a panicking task becomes
-// an engine-classified failure: the operation completes, wait reports it,
-// and the process survives.
+// TestPanickingBackgroundTaskIsReported pins that a panicking task is a
+// programming defect, not an expected operation failure: the engine recovers
+// it — the process survives, the operation completes, its waiters are
+// released — and reports an engine-classified failure carrying the panic
+// value and stack, which no expectation absorbs.
 func TestPanickingBackgroundTaskIsReported(t *testing.T) {
 	h := newOperationHarness(t)
+	mustRegister(t, h, "wait", script.Wait())
 	mustRegister(t, h, "panictask", script.Command(
 		script.CmdUsage{Summary: "panic in the background", Async: true},
 		func(inv *script.Invocation) (script.Task, error) {
@@ -1069,7 +1072,33 @@ func TestPanickingBackgroundTaskIsReported(t *testing.T) {
 		}))
 
 	err := h.runErr(t, "panictask &p\nwait p\n")
-	if !strings.Contains(err.Error(), "operation panicked") || !strings.Contains(err.Error(), "background explosion") {
-		t.Fatalf("error = %v; want the panicking task reported", err)
+	for _, want := range []string{
+		"operation panicked",
+		"background explosion",
+		"runtime/debug",           // the stack of the panicking task
+		"TestPanickingBackground", // ...
+	} {
+		if !strings.Contains(err.Error(), want) {
+			t.Errorf("error = %v; want it to mention %q", err, want)
+		}
+	}
+	// The panic is engine-classified: no expectation absorbs it.
+	h = newOperationHarness(t)
+	mustRegister(t, h, "wait", script.Wait())
+	mustRegister(t, h, "panictask", script.Command(
+		script.CmdUsage{Summary: "panic in the background", Async: true},
+		func(inv *script.Invocation) (script.Task, error) {
+			return func(context.Context) (string, string, error) {
+				panic("background explosion")
+			}, nil
+		}))
+	var log bytes.Buffer
+	err = h.engine.Execute(h.state, "script.txt", bufio.NewReader(strings.NewReader("? panictask &p\nwait p\n")), &log)
+	if err == nil || !strings.Contains(err.Error(), "operation panicked") {
+		t.Fatalf("execute error = %v; want the panic to stay terminal under ?", err)
+	}
+	// The failed wait already collected the outcome: the disposal is clean.
+	if err := h.state.CloseAndWait(&log); err != nil {
+		t.Fatalf("close: %v", err)
 	}
 }
