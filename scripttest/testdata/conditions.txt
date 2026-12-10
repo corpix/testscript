@@ -1,0 +1,11 @@
+# Conditions gate individual commands.
+[GOOS:android] echo unreachable
+[!GOOS:plan9] echo portable
+stdout 'portable'
+
+# Negated conditions invert the test.
+[!GOOS:windows] echo not-windows
+stdout 'not-windows'
+
+# Suffix conditions match against the current platform.
+[GOOS:linux] echo on-linux

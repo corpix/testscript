@@ -1,0 +1,11 @@
+# A negated failing check succeeds.
+! exists missing.txt
+
+# A negated succeeding command fails; '?' tolerates the failure either way.
+? exists missing.txt
+? cat missing.txt
+
+# '?' also accepts success.
+? echo fine
+stdout 'fine'
+

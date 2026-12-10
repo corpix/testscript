@@ -1,0 +1,13 @@
+# stdout and stderr buffers hold the output of the last foreground command.
+echo hello world
+stdout 'hello world'
+
+# A background start clears both buffers.
+[exec:true] exec true &
+[exec:true] cmp stdout empty.txt
+
+# grep counts matches with -count=N.
+[exec:sh] exec sh -c 'printf "a\nb\na\n"'
+stdout -count=2 '^a$'
+
+-- empty.txt --

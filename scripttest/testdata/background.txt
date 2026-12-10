@@ -1,0 +1,6 @@
+# Background commands are joined by wait, in start order.
+[exec:sh] exec sh -c 'echo one' &
+[exec:sh] exec sh -c 'echo two' &
+[exec:sh] wait
+[exec:sh] stdout 'one'
+[exec:sh] stdout 'two'
