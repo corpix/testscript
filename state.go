@@ -39,7 +39,8 @@ type State struct {
 	// ShutdownTimeout bounds the join phase of a scope teardown: how long
 	// owned operations have to stop after cancellation before teardown
 	// reports them stuck and refuses to dispose the scope's resources. Zero
-	// means the default of five seconds.
+	// means the default of five seconds. The bound covers the entire join
+	// phase of a teardown, including nested scopes.
 	ShutdownTimeout time.Duration
 
 	workdir string            // initial working directory
@@ -110,7 +111,7 @@ func (s *State) CloseAndWait(log io.Writer) error {
 	// are canceled, joined, and their outcomes evaluated under their own
 	// recorded expectations.
 	var err error
-	if cerr := s.root.finalize(s.shutdownBound()); cerr != nil {
+	if cerr := s.root.finalize(s.shutdownDeadline()); cerr != nil {
 		err = joinErr(err, cerr)
 	}
 	if flushErr := s.flushLog(log); err == nil {

@@ -125,8 +125,9 @@ func Run(t testing.TB, e *script.Engine, s *script.State, filename string, testS
 // so a member is reported once, with its full text.
 // pureSkipOutcome reports whether every leaf of err's unwrap tree is a skip
 // outcome: the error carries nothing besides the skip, so the script can end
-// cleanly. An error that carries a skip together with any other failure is
-// not pure and fails the script.
+// cleanly. An error that carries a skip together with any other failure —
+// a cleanup failure joined by its scope, for one — is not pure and fails
+// the script.
 func pureSkipOutcome(err error) bool {
 	if err == nil {
 		return true

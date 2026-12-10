@@ -97,7 +97,7 @@ func (inv *Invocation) InScope(fn func(*Scope) error) (err error) {
 		// Cleanups run on every path. Their failures join the body outcome:
 		// a stop or skip next to a cleanup failure is not a pure control
 		// outcome, so the execution fails instead of stopping cleanly.
-		cleanupErr := s.finalize(s.state.shutdownBound())
+		cleanupErr := s.finalize(s.state.shutdownDeadline())
 		if r := recover(); r != nil {
 			if cleanupErr != nil {
 				inv.State.Logf("[scope] %v\n", cleanupErr)
@@ -123,23 +123,22 @@ func (inv *Invocation) InScope(fn func(*Scope) error) (err error) {
 // resources they would release — and finalize reports a terminal failure
 // naming the stuck operations. Teardown is retryable: it resumes once the
 // operations terminate, and completes only when every cleanup has run.
-func (s *Scope) finalize(bound time.Duration) error {
+func (s *Scope) finalize(deadline time.Time) error {
 	s.closing = true
 
 	// Children detach themselves from this list when their disposal
 	// completes; a stuck child stays registered for the retry.
 	for i := len(s.closingChildren) - 1; i >= 0; i-- {
-		if err := s.closingChildren[i].finalize(bound); err != nil {
+		if err := s.closingChildren[i].finalize(deadline); err != nil {
 			return fmt.Errorf("child scope did not close: %w", err)
 		}
 	}
 
 	for _, op := range s.ops {
-		if op.cancelCause == nil {
-			op.cancel(errScopeClosing)
-		}
+		op.cancel(errScopeClosing)
 	}
-	deadline := time.Now().Add(bound)
+	// One deadline bounds the whole join phase: children and this scope's
+	// operations share it.
 	var stuck []string
 	for _, op := range s.ops {
 		if op.collected {
@@ -153,7 +152,7 @@ func (s *Scope) finalize(bound time.Duration) error {
 	}
 	if len(stuck) > 0 {
 		return internal(fmt.Errorf("operation(s) %s did not stop after %s; %d cleanup(s) were not run",
-			strings.Join(stuck, ", "), bound, len(s.cleanups)))
+			strings.Join(stuck, ", "), time.Until(deadline), len(s.cleanups)))
 	}
 
 	var opErr error

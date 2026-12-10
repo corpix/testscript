@@ -75,15 +75,13 @@ type Operation struct {
 	stdout, stderr string
 	err            error
 
-	// cancelCause records why the operation was canceled: nil until a
-	// cancellation request or scope disposal canceled it. Once set it never
-	// changes, so a cancellation cannot retroactively reclassify a completed
-	// operation.
-	cancelCause error
-
 	// collected marks that the operation's result has been consumed and its
 	// name released.
 	collected bool
+
+	// started marks that the operation's task was published to its
+	// goroutine; an operation claimed but never started is a claim only.
+	started bool
 }
 
 // Name returns the operation's name, or the empty string for an anonymous
@@ -101,8 +99,11 @@ func (op *Operation) Context() context.Context { return op.ctx }
 // calls on a completed operation, do nothing and never change an outcome the
 // operation has already recorded.
 func (op *Operation) Cancel() {
-	if op.cancelCause == nil {
-		op.cancelCause = errCanceledByRequest
+	select {
+	case <-op.done:
+		// A completed outcome is never reclassified after the fact.
+		return
+	default:
 		op.cancel(errCanceledByRequest)
 	}
 }
@@ -112,9 +113,10 @@ func (op *Operation) Done() <-chan struct{} { return op.done }
 
 // Canceled reports whether the operation was canceled by an explicit cancel
 // request. A cancellation by scope disposal or by a deadline is not a
-// cancellation by request.
+// cancellation by request; the cause is read from the operation context, so
+// later calls can never reclassify a completed operation.
 func (op *Operation) Canceled() bool {
-	return op.cancelCause == errCanceledByRequest
+	return context.Cause(op.ctx) == errCanceledByRequest
 }
 
 // Wait blocks until the operation completes and returns its result. Wait is
@@ -141,6 +143,15 @@ func (op *Operation) Collect() Result {
 	return res
 }
 
+// displayName returns the name for diagnostics, with a placeholder for
+// anonymous operations.
+func (op *Operation) displayName() string {
+	if op.name == "" {
+		return "<anonymous>"
+	}
+	return op.name
+}
+
 // resultErr is the operation's classified outcome: an explicit cancellation
 // request is not a failure; any other cancellation — scope disposal, a
 // deadline, the enclosing state — is a failure named by its cause; and any
@@ -152,19 +163,20 @@ func (op *Operation) resultErr() error {
 	if !errors.Is(op.err, context.Canceled) {
 		return op.err
 	}
-	if op.cancelCause == errCanceledByRequest {
+	switch cause := context.Cause(op.ctx); cause {
+	case nil:
+		// the operation reported context.Canceled on its own
+		return op.err
+	case errCanceledByRequest:
 		return nil
+	default:
+		if op.name == "" {
+			// Anonymous operations keep the plain cancellation error,
+			// matching the aggregate wait's long-standing diagnostics.
+			return op.err
+		}
+		return fmt.Errorf("operation %q was canceled by %v: %w", op.name, cause, op.err)
 	}
-	if op.name == "" {
-		// Anonymous operations keep the plain cancellation error, matching
-		// the aggregate wait's long-standing diagnostics.
-		return op.err
-	}
-	cause := context.Cause(op.ctx)
-	if cause == nil || errors.Is(cause, context.Canceled) {
-		return op.err
-	}
-	return fmt.Errorf("operation %q was canceled by %v: %w", op.name, cause, op.err)
 }
 
 // start runs the operation's task in a goroutine. When the task returns the
@@ -172,11 +184,16 @@ func (op *Operation) resultErr() error {
 // published.
 func (op *Operation) start(task Task) {
 	go func() {
+		defer func() {
+			// A panicking task becomes an engine-classified failure; the
+			// operation still completes, releasing its context.
+			if r := recover(); r != nil {
+				op.stdout, op.stderr, op.err = "", "", internal(fmt.Errorf("operation panicked: %v", r))
+			}
+			op.cancel(context.Canceled)
+			close(op.done)
+		}()
 		op.stdout, op.stderr, op.err = task(op.ctx)
-		// Publishing completion cancels the operation context, releasing it;
-		// the recorded cause never changes once set.
-		op.cancel(context.Canceled)
-		close(op.done)
 	}()
 }
 
@@ -324,7 +341,16 @@ func (inv *Invocation) collectOperation(op *Operation) (stdout, stderr string, e
 	if len(op.inv.Args) > 0 {
 		beforeArgs = " "
 	}
+	// The operation header is engine diagnostics: it stays in the log even
+	// when the surrounding execution captures command output.
 	s.Logf("[background] %s%s%s\n", op.inv.stmt.name, beforeArgs, quoteArgs(op.inv.Args))
+	if inv.sink != nil {
+		// A capture opened by an enclosing invocation holds the operation's
+		// output; the state's buffers are not touched.
+		inv.sink.stdout.WriteString(res.Stdout)
+		inv.sink.stderr.WriteString(res.Stderr)
+		return "", "", evaluate(op.inv, res.Err)
+	}
 	if res.Stdout != "" {
 		s.Logf("[stdout]\n%s", res.Stdout)
 		stdout = res.Stdout
@@ -336,19 +362,21 @@ func (inv *Invocation) collectOperation(op *Operation) (stdout, stderr string, e
 	if res.Err != nil {
 		s.Logf("[%v]\n", res.Err)
 	}
-	if op.cancelCause == errCanceledByRequest && res.Err == nil {
+	if op.Canceled() && res.Err == nil {
 		// the cancellation the script asked for happened: visible, benign
 		s.Logf("[%v]\n", context.Cause(op.ctx))
 	}
 	return stdout, stderr, evaluate(op.inv, res.Err)
 }
 
-// The shutdown bound of a state bounds the join phase of a scope teardown:
+// shutdownDeadline returns the deadline bounding a teardown's join phase:
 // how long owned operations have to stop after cancellation before teardown
-// reports them stuck. Zero means the default of five seconds.
-func (s *State) shutdownBound() time.Duration {
+// reports them stuck. The bound covers the entire phase, including nested
+// scopes. Zero means the default of five seconds.
+func (s *State) shutdownDeadline() time.Time {
+	bound := defaultShutdownBound
 	if s.ShutdownTimeout > 0 {
-		return s.ShutdownTimeout
+		bound = s.ShutdownTimeout
 	}
-	return defaultShutdownBound
+	return time.Now().Add(bound)
 }

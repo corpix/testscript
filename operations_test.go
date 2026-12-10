@@ -10,6 +10,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"strings"
 	"sync"
@@ -440,4 +441,46 @@ func newOperationEngine(t *testing.T) *script.Engine {
 		t.Fatal(err)
 	}
 	return engine
+}
+
+// TestIndependentCancellationIsNotConcealed pins that an operation which
+// fails with a self-inflicted context.Canceled keeps that failure: no
+// cancellation is ever requested for it, so nothing reclassifies the
+// outcome as a benign requested cancellation.
+func TestIndependentCancellationIsNotConcealed(t *testing.T) {
+	h := newOperationHarness(t)
+	mustRegister(t, h, "selfcancel", script.Command(
+		script.CmdUsage{Summary: "fail with context.Canceled independently", Async: true},
+		func(inv *script.Invocation) (script.Task, error) {
+			// fails on its own after a short delay: no cancellation is ever
+			// requested for this operation
+			return func(context.Context) (string, string, error) {
+				<-time.After(50 * time.Millisecond)
+				return "", "", fmt.Errorf("inner: %w", context.Canceled)
+			}, nil
+		}))
+
+	err := h.runErr(t, "selfcancel &x\nwait x\n")
+	if !strings.Contains(err.Error(), "context canceled") {
+		t.Fatalf("error = %v; want the independent failure preserved", err)
+	}
+}
+
+// TestPanickingBackgroundTaskIsReported pins that a panicking task becomes
+// an engine-classified failure: the operation completes, wait reports it,
+// and the process survives.
+func TestPanickingBackgroundTaskIsReported(t *testing.T) {
+	h := newOperationHarness(t)
+	mustRegister(t, h, "panictask", script.Command(
+		script.CmdUsage{Summary: "panic in the background", Async: true},
+		func(inv *script.Invocation) (script.Task, error) {
+			return func(context.Context) (string, string, error) {
+				panic("background explosion")
+			}, nil
+		}))
+
+	err := h.runErr(t, "panictask &p\nwait p\n")
+	if !strings.Contains(err.Error(), "operation panicked") || !strings.Contains(err.Error(), "background explosion") {
+		t.Fatalf("error = %v; want the panicking task reported", err)
+	}
 }

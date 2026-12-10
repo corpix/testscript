@@ -213,14 +213,17 @@ func parseStmt(filename string, lineno int, line string) (st *stmt, err error) {
 	if n := len(st.args); n > 0 {
 		last := st.args[n-1]
 		if len(last) == 1 && !last[0].Quoted && strings.HasPrefix(last[0].Text, "&") {
-			st.background = true
-			// A trailing &name marker also names the operation. Only
-			// conservative names are reserved: any other trailing &-token
-			// stays an ordinary argument.
-			if name := last[0].Text[1:]; validOperationName(name) {
-				st.opName = name
+			// Only `&` (anonymous) or `&` plus a valid operation name is the
+			// background marker: any other trailing &-token, such as
+			// `echo a &&` or `echo a &1x`, stays an ordinary argument.
+			name := last[0].Text[1:]
+			if name == "" || validOperationName(name) {
+				st.background = true
+				if name != "" {
+					st.opName = name
+				}
+				st.args = st.args[:n-1]
 			}
-			st.args = st.args[:n-1]
 		}
 	}
 	return st, nil

@@ -407,19 +407,26 @@ func (e *Engine) runBackground(inv *Invocation, impl Cmd, st *stmt) Result {
 		if runErr != nil {
 			return Result{Err: evaluate(inv, runErr)}
 		}
-		if !inv.delegatedBackground {
-			// No delegation, no task: the command cannot run in background
-			// (a non-Async command), or an Async command forgot its task.
+		if inv.delegatedBackground {
+			// A delegating command forwarded the background intent to a
+			// nested call, which registered its own operation: the wrapper
+			// itself contributes no work.
+			return Result{}
+		}
+		if !impl.Usage().Async {
 			return Result{Err: inv.fail(internal(errors.New("command cannot be run in background")))}
 		}
-		// A delegating command forwarded the background intent to a nested
-		// call, which registered its own operation: the wrapper itself
-		// contributes no work.
-		return Result{}
+		return Result{Err: inv.fail(internal(errors.New("internal error: async command returned no task")))}
 	}
 	if runErr != nil {
 		op.release()
 		return Result{Err: evaluate(inv, runErr)}
+	}
+	if inv.delegatedBackground {
+		// A delegating command must not start an operation of its own: the
+		// nested call already registered exactly one.
+		op.release()
+		return Result{Err: inv.fail(internal(errors.New("delegating command started its own operation")))}
 	}
 	if !impl.Usage().Async && !inv.delegatedBackground {
 		// The command contributed work of its own but never declared itself
