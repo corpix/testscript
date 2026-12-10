@@ -22,8 +22,6 @@ import (
 // A State encapsulates the current state of a running script engine,
 // including the script environment and any running background commands.
 type State struct {
-	engine *Engine // the engine currently executing the script, if any
-
 	ctx    context.Context
 	cancel context.CancelFunc
 	file   string
@@ -40,9 +38,8 @@ type State struct {
 }
 
 type backgroundCmd struct {
-	command *stmt
-	args    []string // expanded arguments, fixed when the command started
-	wait    WaitFunc
+	inv  *Invocation
+	wait WaitFunc
 }
 
 // NewState returns a new State permanently associated with ctx, with its
@@ -95,7 +92,7 @@ func NewState(ctx context.Context, workdir string, initialEnv []string) (*State,
 // Close returns a non-nil error.
 func (s *State) CloseAndWait(log io.Writer) error {
 	s.cancel()
-	wait, err := Wait().Run(s)
+	wait, err := Wait().Run(&Invocation{State: s})
 	if wait != nil {
 		panic("script: internal error: Wait unexpectedly returns its own WaitFunc")
 	}

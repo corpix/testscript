@@ -54,7 +54,7 @@ func DefaultCmds() map[string]Cmd {
 
 // Command returns a new Cmd with a Usage method that returns a copy of the
 // given CmdUsage and a Run method calls the given function.
-func Command(usage CmdUsage, run func(*State, ...string) (WaitFunc, error)) Cmd {
+func Command(usage CmdUsage, run func(*Invocation) (WaitFunc, error)) Cmd {
 	return &funcCmd{
 		usage: usage,
 		run:   run,
@@ -64,11 +64,11 @@ func Command(usage CmdUsage, run func(*State, ...string) (WaitFunc, error)) Cmd 
 // A funcCmd implements Cmd using a function value.
 type funcCmd struct {
 	usage CmdUsage
-	run   func(*State, ...string) (WaitFunc, error)
+	run   func(*Invocation) (WaitFunc, error)
 }
 
-func (c *funcCmd) Run(s *State, args ...string) (WaitFunc, error) {
-	return c.run(s, args...)
+func (c *funcCmd) Run(inv *Invocation) (WaitFunc, error) {
+	return c.run(inv)
 }
 
 func (c *funcCmd) Usage() *CmdUsage { return &c.usage }
@@ -95,7 +95,8 @@ func Cat() Cmd {
 			Summary: "concatenate files and print to the script's stdout buffer",
 			Args:    "files...",
 		},
-		func(s *State, args ...string) (WaitFunc, error) {
+		func(inv *Invocation) (WaitFunc, error) {
+			s, args := inv.State, inv.Args
 			if len(args) == 0 {
 				return nil, ErrUsage
 			}
@@ -134,7 +135,8 @@ func Cd() Cmd {
 			Summary: "change the working directory",
 			Args:    "dir",
 		},
-		func(s *State, args ...string) (WaitFunc, error) {
+		func(inv *Invocation) (WaitFunc, error) {
+			s, args := inv.State, inv.Args
 			if len(args) != 1 {
 				return nil, ErrUsage
 			}
@@ -153,7 +155,8 @@ func Chmod() Cmd {
 				"Only numerical permissions are supported.",
 			},
 		},
-		func(s *State, args ...string) (WaitFunc, error) {
+		func(inv *Invocation) (WaitFunc, error) {
+			s, args := inv.State, inv.Args
 			if len(args) < 2 {
 				return nil, ErrUsage
 			}
@@ -187,7 +190,8 @@ func Cmp() Cmd {
 				"File1 can be 'stdout' or 'stderr' to compare the stdout or stderr buffer from the most recent command.",
 			},
 		},
-		func(s *State, args ...string) (WaitFunc, error) {
+		func(inv *Invocation) (WaitFunc, error) {
+			s, args := inv.State, inv.Args
 			return nil, doCompare(s, false, args...)
 		})
 }
@@ -205,7 +209,8 @@ func Cmpenv() Cmd {
 				"File1 can be 'stdout' or 'stderr' to compare the script's stdout or stderr buffer.",
 			},
 		},
-		func(s *State, args ...string) (WaitFunc, error) {
+		func(inv *Invocation) (WaitFunc, error) {
+			s, args := inv.State, inv.Args
 			return nil, doCompare(s, true, args...)
 		})
 }
@@ -266,7 +271,8 @@ func Cp() Cmd {
 				"src can include 'stdout' or 'stderr' to copy from the script's stdout or stderr buffer.",
 			},
 		},
-		func(s *State, args ...string) (WaitFunc, error) {
+		func(inv *Invocation) (WaitFunc, error) {
+			s, args := inv.State, inv.Args
 			if len(args) < 2 {
 				return nil, ErrUsage
 			}
@@ -326,7 +332,8 @@ func Echo() Cmd {
 			Summary: "display a line of text",
 			Args:    "string...",
 		},
-		func(s *State, args ...string) (WaitFunc, error) {
+		func(inv *Invocation) (WaitFunc, error) {
+			args := inv.Args
 			var buf strings.Builder
 			for i, arg := range args {
 				if i > 0 {
@@ -365,7 +372,8 @@ func Env() Cmd {
 				"Otherwise, add the listed key=value pairs to the environment or print the listed keys.",
 			},
 		},
-		func(s *State, args ...string) (WaitFunc, error) {
+		func(inv *Invocation) (WaitFunc, error) {
+			s, args := inv.State, inv.Args
 			out := new(strings.Builder)
 			if len(args) == 0 {
 				for _, kv := range s.env {
@@ -409,7 +417,8 @@ func Exec(cancel func(*exec.Cmd) error, waitDelay time.Duration) Cmd {
 			},
 			Async: true,
 		},
-		func(s *State, args ...string) (WaitFunc, error) {
+		func(inv *Invocation) (WaitFunc, error) {
+			s, args := inv.State, inv.Args
 			if len(args) < 1 {
 				return nil, ErrUsage
 			}
@@ -568,7 +577,8 @@ func Exists() Cmd {
 			Summary: "check that files exist",
 			Args:    "[-readonly] [-exec] file...",
 		},
-		func(s *State, args ...string) (WaitFunc, error) {
+		func(inv *Invocation) (WaitFunc, error) {
+			s, args := inv.State, inv.Args
 			var readonly, exec bool
 		loop:
 			for len(args) > 0 {
@@ -621,7 +631,8 @@ func Grep() Cmd {
 			},
 			RegexpArgs: firstNonFlag,
 		},
-		func(s *State, args ...string) (WaitFunc, error) {
+		func(inv *Invocation) (WaitFunc, error) {
+			s, args := inv.State, inv.Args
 			return nil, match(s, args, "", "grep")
 		})
 }
@@ -711,8 +722,9 @@ func Help() Cmd {
 				"To display complete documentation when listing all commands, pass the -v flag.",
 			},
 		},
-		func(s *State, args ...string) (WaitFunc, error) {
-			if s.engine == nil {
+		func(inv *Invocation) (WaitFunc, error) {
+			s, args := inv.State, inv.Args
+			if inv.engine == nil {
 				return nil, errors.New("no engine configured")
 			}
 
@@ -735,18 +747,18 @@ func Help() Cmd {
 
 			out := new(strings.Builder)
 
-			if len(conds) > 0 || (len(args) == 0 && len(s.engine.Conds) > 0) {
+			if len(conds) > 0 || (len(args) == 0 && len(inv.engine.Conds) > 0) {
 				if conds == nil {
 					out.WriteString("conditions:\n\n")
 				}
-				s.engine.ListConds(out, s, conds...)
+				inv.engine.ListConds(out, s, conds...)
 			}
 
 			if len(cmds) > 0 || len(args) == 0 {
 				if len(args) == 0 {
 					out.WriteString("\ncommands:\n\n")
 				}
-				s.engine.ListCmds(out, verbose, cmds...)
+				inv.engine.ListCmds(out, verbose, cmds...)
 			}
 
 			wait := func(*State) (stdout, stderr string, err error) {
@@ -766,7 +778,8 @@ func Mkdir() Cmd {
 				"Unlike Unix mkdir, parent directories are always created if needed.",
 			},
 		},
-		func(s *State, args ...string) (WaitFunc, error) {
+		func(inv *Invocation) (WaitFunc, error) {
+			s, args := inv.State, inv.Args
 			if len(args) < 1 {
 				return nil, ErrUsage
 			}
@@ -789,7 +802,8 @@ func Mv() Cmd {
 				"OS-specific restrictions may apply when old and new are in different directories.",
 			},
 		},
-		func(s *State, args ...string) (WaitFunc, error) {
+		func(inv *Invocation) (WaitFunc, error) {
+			s, args := inv.State, inv.Args
 			if len(args) != 2 {
 				return nil, ErrUsage
 			}
@@ -822,7 +836,8 @@ func Program(name string, cancel func(*exec.Cmd) error, waitDelay time.Duration)
 			Args:    "[args...]",
 			Async:   true,
 		},
-		func(s *State, args ...string) (WaitFunc, error) {
+		func(inv *Invocation) (WaitFunc, error) {
+			s, args := inv.State, inv.Args
 			lookPathOnce.Do(func() {
 				path, pathErr = exec.LookPath(name)
 			})
@@ -843,7 +858,8 @@ func Replace() Cmd {
 				"The 'old' and 'new' arguments are unquoted as if in quoted Go strings.",
 			},
 		},
-		func(s *State, args ...string) (WaitFunc, error) {
+		func(inv *Invocation) (WaitFunc, error) {
+			s, args := inv.State, inv.Args
 			if len(args)%2 != 1 {
 				return nil, ErrUsage
 			}
@@ -883,7 +899,8 @@ func Rm() Cmd {
 				"If the path is a directory, its contents are removed recursively.",
 			},
 		},
-		func(s *State, args ...string) (WaitFunc, error) {
+		func(inv *Invocation) (WaitFunc, error) {
+			s, args := inv.State, inv.Args
 			if len(args) < 1 {
 				return nil, ErrUsage
 			}
@@ -926,7 +943,8 @@ func Sleep() Cmd {
 			},
 			Async: true,
 		},
-		func(s *State, args ...string) (WaitFunc, error) {
+		func(inv *Invocation) (WaitFunc, error) {
+			args := inv.Args
 			if len(args) != 1 {
 				return nil, ErrUsage
 			}
@@ -963,7 +981,8 @@ func Stderr() Cmd {
 			},
 			RegexpArgs: firstNonFlag,
 		},
-		func(s *State, args ...string) (WaitFunc, error) {
+		func(inv *Invocation) (WaitFunc, error) {
+			s, args := inv.State, inv.Args
 			return nil, match(s, args, s.Stderr(), "stderr")
 		})
 }
@@ -980,7 +999,8 @@ func Stdout() Cmd {
 			},
 			RegexpArgs: firstNonFlag,
 		},
-		func(s *State, args ...string) (WaitFunc, error) {
+		func(inv *Invocation) (WaitFunc, error) {
+			s, args := inv.State, inv.Args
 			return nil, match(s, args, s.Stdout(), "stdout")
 		})
 }
@@ -996,7 +1016,8 @@ func Stop() Cmd {
 				"The message is written to the script log, but no error is reported from the script engine.",
 			},
 		},
-		func(s *State, args ...string) (WaitFunc, error) {
+		func(inv *Invocation) (WaitFunc, error) {
+			args := inv.Args
 			if len(args) > 1 {
 				return nil, ErrUsage
 			}
@@ -1032,7 +1053,8 @@ func Symlink() Cmd {
 				"The '->' token (like in 'ls -l' output on Unix) is required.",
 			},
 		},
-		func(s *State, args ...string) (WaitFunc, error) {
+		func(inv *Invocation) (WaitFunc, error) {
+			s, args := inv.State, inv.Args
 			if len(args) != 3 || args[1] != "->" {
 				return nil, ErrUsage
 			}
@@ -1059,7 +1081,8 @@ func Wait() Cmd {
 				"After the call to 'wait', the script's stdout and stderr buffers contain the concatenation of the background commands' outputs.",
 			},
 		},
-		func(s *State, args ...string) (WaitFunc, error) {
+		func(inv *Invocation) (WaitFunc, error) {
+			s, args := inv.State, inv.Args
 			if len(args) > 0 {
 				return nil, ErrUsage
 			}
@@ -1070,10 +1093,10 @@ func Wait() Cmd {
 				stdout, stderr, err := bg.wait(s)
 
 				beforeArgs := ""
-				if len(bg.args) > 0 {
+				if len(bg.inv.Args) > 0 {
 					beforeArgs = " "
 				}
-				s.Logf("[background] %s%s%s\n", bg.command.name, beforeArgs, quoteArgs(bg.args))
+				s.Logf("[background] %s%s%s\n", bg.inv.stmt.name, beforeArgs, quoteArgs(bg.inv.Args))
 
 				if stdout != "" {
 					s.Logf("[stdout]\n%s", stdout)
@@ -1086,7 +1109,7 @@ func Wait() Cmd {
 				if err != nil {
 					s.Logf("[%v]\n", err)
 				}
-				if cmdErr := checkStatus(bg.command, bg.args, err); cmdErr != nil {
+				if cmdErr := checkStatus(bg.inv, err); cmdErr != nil {
 					errs = append(errs, cmdErr.(*CommandError))
 				}
 			}

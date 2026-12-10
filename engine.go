@@ -54,7 +54,6 @@ package script
 
 import (
 	"bufio"
-	"context"
 	"errors"
 	"fmt"
 	"io"
@@ -91,12 +90,13 @@ type Cmd interface {
 	// a WaitFunc that will be called to obtain the result of the command and
 	// update the engine's stdout and stderr buffers.
 	//
-	// Run itself and the returned WaitFunc may inspect and/or modify the State,
-	// but the State's methods must not be called concurrently after Run has
-	// returned.
+	// Run itself and the returned WaitFunc may inspect and/or modify the
+	// invocation's State, but the State's methods must not be called
+	// concurrently after Run has returned.
 	//
-	// Run may retain and access the args slice until the WaitFunc has returned.
-	Run(s *State, args ...string) (WaitFunc, error)
+	// Run may retain and access the invocation's arguments until the WaitFunc
+	// has returned; it must not modify them.
+	Run(inv *Invocation) (WaitFunc, error)
 
 	// Usage returns the usage for the command, which the caller must not modify.
 	Usage() *CmdUsage
@@ -162,9 +162,6 @@ type CondUsage struct {
 // before returning. To stop those, use [State.CloseAndWait] or the
 // [Wait] command.
 func (e *Engine) Execute(s *State, file string, script *bufio.Reader, log io.Writer) (err error) {
-	defer func(prev *Engine) { s.engine = prev }(s.engine)
-	s.engine = e
-
 	var sectionStart time.Time
 	// endSection flushes the logs for the current section from s.log to log.
 	// ok indicates whether all commands in the section succeeded.
@@ -260,34 +257,9 @@ func (e *Engine) Execute(s *State, file string, script *bufio.Reader, log io.Wri
 			return lineErr(err)
 		}
 
-		// Evaluate condition guards.
-		ok, err := e.conditionsActive(s, cmd.conds)
-		if err != nil {
-			return lineErr(err)
-		}
-		if !ok {
-			s.Logf("[condition not met]\n")
-			continue
-		}
-
-		impl := e.Cmds[cmd.name]
-
-		// Determine which arguments the command interprets as regular
-		// expressions, then expand variables in the arguments. Both use the
-		// raw, unexpanded argument text; expansion happens here, at execution
-		// time, so the parsed statement is never modified.
-		var regexpArgs []int
-		if impl != nil {
-			usage := impl.Usage()
-			if usage.RegexpArgs != nil {
-				regexpArgs = usage.RegexpArgs(argTexts(cmd.args)...)
-			}
-		}
-		args := expandArgs(s, cmd.args, regexpArgs)
-
-		// Run the command.
-		err = e.runCommand(s, cmd, args, impl)
-		if err != nil {
+		// Run the command. Errors returned by dispatch are already
+		// positioned, so they are not wrapped again here.
+		if err := e.dispatch(s, cmd); err != nil {
 			if stop := (stopError{}); errors.As(err, &stop) {
 				// Since the 'stop' command halts execution of the entire script,
 				// log its message separately from the section in which it appears.
@@ -297,7 +269,7 @@ func (e *Engine) Execute(s *State, file string, script *bufio.Reader, log io.Wri
 					return nil
 				}
 			}
-			return lineErr(err)
+			return err
 		}
 	}
 
@@ -339,99 +311,6 @@ func (e *Engine) conditionsActive(s *State, conds []condition) (bool, error) {
 	}
 
 	return true, nil
-}
-
-func (e *Engine) runCommand(s *State, cmd *stmt, args []string, impl Cmd) error {
-	if impl == nil {
-		return cmdError(cmd, args, errors.New("unknown command"))
-	}
-
-	async := impl.Usage().Async
-	if cmd.background && !async {
-		return cmdError(cmd, args, errors.New("command cannot be run in background"))
-	}
-
-	wait, runErr := impl.Run(s, args...)
-	if wait == nil {
-		if async && runErr == nil {
-			return cmdError(cmd, args, errors.New("internal error: async command returned a nil WaitFunc"))
-		}
-		return checkStatus(cmd, args, runErr)
-	}
-	if runErr != nil {
-		return cmdError(cmd, args, errors.New("internal error: command returned both an error and a WaitFunc"))
-	}
-
-	if cmd.background {
-		s.background = append(s.background, backgroundCmd{
-			command: cmd,
-			args:    args,
-			wait:    wait,
-		})
-		// Clear stdout and stderr, since they no longer correspond to the last
-		// command executed.
-		s.stdout = ""
-		s.stderr = ""
-		return nil
-	}
-
-	if wait != nil {
-		stdout, stderr, waitErr := wait(s)
-		s.stdout = stdout
-		s.stderr = stderr
-		if stdout != "" {
-			s.Logf("[stdout]\n%s", stdout)
-		}
-		if stderr != "" {
-			s.Logf("[stderr]\n%s", stderr)
-		}
-		if cmdErr := checkStatus(cmd, args, waitErr); cmdErr != nil {
-			return cmdErr
-		}
-		if waitErr != nil {
-			// waitErr was expected (by cmd.want), so log it instead of returning it.
-			s.Logf("[%v]\n", waitErr)
-		}
-	}
-	return nil
-}
-
-func checkStatus(cmd *stmt, args []string, err error) error {
-	if err == nil {
-		if cmd.want == failure {
-			return cmdError(cmd, args, ErrUnexpectedSuccess)
-		}
-		return nil
-	}
-
-	if s := (stopError{}); errors.As(err, &s) {
-		// This error originated in the Stop command.
-		// Propagate it as-is.
-		return cmdError(cmd, args, err)
-	}
-
-	if w := (waitError{}); errors.As(err, &w) {
-		// This error was surfaced from a background process by a call to Wait.
-		// Add a call frame for Wait itself, but ignore its "want" field.
-		// (Wait itself cannot fail to wait on commands or else it would leak
-		// processes and/or goroutines — so a negative assertion for it would be at
-		// best ambiguous.)
-		return cmdError(cmd, args, err)
-	}
-
-	if cmd.want == success {
-		return cmdError(cmd, args, err)
-	}
-
-	if cmd.want == failure && (errors.Is(err, context.DeadlineExceeded) || errors.Is(err, context.Canceled)) {
-		// The command was terminated because the script is no longer interested in
-		// its output, so we don't know what it would have done had it run to
-		// completion — for all we know, it could have exited without error if it
-		// ran just a smidge faster.
-		return cmdError(cmd, args, err)
-	}
-
-	return nil
 }
 
 // ListCmds prints to w a list of the named commands,

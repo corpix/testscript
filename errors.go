@@ -5,6 +5,7 @@
 package script
 
 import (
+	"context"
 	"errors"
 	"fmt"
 )
@@ -23,14 +24,52 @@ type CommandError struct {
 	Err  error
 }
 
-func cmdError(cmd *stmt, args []string, err error) *CommandError {
+func cmdError(inv *Invocation, err error) *CommandError {
 	return &CommandError{
-		File: cmd.file,
-		Line: cmd.line,
-		Op:   cmd.name,
-		Args: args,
+		File: inv.stmt.file,
+		Line: inv.stmt.line,
+		Op:   inv.stmt.name,
+		Args: inv.Args,
 		Err:  err,
 	}
+}
+
+func checkStatus(inv *Invocation, err error) error {
+	if err == nil {
+		if inv.stmt.want == failure {
+			return cmdError(inv, ErrUnexpectedSuccess)
+		}
+		return nil
+	}
+
+	if s := (stopError{}); errors.As(err, &s) {
+		// This error originated in the Stop command.
+		// Propagate it as-is.
+		return cmdError(inv, err)
+	}
+
+	if w := (waitError{}); errors.As(err, &w) {
+		// This error was surfaced from a background process by a call to Wait.
+		// Add a call frame for Wait itself, but ignore its "want" field.
+		// (Wait itself cannot fail to wait on commands or else it would leak
+		// processes and/or goroutines — so a negative assertion for it would be at
+		// best ambiguous.)
+		return cmdError(inv, err)
+	}
+
+	if inv.stmt.want == success {
+		return cmdError(inv, err)
+	}
+
+	if inv.stmt.want == failure && (errors.Is(err, context.DeadlineExceeded) || errors.Is(err, context.Canceled)) {
+		// The command was terminated because the script is no longer interested in
+		// its output, so we don't know what it would have done had it run to
+		// completion — for all we know, it could have exited without error if it
+		// ran just a smidge faster.
+		return cmdError(inv, err)
+	}
+
+	return nil
 }
 
 func (e *CommandError) Error() string {

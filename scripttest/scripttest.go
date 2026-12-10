@@ -79,19 +79,10 @@ func Run(t testing.TB, e *script.Engine, s *script.State, filename string, testS
 
 		if testing.Verbose() {
 			// Add the environment to the start of the script log.
-			wait, err := script.Env().Run(s)
-			if err != nil {
-				t.Fatal(err)
+			for _, kv := range s.Environ() {
+				s.Logf("%s\n", kv)
 			}
-			if wait != nil {
-				stdout, stderr, err := wait(s)
-				if err != nil {
-					t.Fatalf("env: %v\n%s", err, stderr)
-				}
-				if len(stdout) > 0 {
-					s.Logf("%s\n", stdout)
-				}
-			}
+			s.Logf("\n")
 		}
 
 		return e.Execute(s, filename, bufio.NewReader(testScript), log)
@@ -116,7 +107,8 @@ func Skip() script.Cmd {
 			Summary: "skip the current test",
 			Args:    "[msg]",
 		},
-		func(_ *script.State, args ...string) (script.WaitFunc, error) {
+		func(inv *script.Invocation) (script.WaitFunc, error) {
+			args := inv.Args
 			if len(args) > 1 {
 				return nil, script.ErrUsage
 			}

@@ -1,0 +1,150 @@
+// Copyright 2022 The Go Authors. All rights reserved.
+// Use of this source code is governed by a BSD-style
+// license that can be found in the LICENSE file.
+
+package script
+
+import (
+	"errors"
+	"fmt"
+)
+
+// An Invocation carries everything one execution of a command needs: the state
+// it runs in, its arguments (raw and expanded), and the statement it was
+// invoked as.
+//
+// An Invocation is created by the dispatcher for each execution, whether the
+// command originated in a script statement or in a programmatic invocation.
+// Handlers may retain an Invocation, and its Args and Raw slices, until the
+// WaitFunc returned from the same execution has returned; they must not modify
+// the slices.
+type Invocation struct {
+	// State is the state of the script in which the command runs.
+	State *State
+
+	// Args holds the command's arguments, with variables expanded.
+	Args []string
+
+	// Raw holds the command's arguments as written, unexpanded. Handlers that
+	// forward arguments to other commands pass Raw values on, so that the
+	// receiving command's own expansion rules apply.
+	Raw []Arg
+
+	// engine is the engine whose command registry resolved the statement.
+	engine *Engine
+
+	// stmt is the statement this invocation executes. Statements parsed from
+	// a script carry a source location; statements built programmatically
+	// may not.
+	stmt *stmt
+}
+
+// dispatch executes a single parsed statement. It is the only path by which a
+// command runs: statements read from a script and programmatic invocations
+// both go through it, and it owns condition evaluation, command resolution,
+// argument preparation, handler invocation, output handling, and result
+// evaluation.
+//
+// The returned error is always positioned: command failures are wrapped in a
+// *CommandError carrying the statement's location (if any) and expanded
+// arguments; errors from condition evaluation carry the statement's location
+// when it has one.
+//
+// Handlers run synchronously in the calling goroutine.
+func (e *Engine) dispatch(s *State, st *stmt) error {
+	ok, err := e.conditionsActive(s, st.conds)
+	if err != nil {
+		return st.locate(err)
+	}
+	if !ok {
+		s.Logf("[condition not met]\n")
+		return nil
+	}
+
+	inv := &Invocation{
+		State:  s,
+		Raw:    st.args,
+		engine: e,
+		stmt:   st,
+	}
+
+	if impl := e.Cmds[st.name]; impl != nil {
+		// Determine which arguments the command interprets as regular
+		// expressions, then expand variables in the arguments.
+		var regexpArgs []int
+		if usage := impl.Usage(); usage.RegexpArgs != nil {
+			regexpArgs = usage.RegexpArgs(argTexts(st.args)...)
+		}
+		inv.Args = expandArgs(s, st.args, regexpArgs)
+		return inv.run(impl)
+	}
+
+	// Unknown command: expand the arguments anyway, so that the error names
+	// them as the script wrote them, expanded.
+	inv.Args = expandArgs(s, st.args, nil)
+	return inv.fail(errors.New("unknown command"))
+}
+
+// run invokes the command implementation and evaluates its outcome.
+func (inv *Invocation) run(impl Cmd) error {
+	s, st := inv.State, inv.stmt
+
+	async := impl.Usage().Async
+	if st.background && !async {
+		return inv.fail(errors.New("command cannot be run in background"))
+	}
+
+	wait, runErr := impl.Run(inv)
+	if wait == nil {
+		if async && runErr == nil {
+			return inv.fail(errors.New("internal error: async command returned a nil WaitFunc"))
+		}
+		return checkStatus(inv, runErr)
+	}
+	if runErr != nil {
+		return inv.fail(errors.New("internal error: command returned both an error and a WaitFunc"))
+	}
+
+	if st.background {
+		s.background = append(s.background, backgroundCmd{inv: inv, wait: wait})
+		// Clear stdout and stderr, since they no longer correspond to the last
+		// command executed.
+		s.stdout = ""
+		s.stderr = ""
+		return nil
+	}
+
+	stdout, stderr, waitErr := wait(s)
+	s.stdout = stdout
+	s.stderr = stderr
+	if stdout != "" {
+		s.Logf("[stdout]\n%s", stdout)
+	}
+	if stderr != "" {
+		s.Logf("[stderr]\n%s", stderr)
+	}
+	if cmdErr := checkStatus(inv, waitErr); cmdErr != nil {
+		return cmdErr
+	}
+	if waitErr != nil {
+		// waitErr was expected (by st.want), so log it instead of returning it.
+		s.Logf("[%v]\n", waitErr)
+	}
+	return nil
+}
+
+// fail reports a command-level failure, framed with the invocation's location
+// and expanded arguments.
+func (inv *Invocation) fail(err error) *CommandError {
+	return cmdError(inv, err)
+}
+
+// locate adds the statement's source location to an error produced outside a
+// command frame, such as a condition evaluation error. Statements parsed from
+// a script always have a location; statements built programmatically may not.
+func (st *stmt) locate(err error) error {
+	if st.file == "" {
+		return err
+	}
+	return fmt.Errorf("%s:%d: %w", st.file, st.line, err)
+}
