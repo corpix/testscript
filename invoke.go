@@ -62,6 +62,10 @@ const maxInvokeDepth = 100
 //
 // Invoke does not create isolation, ownership, or cleanup boundaries: it is a
 // frame in the dispatcher, not a scope.
+//
+// Like every other access to the state, Invoke must run on the goroutine that
+// is executing the script — from Run or a WaitFunc of one of that state's
+// executions; concurrent use races on the state.
 func (inv *Invocation) Invoke(name string, args ...Arg) error {
 	if inv.engine == nil {
 		return internal(errors.New("no engine configured"))
@@ -151,6 +155,9 @@ func (inv *Invocation) run(impl Cmd) error {
 	}
 
 	if st.background {
+		// Snapshot the arguments: diagnostics taken at join time must not
+		// reflect handler mutations made between start and join.
+		inv.Args = append(make([]string, 0, len(inv.Args)), inv.Args...)
 		s.background = append(s.background, backgroundCmd{inv: inv, wait: wait})
 		// Clear stdout and stderr, since they no longer correspond to the last
 		// command executed.

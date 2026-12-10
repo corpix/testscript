@@ -147,8 +147,9 @@ func cmdError(inv *Invocation, err error) *CommandError {
 		Line: inv.stmt.line,
 		Op:   inv.stmt.name,
 		// Copy: handlers may keep mutating inv.Args after the frame is
-		// built, and the diagnostic must not change with it.
-		Args: append([]string(nil), inv.Args...),
+		// built, and the diagnostic must not change with it. The result is
+		// non-nil even for zero-argument commands.
+		Args: append(make([]string, 0, len(inv.Args)), inv.Args...),
 		Err:  err,
 	}
 }

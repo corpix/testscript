@@ -34,6 +34,8 @@ func testEngine() *Engine {
 			_, err := exec.LookPath(name)
 			return err == nil, nil
 		})
+	// Deterministic cancellation source for the negation tests.
+	e.Cmds["cancelsleep"] = cancelsleep()
 	return e
 }
 
@@ -231,8 +233,7 @@ func TestNegationAndTolerance(t *testing.T) {
 	tests := []struct {
 		name string
 
-		line     string
-		canceled bool
+		line string
 
 		wantErr string // "" when the line must pass
 	}{
@@ -275,10 +276,12 @@ func TestNegationAndTolerance(t *testing.T) {
 			wantErr: "unknown command",
 		},
 		{
-			name:     "negated cancellation fails",
-			line:     "! sleep 5s",
-			canceled: true,
-			wantErr:  "context canceled",
+			// The command observes the cancellation itself, so this exercises
+			// the negation rule rather than the loop-boundary check that a
+			// pre-cancelled context would hit first.
+			name:    "negated cancellation fails",
+			line:    "! cancelsleep",
+			wantErr: "cancelsleep: context canceled",
 		},
 		{
 			name: "tolerated assertion failure passes",
@@ -311,11 +314,7 @@ func TestNegationAndTolerance(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			ctx := context.Background()
-			if tt.canceled {
-				ctx = canceledContext()
-			}
-			res := runScript(t, ctx, testEngine(), nil, nil, tt.line+"\n")
+			res := runScript(t, context.Background(), testEngine(), nil, nil, tt.line+"\n")
 			if tt.wantErr == "" {
 				if res.Err != nil {
 					t.Fatalf("execute(%q): unexpected error %v (transcript: %s)", tt.line, res.Err, res.Transcript)
@@ -334,10 +333,8 @@ func TestNegationAndTolerance(t *testing.T) {
 // cancelled, not at the loop boundary: cancellation is not an expected
 // failure, so the '?' prefix does not conceal it.
 func TestToleratedCancellationAttribution(t *testing.T) {
-	e := testEngine()
-	e.Cmds["cancelsleep"] = cancelsleep()
 	script := "? cancelsleep\necho after\n"
-	res := runScript(t, context.Background(), e, nil, nil, script)
+	res := runScript(t, context.Background(), testEngine(), nil, nil, script)
 	if want := "script.txt:1: cancelsleep: context canceled"; res.Text() != want {
 		t.Fatalf("error = %v; want %q", res.Err, want)
 	}
@@ -375,9 +372,7 @@ func hang() Cmd {
 }
 
 func TestCancellationInterruptsForegroundCommand(t *testing.T) {
-	e := testEngine()
-	e.Cmds["cancelsleep"] = cancelsleep()
-	res := runScript(t, context.Background(), e, nil, nil, "cancelsleep\n")
+	res := runScript(t, context.Background(), testEngine(), nil, nil, "cancelsleep\n")
 	if want := "script.txt:1: cancelsleep: context canceled"; res.Text() != want {
 		t.Fatalf("error = %v; want %q", res.Err, want)
 	}
