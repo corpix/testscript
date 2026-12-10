@@ -96,13 +96,28 @@ const (
 )
 
 // classify inspects the error chain of an outcome and reports its class.
+// The order is the precedence: a more specific outcome wins over handler
+// classifications that wrap it, so an engine error or a cancellation can never
+// be reclassified as a negatable failure by a wrapper.
 func classify(err error) outcomeClass {
 	var stop stopError
 	if errors.As(err, &stop) {
 		return outcomeControl
 	}
+	var w waitError
+	if errors.As(err, &w) {
+		// waitError aggregates outcomes that were already evaluated against
+		// each background command's own expectation. As a whole it is a
+		// report rather than a failure of the wait command itself, so no
+		// expectation can absorb it.
+		return outcomeUnknown
+	}
 	if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
 		return outcomeCanceled
+	}
+	var engErr internalError
+	if errors.As(err, &engErr) {
+		return outcomeInternal
 	}
 	if errors.Is(err, ErrUsage) {
 		return outcomeUsage
@@ -112,10 +127,6 @@ func classify(err error) outcomeClass {
 	}
 	if errors.Is(err, ErrOperation) {
 		return outcomeOperation
-	}
-	var engErr internalError
-	if errors.As(err, &engErr) {
-		return outcomeInternal
 	}
 	return outcomeUnknown
 }
@@ -135,7 +146,9 @@ func cmdError(inv *Invocation, err error) *CommandError {
 		File: inv.stmt.file,
 		Line: inv.stmt.line,
 		Op:   inv.stmt.name,
-		Args: inv.Args,
+		// Copy: handlers may keep mutating inv.Args after the frame is
+		// built, and the diagnostic must not change with it.
+		Args: append([]string(nil), inv.Args...),
 		Err:  err,
 	}
 }

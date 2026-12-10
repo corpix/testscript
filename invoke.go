@@ -37,14 +37,6 @@ type Invocation struct {
 	// a script carry a source location; statements built programmatically
 	// may not.
 	stmt *stmt
-
-	// parent is the invocation whose handler started this one, if any.
-	// It is nil for statements executed directly by Execute.
-	parent *Invocation
-
-	// depth is this invocation's position in the chain of nested invocations.
-	// Statements executed by Execute have depth 0.
-	depth int
 }
 
 // maxInvokeDepth bounds how deeply commands may invoke other commands.
@@ -72,7 +64,7 @@ const maxInvokeDepth = 100
 // frame in the dispatcher, not a scope.
 func (inv *Invocation) Invoke(name string, args ...Arg) error {
 	if inv.engine == nil {
-		return errors.New("no engine configured")
+		return internal(errors.New("no engine configured"))
 	}
 	st := &stmt{
 		file: inv.stmt.file,
@@ -80,7 +72,7 @@ func (inv *Invocation) Invoke(name string, args ...Arg) error {
 		name: name,
 		args: args,
 	}
-	return inv.engine.dispatch(inv.State, st, inv)
+	return inv.engine.dispatch(inv.State, st)
 }
 
 // dispatch executes a single parsed statement. It is the only path by which a
@@ -95,10 +87,15 @@ func (inv *Invocation) Invoke(name string, args ...Arg) error {
 // when it has one.
 //
 // Handlers run synchronously in the calling goroutine.
-func (e *Engine) dispatch(s *State, st *stmt, parent *Invocation) error {
-	if parent != nil && parent.depth >= maxInvokeDepth {
+func (e *Engine) dispatch(s *State, st *stmt) error {
+	// The nesting bound lives on the state, not on the frames, so it holds
+	// even when a handler invokes through a frame it retained from an
+	// earlier execution.
+	if s.invokeDepth >= maxInvokeDepth {
 		return st.locate(internal(errors.New("command invocation nested too deeply")))
 	}
+	s.invokeDepth++
+	defer func() { s.invokeDepth-- }()
 
 	ok, err := e.conditionsActive(s, st.conds)
 	if err != nil {
@@ -114,11 +111,6 @@ func (e *Engine) dispatch(s *State, st *stmt, parent *Invocation) error {
 		Raw:    st.args,
 		engine: e,
 		stmt:   st,
-		parent: parent,
-		depth:  0,
-	}
-	if parent != nil {
-		inv.depth = parent.depth + 1
 	}
 
 	if impl := e.Cmds[st.name]; impl != nil {

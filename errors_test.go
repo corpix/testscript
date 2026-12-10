@@ -43,6 +43,20 @@ func TestFailureClassification(t *testing.T) {
 		{name: "wrapped cancellation", err: Operation(context.Canceled), want: outcomeCanceled},
 		{name: "control", err: stopError{}, want: outcomeControl},
 		{name: "engine", err: internal(errBoom), want: outcomeInternal},
+		{
+			name: "engine error cannot be reclassified as an operation",
+			err:  Operation(internal(errBoom)),
+			want: outcomeInternal,
+		},
+		{
+			// A waitError wrapping a single classified failure must not leak
+			// that classification: the aggregate is a report, not a failure.
+			name: "wait aggregate",
+			err: waitError{errs: []*CommandError{{
+				File: "script.txt", Line: 1, Op: "exec", Err: Operation(errBoom),
+			}}},
+			want: outcomeUnknown,
+		},
 	}
 	for _, tt := range tests {
 		if got := classify(tt.err); got != tt.want {
@@ -57,6 +71,7 @@ func TestEvaluate(t *testing.T) {
 	usage := Usage(errBoom)
 	canceled := context.Canceled
 	stop := stopError{}
+	aggregate := waitError{errs: []*CommandError{{Op: "exec", Err: op}}}
 
 	mk := func(want expectedStatus) *Invocation {
 		return &Invocation{stmt: &stmt{want: want, name: "x"}}
@@ -95,6 +110,10 @@ func TestEvaluate(t *testing.T) {
 		{name: "control under success", want: success, err: stop, expectErr: true},
 		{name: "control under negation", want: failure, err: stop, expectErr: true},
 		{name: "control under tolerance", want: successOrFailure, err: stop, expectErr: true},
+
+		{name: "wait aggregate under success", want: success, err: aggregate, expectErr: true},
+		{name: "wait aggregate under negation", want: failure, err: aggregate, expectErr: true},
+		{name: "wait aggregate under tolerance", want: successOrFailure, err: aggregate, expectErr: true},
 	}
 
 	for _, tt := range tests {

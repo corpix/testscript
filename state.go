@@ -24,8 +24,12 @@ import (
 type State struct {
 	ctx    context.Context
 	cancel context.CancelFunc
-	file   string
 	log    bytes.Buffer
+
+	// invokeDepth is the dispatcher's current nesting depth. It lives on the
+	// state rather than on invocation frames so the bound holds even when a
+	// handler invokes through a frame it retained from an earlier execution.
+	invokeDepth int
 
 	workdir string            // initial working directory
 	pwd     string            // current working directory during execution
@@ -92,10 +96,7 @@ func NewState(ctx context.Context, workdir string, initialEnv []string) (*State,
 // Close returns a non-nil error.
 func (s *State) CloseAndWait(log io.Writer) error {
 	s.cancel()
-	wait, err := Wait().Run(&Invocation{State: s})
-	if wait != nil {
-		panic("script: internal error: Wait unexpectedly returns its own WaitFunc")
-	}
+	err := waitAll(s)
 	if flushErr := s.flushLog(log); err == nil {
 		err = flushErr
 	}

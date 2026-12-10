@@ -185,6 +185,8 @@ func TestConditionErrors(t *testing.T) {
 	}
 }
 
+// TestStopHaltsScriptWithoutError pins that control outcomes pass through
+// every prefix: '!' and '?' do not swallow or negate a stop.
 func TestStopHaltsScriptWithoutError(t *testing.T) {
 	script := "echo before\nstop done\necho after\n"
 	want := "> echo before\n[stdout]\nbefore\n> stop done\nstop: done\n"
@@ -194,6 +196,18 @@ func TestStopHaltsScriptWithoutError(t *testing.T) {
 	}
 	if res.Transcript != want {
 		t.Errorf("transcript:\n got:\n%s\nwant:\n%s", res.Transcript, want)
+	}
+}
+
+func TestStopPropagatesThroughTolerancePrefixes(t *testing.T) {
+	for _, line := range []string{"! stop done", "? stop done"} {
+		res := runScript(t, context.Background(), testEngine(), nil, nil, line+"\necho after\n")
+		if res.Err != nil {
+			t.Fatalf("%q: execute: %v", line, res.Err)
+		}
+		if strings.Contains(res.Transcript, "after") {
+			t.Errorf("%q: execution continued past a stop; transcript: %q", line, res.Transcript)
+		}
 	}
 }
 
@@ -320,12 +334,11 @@ func TestNegationAndTolerance(t *testing.T) {
 // cancelled, not at the loop boundary: cancellation is not an expected
 // failure, so the '?' prefix does not conceal it.
 func TestToleratedCancellationAttribution(t *testing.T) {
-	ctx, cancel := context.WithCancel(context.Background())
-	time.AfterFunc(10*time.Millisecond, cancel)
-	defer cancel()
-	script := "? sleep 30s\necho after\n"
-	res := runScript(t, ctx, testEngine(), nil, nil, script)
-	if want := "script.txt:1: sleep 30s: context canceled"; res.Text() != want {
+	e := testEngine()
+	e.Cmds["cancelsleep"] = cancelsleep()
+	script := "? cancelsleep\necho after\n"
+	res := runScript(t, context.Background(), e, nil, nil, script)
+	if want := "script.txt:1: cancelsleep: context canceled"; res.Text() != want {
 		t.Fatalf("error = %v; want %q", res.Err, want)
 	}
 	if strings.Contains(res.Transcript, "after") {
@@ -333,20 +346,49 @@ func TestToleratedCancellationAttribution(t *testing.T) {
 	}
 }
 
+// cancelsleep returns an async command that cancels the state's context and
+// then blocks until it observes the cancellation. Commands built from it make
+// cancellation tests deterministic: there is no timer racing the dispatcher.
+func cancelsleep() Cmd {
+	return Command(
+		CmdUsage{Summary: "cancel the script context, then block until cancelled", Async: true},
+		func(inv *Invocation) (WaitFunc, error) {
+			inv.State.cancel()
+			return func(s *State) (string, string, error) {
+				<-s.ctx.Done()
+				return "", "", s.ctx.Err()
+			}, nil
+		})
+}
+
+// hang returns an async command that blocks until the state's context is done
+// and then reports its error, without cancelling anything itself.
+func hang() Cmd {
+	return Command(
+		CmdUsage{Summary: "block until the script context is done", Async: true},
+		func(inv *Invocation) (WaitFunc, error) {
+			return func(s *State) (string, string, error) {
+				<-s.ctx.Done()
+				return "", "", s.ctx.Err()
+			}, nil
+		})
+}
+
 func TestCancellationInterruptsForegroundCommand(t *testing.T) {
-	ctx, cancel := context.WithCancel(context.Background())
-	time.AfterFunc(10*time.Millisecond, cancel)
-	defer cancel()
-	res := runScript(t, ctx, testEngine(), nil, nil, "sleep 30s\n")
-	if !strings.Contains(res.Text(), "script.txt:1: sleep 30s: context canceled") {
-		t.Fatalf("error = %v; want sleep 30s: context canceled", res.Err)
+	e := testEngine()
+	e.Cmds["cancelsleep"] = cancelsleep()
+	res := runScript(t, context.Background(), e, nil, nil, "cancelsleep\n")
+	if want := "script.txt:1: cancelsleep: context canceled"; res.Text() != want {
+		t.Fatalf("error = %v; want %q", res.Err, want)
 	}
 }
 
 func TestDeadlineInterruptsForegroundCommand(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Millisecond)
 	defer cancel()
-	res := runScript(t, ctx, testEngine(), nil, nil, "sleep 30s\n")
+	e := testEngine()
+	e.Cmds["hang"] = hang()
+	res := runScript(t, ctx, e, nil, nil, "hang\n")
 	if res.Err == nil || !errors.Is(res.Err, context.DeadlineExceeded) {
 		t.Fatalf("error = %v; want DeadlineExceeded", res.Err)
 	}
@@ -408,8 +450,56 @@ func TestBackgroundFailureIsReportedByWait(t *testing.T) {
 	}
 }
 
+// TestWaitOutcomeIsTerminal pins that the wait command's aggregate report of
+// unexpected background outcomes cannot be absorbed by an expectation, no
+// matter how the individual failures were classified.
+func TestWaitOutcomeIsTerminal(t *testing.T) {
+	if _, err := exec.LookPath("sh"); err != nil {
+		t.Skip("sh not available")
+	}
+	tests := []struct {
+		name     string
+		waitLine string
+		wantErr  string
+	}{
+		{
+			name:     "negated wait cannot conceal one failed background command",
+			waitLine: "! wait",
+			wantErr:  "exit status 7",
+		},
+		{
+			name:     "tolerated wait cannot conceal one failed background command",
+			waitLine: "? wait",
+			wantErr:  "exit status 7",
+		},
+		{
+			name:     "negated wait with no failures is unexpected success",
+			waitLine: "! wait",
+			wantErr:  "unexpected success",
+		},
+	}
+	for i, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			background := ""
+			if i < 2 {
+				background = "[exec:sh] exec sh -c 'exit 7' &\n"
+			} else {
+				background = "[exec:sh] exec sh -c 'exit 0' &\n"
+			}
+			script := background + "[exec:sh] " + tt.waitLine + "\n"
+			res := runScript(t, context.Background(), testEngine(), nil, nil, script)
+			if !strings.Contains(res.Text(), tt.wantErr) {
+				t.Fatalf("error = %v; want it to contain %q", res.Err, tt.wantErr)
+			}
+		})
+	}
+}
+
 func TestBackgroundStartClearsBuffers(t *testing.T) {
-	script := "echo hi\nsleep 0.01s &\n"
+	// A sleep that cannot complete in the test's lifetime makes the
+	// CloseAndWait outcome deterministic: the command is always cancelled,
+	// never finished.
+	script := "echo hi\nsleep 60s &\n"
 	res := runScript(t, context.Background(), testEngine(), nil, nil, script)
 	if res.Err != nil {
 		t.Fatalf("execute: %v", res.Err)
@@ -420,8 +510,8 @@ func TestBackgroundStartClearsBuffers(t *testing.T) {
 	// The pending background command is cancelled by the close and its
 	// outcome is reported.
 	closeErr := res.State.CloseAndWait(io.Discard)
-	if closeErr == nil || !strings.Contains(closeErr.Error(), "sleep 0.01s: context canceled") {
-		t.Fatalf("close: %v; want sleep 0.01s: context canceled", closeErr)
+	if closeErr == nil || !strings.Contains(closeErr.Error(), "sleep 60s: context canceled") {
+		t.Fatalf("close: %v; want sleep 60s: context canceled", closeErr)
 	}
 }
 

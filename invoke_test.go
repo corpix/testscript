@@ -345,6 +345,39 @@ func TestEngineSharedAcrossConcurrentExecutions(t *testing.T) {
 	wg.Wait()
 }
 
+// TestRetainedFrameInvocationStaysBounded pins that the invocation depth bound
+// lives on the state, not on the frames: unbounded recursion driven through a
+// single retained depth-0 frame is cut off by the dispatcher instead of
+// overflowing the stack.
+func TestRetainedFrameInvocationStaysBounded(t *testing.T) {
+	h := newHarness(t, context.Background(), nil, nil)
+
+	var frame *script.Invocation
+	h.engine.Cmds["capture"] = script.Command(
+		script.CmdUsage{Summary: "retain the invocation"},
+		func(inv *script.Invocation) (script.WaitFunc, error) {
+			frame = inv
+			return nil, nil
+		})
+	h.run(t, "capture\n")
+
+	var calls int
+	h.engine.Cmds["self"] = script.Command(
+		script.CmdUsage{Summary: "invoke self through the retained frame"},
+		func(inv *script.Invocation) (script.WaitFunc, error) {
+			calls++
+			return nil, frame.Invoke("self")
+		})
+
+	err := frame.Invoke("self")
+	if err == nil || !strings.Contains(err.Error(), "nested too deeply") {
+		t.Fatalf("error = %v; want a depth error", err)
+	}
+	if calls > 200 {
+		t.Errorf("recursion ran %d levels deep; want it bounded well below that", calls)
+	}
+}
+
 // TestNativeCommandsStillWork guards that the refactored default commands
 // keep behaving when driven programmatically alongside synthetic ones.
 func TestNativeCommandsAlongsideSynthetic(t *testing.T) {

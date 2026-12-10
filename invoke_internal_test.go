@@ -21,7 +21,7 @@ func TestDispatchWithoutLocation(t *testing.T) {
 	}
 
 	// A usage error from a location-less statement.
-	err = e.dispatch(s, &stmt{name: "cmp", args: []Arg{Literal("onearg")}}, nil)
+	err = e.dispatch(s, &stmt{name: "cmp", args: []Arg{Literal("onearg")}})
 	if err == nil {
 		t.Fatal("expected a usage error")
 	}
@@ -33,7 +33,7 @@ func TestDispatchWithoutLocation(t *testing.T) {
 	}
 
 	// A condition evaluation error from a location-less statement.
-	err = e.dispatch(s, &stmt{name: "echo", conds: []condition{{tag: "nosuch"}}}, nil)
+	err = e.dispatch(s, &stmt{name: "echo", conds: []condition{{tag: "nosuch"}}})
 	if err == nil {
 		t.Fatal("expected a condition error")
 	}

@@ -725,7 +725,7 @@ func Help() Cmd {
 		func(inv *Invocation) (WaitFunc, error) {
 			s, args := inv.State, inv.Args
 			if inv.engine == nil {
-				return nil, errors.New("no engine configured")
+				return nil, internal(errors.New("no engine configured"))
 			}
 
 			verbose := false
@@ -1086,46 +1086,52 @@ func Wait() Cmd {
 			},
 		},
 		func(inv *Invocation) (WaitFunc, error) {
-			s, args := inv.State, inv.Args
-			if len(args) > 0 {
+			if len(inv.Args) > 0 {
 				return nil, ErrUsage
 			}
-
-			var stdouts, stderrs []string
-			var errs []*CommandError
-			for _, bg := range s.background {
-				stdout, stderr, err := bg.wait(s)
-
-				beforeArgs := ""
-				if len(bg.inv.Args) > 0 {
-					beforeArgs = " "
-				}
-				s.Logf("[background] %s%s%s\n", bg.inv.stmt.name, beforeArgs, quoteArgs(bg.inv.Args))
-
-				if stdout != "" {
-					s.Logf("[stdout]\n%s", stdout)
-					stdouts = append(stdouts, stdout)
-				}
-				if stderr != "" {
-					s.Logf("[stderr]\n%s", stderr)
-					stderrs = append(stderrs, stderr)
-				}
-				if err != nil {
-					s.Logf("[%v]\n", err)
-				}
-				if cmdErr := evaluate(bg.inv, err); cmdErr != nil {
-					errs = append(errs, cmdErr.(*CommandError))
-				}
-			}
-
-			s.stdout = strings.Join(stdouts, "")
-			s.stderr = strings.Join(stderrs, "")
-			s.background = nil
-			if len(errs) > 0 {
-				return nil, waitError{errs: errs}
-			}
-			return nil, nil
+			return nil, waitAll(inv.State)
 		})
+}
+
+// waitAll joins all background commands in start order, routes each command's
+// output into the log and the state's stdout and stderr buffers, and folds
+// each outcome through that command's own recorded expectation. It is the
+// shared implementation of the wait command and State.CloseAndWait.
+func waitAll(s *State) error {
+	var stdouts, stderrs []string
+	var errs []*CommandError
+	for _, bg := range s.background {
+		stdout, stderr, err := bg.wait(s)
+
+		beforeArgs := ""
+		if len(bg.inv.Args) > 0 {
+			beforeArgs = " "
+		}
+		s.Logf("[background] %s%s%s\n", bg.inv.stmt.name, beforeArgs, quoteArgs(bg.inv.Args))
+
+		if stdout != "" {
+			s.Logf("[stdout]\n%s", stdout)
+			stdouts = append(stdouts, stdout)
+		}
+		if stderr != "" {
+			s.Logf("[stderr]\n%s", stderr)
+			stderrs = append(stderrs, stderr)
+		}
+		if err != nil {
+			s.Logf("[%v]\n", err)
+		}
+		if cmdErr := evaluate(bg.inv, err); cmdErr != nil {
+			errs = append(errs, cmdErr.(*CommandError))
+		}
+	}
+
+	s.stdout = strings.Join(stdouts, "")
+	s.stderr = strings.Join(stderrs, "")
+	s.background = nil
+	if len(errs) > 0 {
+		return waitError{errs: errs}
+	}
+	return nil
 }
 
 // A waitError wraps one or more errors returned by background commands.
