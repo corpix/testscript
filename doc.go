@@ -82,10 +82,12 @@
 //
 // An invocation runs under the context [Invocation.Context] reports: the
 // state's base context, or a context derived from it for this invocation
-// through [Call.Derive]. A derived context is always a child of the caller's
-// context — parent cancellation and deadlines reach the nested execution —
-// and the engine cancels it when the invocation completes. Commands that
-// honor cancellation and deadlines read the invocation context.
+// through [Call.Derive]. A derivation must return a context and a cancel
+// function derived from the caller's context; the engine calls that cancel
+// function when the caller's context is canceled and when the invocation
+// completes, so parent cancellation and deadlines reach the nested execution.
+// Commands that honor cancellation and deadlines read the invocation
+// context.
 //
 // A [Scope] is an explicit region of nested execution: [Invocation.InScope]
 // runs a function with a child scope whose command bindings and values

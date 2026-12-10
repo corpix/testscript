@@ -436,24 +436,40 @@ func Exec(cancel func(*exec.Cmd) error, waitDelay time.Duration) Cmd {
 				}
 			}
 
-			return startCommand(inv, name, path, args[1:], cancel, waitDelay)
+			return startCommand(inv, subprocess{
+				name:      name,
+				path:      path,
+				args:      args[1:],
+				cancel:    cancel,
+				waitDelay: waitDelay,
+			})
 		})
 }
 
-func startCommand(inv *Invocation, name, path string, args []string, cancel func(*exec.Cmd) error, waitDelay time.Duration) (WaitFunc, error) {
+// subprocess describes one program execution: the resolved name and path,
+// the argument list, and the cancellation policy.
+type subprocess struct {
+	name      string
+	path      string
+	args      []string
+	cancel    func(*exec.Cmd) error
+	waitDelay time.Duration
+}
+
+func startCommand(inv *Invocation, p subprocess) (WaitFunc, error) {
 	var (
 		cmd                  *exec.Cmd
 		stdoutBuf, stderrBuf strings.Builder
 	)
 	for {
-		cmd = exec.CommandContext(inv.Context(), path, args...)
-		if cancel == nil {
+		cmd = exec.CommandContext(inv.Context(), p.path, p.args...)
+		if p.cancel == nil {
 			cmd.Cancel = nil
 		} else {
-			cmd.Cancel = func() error { return cancel(cmd) }
+			cmd.Cancel = func() error { return p.cancel(cmd) }
 		}
-		cmd.WaitDelay = waitDelay
-		cmd.Args[0] = name
+		cmd.WaitDelay = p.waitDelay
+		cmd.Args[0] = p.name
 		cmd.Dir = inv.State.Getwd()
 		cmd.Env = inv.State.env
 		cmd.Stdout = &stdoutBuf
@@ -763,16 +779,15 @@ func Help() Cmd {
 				// resolve through the invocation's scope chain, so help
 				// describes the bindings this invocation actually sees
 				resolve := func(name string) Cmd {
-					if inv.scope != nil {
-						if cmd, ok := inv.scope.Lookup(name); ok {
-							return cmd
-						}
-					}
-					return inv.engine.lookupCmd(name)
+					return inv.engine.resolve(name, inv.scope)
 				}
 				names := cmds
-				if names == nil && inv.scope != nil {
+				switch {
+				case names != nil:
+				case inv.scope != nil:
 					names = inv.scope.Names()
+				default:
+					names = inv.engine.cmdNames()
 				}
 				if err := inv.engine.listCmds(out, verbose, resolve, names); err != nil {
 					return nil, Usage(err)
@@ -862,7 +877,13 @@ func Program(name string, cancel func(*exec.Cmd) error, waitDelay time.Duration)
 			if pathErr != nil {
 				return nil, pathErr
 			}
-			return startCommand(inv, shortName, path, args, cancel, waitDelay)
+			return startCommand(inv, subprocess{
+				name:      shortName,
+				path:      path,
+				args:      args,
+				cancel:    cancel,
+				waitDelay: waitDelay,
+			})
 		})
 }
 

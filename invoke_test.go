@@ -10,6 +10,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"os"
 	"os/exec"
@@ -694,9 +695,6 @@ func TestCleanupContextSurvivesCancellation(t *testing.T) {
 // context it was opened in, so a context derived outside a scope governs
 // nested execution inside it.
 func TestContextFlowsThroughScopes(t *testing.T) {
-	if _, err := exec.LookPath("sleep"); err != nil {
-		t.Skip("sleep not available")
-	}
 	h := newHarness(t, context.Background(), nil, nil)
 	mustRegister(t, h, "timeout", script.Command(
 		script.CmdUsage{Summary: "bound a nested invocation by a deadline", Args: "duration command [arg...]"},
@@ -738,6 +736,115 @@ func TestBackgroundSurvivesScopeDisposal(t *testing.T) {
 	closeErr := h.state.CloseAndWait(io.Discard)
 	if closeErr == nil || !strings.Contains(closeErr.Error(), "sleep 60s: context canceled") {
 		t.Fatalf("close = %v; want the pending background command reaped", closeErr)
+	}
+}
+
+// TestPlainInvokeContinuesTheScopeChain pins that a plain Invoke from a
+// command dispatched inside a scope resolves through the same scope chain:
+// the scope does not stop at the first nested invocation.
+func TestPlainInvokeContinuesTheScopeChain(t *testing.T) {
+	h := newHarness(t, context.Background(), nil, nil)
+	mustRegister(t, h, "provide", script.Command(
+		script.CmdUsage{Summary: "store a value in the scope, then run the named command"},
+		func(inv *script.Invocation) (script.WaitFunc, error) {
+			return nil, inv.InScope(func(s *script.Scope) error {
+				if err := s.SetValue("handle", "thing"); err != nil {
+					return err
+				}
+				return s.Invoke(script.Call{Name: inv.Args[0], Args: inv.Raw[1:]}).Err
+			})
+		}))
+	mustRegister(t, h, "forward", script.Command(
+		script.CmdUsage{Summary: "plainly invoke the named command"},
+		func(inv *script.Invocation) (script.WaitFunc, error) {
+			return nil, inv.Invoke(script.Call{Name: inv.Args[0], Args: inv.Raw[1:]}).Err
+		}))
+	mustRegister(t, h, "use", script.Command(
+		script.CmdUsage{Summary: "report the scope value"},
+		func(inv *script.Invocation) (script.WaitFunc, error) {
+			v, ok := inv.Value("handle")
+			h.log = append(h.log, fmt.Sprintf("%v %v", v, ok))
+			return nil, nil
+		}))
+
+	h.run(t, "provide forward use\n")
+
+	want := []string{"thing true"}
+	if strings.Join(h.log, "|") != strings.Join(want, "|") {
+		t.Errorf("log = %q; want %q", h.log, want)
+	}
+}
+
+// TestNestedScopes pins stepwise shadowing across nested scopes: the
+// innermost binding wins, and both unwind after the scopes close.
+func TestNestedScopes(t *testing.T) {
+	h := newHarness(t, context.Background(), nil, nil)
+	rec := func(label string) script.Cmd {
+		return script.Command(
+			script.CmdUsage{Summary: label},
+			func(inv *script.Invocation) (script.WaitFunc, error) {
+				h.log = append(h.log, label)
+				return nil, nil
+			})
+	}
+	mustRegister(t, h, "describe", rec("base"))
+	mustRegister(t, h, "outer-binding", rec("outer-binding"))
+	mustRegister(t, h, "middle", script.Command(
+		script.CmdUsage{Summary: "open a second nested scope"},
+		func(inv *script.Invocation) (script.WaitFunc, error) {
+			return nil, inv.InScope(func(s2 *script.Scope) error {
+				if err := s2.Bind("describe", rec("inner-binding")); err != nil {
+					return err
+				}
+				return s2.Invoke(script.Call{Name: "describe"}).Err
+			})
+		}))
+	mustRegister(t, h, "nest2", script.Command(
+		script.CmdUsage{Summary: "open a nested scope, bind describe, run middle"},
+		func(inv *script.Invocation) (script.WaitFunc, error) {
+			return nil, inv.InScope(func(s1 *script.Scope) error {
+				if err := s1.Bind("describe", rec("outer-binding")); err != nil {
+					return err
+				}
+				return s1.Invoke(script.Call{Name: "middle"}).Err
+			})
+		}))
+
+	h.run(t, "describe\nnest2\ndescribe\n")
+
+	want := []string{"base", "inner-binding", "base"}
+	if strings.Join(h.log, "|") != strings.Join(want, "|") {
+		t.Errorf("log = %q; want %q", h.log, want)
+	}
+}
+
+// TestCleanupFailureNextToStop pins that a cleanup failure next to a control
+// outcome is reported through the log: the stop still ends the script with a
+// nil error, and the cleanup failure is not silently dropped.
+func TestCleanupFailureNextToStop(t *testing.T) {
+	h := newHarness(t, context.Background(), nil, nil)
+	mustRegister(t, h, "brokenresource", &resourceCmd{h: h, brokenRelease: true})
+
+	transcript := h.run(t, "brokenresource first stop\n")
+
+	if !strings.Contains(transcript, "[scope] cleanup: release failed") {
+		t.Errorf("transcript:\n%s\nwant the cleanup failure reported", transcript)
+	}
+	if !strings.Contains(transcript, "stop") {
+		t.Errorf("transcript:\n%s\nwant the stop", transcript)
+	}
+}
+
+// TestTopLevelHelpListsCommands pins that bare help lists the engine-level
+// commands even when no scope is active.
+func TestTopLevelHelpListsCommands(t *testing.T) {
+	h := newHarness(t, context.Background(), nil, nil)
+	transcript := h.run(t, "help\n")
+	if !strings.Contains(transcript, "commands:\n\n") {
+		t.Errorf("transcript:\n%s\nwant the command listing", transcript)
+	}
+	if !strings.Contains(transcript, "grep [-count=N] [-q] 'pattern'") {
+		t.Errorf("transcript:\n%s\nwant the engine commands listed", transcript)
 	}
 }
 

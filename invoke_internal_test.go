@@ -58,6 +58,7 @@ func TestNestedInvocationWithoutLocation(t *testing.T) {
 		Raw:    []Arg{Literal("cmp"), Literal("onearg")},
 		engine: e,
 		stmt:   &stmt{name: "outer"},
+		ctx:    s.ctx,
 	}
 	err = parent.Invoke(Call{Name: "cmp", Args: []Arg{Literal("onearg")}}).Err
 	if err == nil {
@@ -81,7 +82,7 @@ func TestNestedInvocationReachesDispatcher(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	parent := &Invocation{State: s, engine: e, stmt: &stmt{file: "script.txt", line: 3, name: "outer"}}
+	parent := &Invocation{State: s, engine: e, stmt: &stmt{file: "script.txt", line: 3, name: "outer"}, ctx: s.ctx}
 	err = parent.Invoke(Call{Name: "no-such-command"}).Err
 	if err == nil {
 		t.Fatal("expected an unknown-command error")

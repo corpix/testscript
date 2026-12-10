@@ -81,7 +81,15 @@ func (inv *Invocation) InScope(fn func(*Scope) error) (err error) {
 			panic(r)
 		}
 		if cleanupErr != nil {
-			err = joinErr(err, cleanupErr)
+			var stop stopError
+			if errors.As(err, &stop) {
+				// A control outcome ends the script on its own terms; the
+				// joined cleanup failure would be dropped together with it,
+				// so it is reported through the log instead.
+				inv.State.Logf("[scope] %v\n", cleanupErr)
+			} else {
+				err = joinErr(err, cleanupErr)
+			}
 		}
 	}()
 	return fn(s)
@@ -245,12 +253,9 @@ func (s *Scope) Invoke(call Call) Result {
 	if err := s.live(); err != nil {
 		return Result{Err: internal(err)}
 	}
-	f := &frame{capture: call.CaptureOutput, scope: s, ctx: s.ctx}
-	if call.Derive != nil {
-		f.ctx, f.cancel = call.Derive(s.ctx)
-		if f.ctx == nil {
-			return Result{Err: internal(errors.New("Derive returned a nil context"))}
-		}
+	f, err := newFrame(call, s.ctx, s)
+	if err != nil {
+		return Result{Err: err}
 	}
 	st := &stmt{
 		file: s.file,

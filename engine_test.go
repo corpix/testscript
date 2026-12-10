@@ -414,9 +414,6 @@ func TestRegistrySurvivesConcurrentExecution(t *testing.T) {
 // nested invocation regardless of its derivation.
 func TestDerivedContextCannotDetachFromParent(t *testing.T) {
 	e := testEngine()
-	if _, err := NewState(context.Background(), t.TempDir(), nil); err != nil {
-		t.Fatal(err)
-	}
 	_ = e.Register("supervise", Command(
 		CmdUsage{Summary: "invoke cancelsleep under a derived context"},
 		func(inv *Invocation) (WaitFunc, error) {
@@ -432,6 +429,51 @@ func TestDerivedContextCannotDetachFromParent(t *testing.T) {
 	want := "script.txt:1: supervise: script.txt:1: cancelsleep: context canceled"
 	if res.Text() != want {
 		t.Fatalf("error = %v; want %q", res.Err, want)
+	}
+}
+
+// TestDerivedContextBridgedToParent pins that the engine bridges a derivation
+// that ignored its parent: even a context built from context.Background is
+// canceled the moment the script state's context is, because the engine wires
+// the derivation's cancel function to the caller's context.
+func TestDerivedContextBridgedToParent(t *testing.T) {
+	e := testEngine()
+	_ = e.Register("supervise", Command(
+		CmdUsage{Summary: "invoke cancelsleep under a detached derivation"},
+		func(inv *Invocation) (WaitFunc, error) {
+			return nil, inv.Invoke(Call{
+				Name: "cancelsleep",
+				Derive: func(context.Context) (context.Context, context.CancelFunc) {
+					return context.WithTimeout(context.Background(), time.Hour)
+				},
+			}).Err
+		}))
+
+	res := runScript(t, context.Background(), e, nil, nil, "supervise\n")
+	want := "script.txt:1: supervise: script.txt:1: cancelsleep: context canceled"
+	if res.Text() != want {
+		t.Fatalf("error = %v; want %q", res.Err, want)
+	}
+}
+
+// TestDeriveMustReturnCancel pins that a derivation returning no cancel
+// function is rejected outright.
+func TestDeriveMustReturnCancel(t *testing.T) {
+	e := testEngine()
+	_ = e.Register("supervise", Command(
+		CmdUsage{Summary: "derive without a cancel function"},
+		func(inv *Invocation) (WaitFunc, error) {
+			return nil, inv.Invoke(Call{
+				Name: "cancelsleep",
+				Derive: func(parent context.Context) (context.Context, context.CancelFunc) {
+					return context.WithoutCancel(parent), nil
+				},
+			}).Err
+		}))
+
+	res := runScript(t, context.Background(), e, nil, nil, "supervise\n")
+	if !strings.Contains(res.Text(), "Derive must return a context and a cancel function") {
+		t.Fatalf("error = %v; want the derivation contract error", res.Err)
 	}
 }
 

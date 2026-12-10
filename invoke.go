@@ -92,11 +92,11 @@ type Call struct {
 	Args []Arg
 
 	// Derive, when non-nil, derives the context the nested invocation runs
-	// under from the caller's context. The engine applies it before the
-	// command runs and cancels the derived context when the invocation
-	// completes, so parent cancellation and deadlines always apply: a
-	// derivation such as context.WithTimeout(parent, d) can shorten the
-	// nested execution but never detach it from the caller.
+	// under from the caller's context. It must return a context and a cancel
+	// function derived from that parent; the engine calls the cancel function
+	// when the caller's context is canceled and when the invocation
+	// completes, so parent cancellation and deadlines reach the nested
+	// execution even when the derivation itself ignores the parent.
 	Derive func(parent context.Context) (context.Context, context.CancelFunc)
 
 	// CaptureOutput, when true, keeps the nested command's stdout and stderr
@@ -143,15 +143,9 @@ func (inv *Invocation) Invoke(call Call) Result {
 	if inv.engine == nil {
 		return Result{Err: internal(errors.New("no engine configured"))}
 	}
-	f := &frame{capture: call.CaptureOutput}
-	if call.Derive != nil {
-		if inv.ctx == nil {
-			return Result{Err: internal(errors.New("no context configured"))}
-		}
-		f.ctx, f.cancel = call.Derive(inv.ctx)
-		if f.ctx == nil {
-			return Result{Err: internal(errors.New("Derive returned a nil context"))}
-		}
+	f, err := newFrame(call, inv.ctx, inv.scope)
+	if err != nil {
+		return Result{Err: err}
 	}
 	st := &stmt{
 		file: inv.stmt.file,
@@ -162,12 +156,35 @@ func (inv *Invocation) Invoke(call Call) Result {
 	return inv.engine.dispatch(inv.State, st, f)
 }
 
+// newFrame builds the dispatch frame for one nested call: it runs under
+// parentCtx, resolves through scope, and applies the call's derivation and
+// output mode. The derivation is bridged to the caller's context: the engine
+// calls the returned cancel function when parentCtx is canceled and when the
+// invocation completes, so parent cancellation and deadlines reach the nested
+// execution even if the derivation itself ignored the parent.
+func newFrame(call Call, parentCtx context.Context, scope *Scope) (*frame, error) {
+	if parentCtx == nil {
+		return nil, internal(errors.New("no context configured"))
+	}
+	f := &frame{capture: call.CaptureOutput, scope: scope, ctx: parentCtx}
+	if call.Derive != nil {
+		f.ctx, f.cancel = call.Derive(parentCtx)
+		if f.ctx == nil || f.cancel == nil {
+			return nil, internal(errors.New("Derive must return a context and a cancel function"))
+		}
+		stop := context.AfterFunc(parentCtx, f.cancel)
+		f.stop = func() { stop() }
+	}
+	return f, nil
+}
+
 // frame carries the dispatch settings a caller controls for one nested
 // invocation. Script statements dispatch with the zero frame, which runs
 // under the state's base context.
 type frame struct {
 	ctx     context.Context
 	cancel  context.CancelFunc
+	stop    func()
 	scope   *Scope
 	capture bool
 }
@@ -192,11 +209,19 @@ func (e *Engine) dispatch(s *State, st *stmt, f *frame) Result {
 		return Result{Err: st.locate(internal(errors.New("command invocation nested too deeply")))}
 	}
 	s.invokeDepth++
-	defer func() { s.invokeDepth-- }()
-	if f != nil && f.cancel != nil {
-		// The derived context governs exactly this invocation.
-		defer f.cancel()
-	}
+	defer func() {
+		s.invokeDepth--
+		if f != nil {
+			// The derived context governs exactly this invocation, and its
+			// parent bridge is released with it.
+			if f.cancel != nil {
+				f.cancel()
+			}
+			if f.stop != nil {
+				f.stop()
+			}
+		}
+	}()
 
 	ok, err := e.conditionsActive(s, st.conds)
 	if err != nil {
