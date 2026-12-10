@@ -1073,7 +1073,7 @@ func Wait() Cmd {
 				if len(bg.args) > 0 {
 					beforeArgs = " "
 				}
-				s.Logf("[background] %s%s%s\n", bg.name, beforeArgs, quoteArgs(bg.args))
+				s.Logf("[background] %s%s%s\n", bg.command.name, beforeArgs, quoteArgs(bg.args))
 
 				if stdout != "" {
 					s.Logf("[stdout]\n%s", stdout)
@@ -1086,7 +1086,7 @@ func Wait() Cmd {
 				if err != nil {
 					s.Logf("[%v]\n", err)
 				}
-				if cmdErr := checkStatus(bg.command, err); cmdErr != nil {
+				if cmdErr := checkStatus(bg.command, bg.args, err); cmdErr != nil {
 					errs = append(errs, cmdErr.(*CommandError))
 				}
 			}

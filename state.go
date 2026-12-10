@@ -40,8 +40,9 @@ type State struct {
 }
 
 type backgroundCmd struct {
-	*command
-	wait WaitFunc
+	command *stmt
+	args    []string // expanded arguments, fixed when the command started
+	wait    WaitFunc
 }
 
 // NewState returns a new State permanently associated with ctx, with its

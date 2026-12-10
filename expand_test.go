@@ -17,61 +17,61 @@ func TestExpandArgs(t *testing.T) {
 
 	tests := []struct {
 		name       string
-		rawArgs    [][]argFragment
+		args       []Arg
 		regexpArgs []int
 		want       []string
 	}{
 		{
-			name:    "simple",
-			rawArgs: [][]argFragment{{{s: "$A"}}},
-			want:    []string{"init"},
+			name: "simple",
+			args: []Arg{{{Text: "$A"}}},
+			want: []string{"init"},
 		},
 		{
-			name:    "braced and combined",
-			rawArgs: [][]argFragment{{{s: "${A}-${B}"}}},
-			want:    []string{"init-beta"},
+			name: "braced and combined",
+			args: []Arg{{{Text: "${A}-${B}"}}},
+			want: []string{"init-beta"},
 		},
 		{
-			name:    "unset expands to empty",
-			rawArgs: [][]argFragment{{{s: "$UNSET"}}},
-			want:    []string{""},
+			name: "unset expands to empty",
+			args: []Arg{{{Text: "$UNSET"}}},
+			want: []string{""},
 		},
 		{
-			name:    "quoted fragments are not expanded",
-			rawArgs: [][]argFragment{{{s: "$A", quoted: true}}},
-			want:    []string{"$A"},
+			name: "quoted fragments are not expanded",
+			args: []Arg{{{Text: "$A", Quoted: true}}},
+			want: []string{"$A"},
 		},
 		{
-			name:    "mixed fragments within one argument",
-			rawArgs: [][]argFragment{{{s: "a"}, {s: "$B", quoted: true}, {s: "c"}}},
-			want:    []string{"a$Bc"},
+			name: "mixed fragments within one argument",
+			args: []Arg{{{Text: "a"}, {Text: "$B", Quoted: true}, {Text: "c"}}},
+			want: []string{"a$Bc"},
 		},
 		{
-			name:    "path and list separators",
-			rawArgs: [][]argFragment{{{s: "${/}${:}"}}},
-			want:    []string{string(os.PathSeparator) + string(os.PathListSeparator)},
+			name: "path and list separators",
+			args: []Arg{{{Text: "${/}${:}"}}},
+			want: []string{string(os.PathSeparator) + string(os.PathListSeparator)},
 		},
 		{
 			name:       "regexp arguments are quoted when expanded",
-			rawArgs:    [][]argFragment{{{s: "$DOTTY"}}},
+			args:       []Arg{{{Text: "$DOTTY"}}},
 			regexpArgs: []int{0},
 			want:       []string{`a\.c`},
 		},
 		{
-			name:    "non-regexp arguments expand unquoted",
-			rawArgs: [][]argFragment{{{s: "$DOTTY"}}},
-			want:    []string{"a.c"},
+			name: "non-regexp arguments expand unquoted",
+			args: []Arg{{{Text: "$DOTTY"}}},
+			want: []string{"a.c"},
 		},
 		{
 			name:       "literal regexp text is left alone",
-			rawArgs:    [][]argFragment{{{s: "a.c"}}},
+			args:       []Arg{{{Text: "a.c"}}},
 			regexpArgs: []int{0},
 			want:       []string{"a.c"},
 		},
 	}
 
 	for _, tt := range tests {
-		got := expandArgs(s, tt.rawArgs, tt.regexpArgs)
+		got := expandArgs(s, tt.args, tt.regexpArgs)
 		if !reflect.DeepEqual(got, tt.want) {
 			t.Errorf("%s: expandArgs = %q; want %q", tt.name, got, tt.want)
 		}
@@ -86,15 +86,26 @@ func TestExpandArgsDeferred(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	rawArgs := [][]argFragment{{{s: "$A"}}}
+	args := []Arg{{{Text: "$A"}}}
 
-	if got := expandArgs(s, rawArgs, nil); !reflect.DeepEqual(got, []string{"first"}) {
+	if got := expandArgs(s, args, nil); !reflect.DeepEqual(got, []string{"first"}) {
 		t.Fatalf("first expansion = %q; want [first]", got)
 	}
 	if err := s.Setenv("A", "second"); err != nil {
 		t.Fatal(err)
 	}
-	if got := expandArgs(s, rawArgs, nil); !reflect.DeepEqual(got, []string{"second"}) {
+	if got := expandArgs(s, args, nil); !reflect.DeepEqual(got, []string{"second"}) {
 		t.Fatalf("second expansion = %q; want [second]", got)
+	}
+}
+
+// TestArgText pins the unexpanded text view used for RegexpArgs.
+func TestArgText(t *testing.T) {
+	arg := Arg{{Text: "pre"}, {Text: "$V", Quoted: true}, {Text: "post"}}
+	if got, want := arg.text(), "pre$Vpost"; got != want {
+		t.Errorf("text = %q; want %q", got, want)
+	}
+	if got, want := argTexts([]Arg{arg, Literal("x")}), []string{"pre$Vpost", "x"}; !reflect.DeepEqual(got, want) {
+		t.Errorf("argTexts = %q; want %q", got, want)
 	}
 }

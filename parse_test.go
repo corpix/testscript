@@ -6,6 +6,7 @@
 package script
 
 import (
+	"context"
 	"reflect"
 	"strings"
 	"testing"
@@ -14,91 +15,91 @@ import (
 func TestParse(t *testing.T) {
 	tests := []struct {
 		line string
-		want *command
+		want *stmt
 	}{
-		{line: "echo hello world", want: &command{
-			name:    "echo",
-			rawArgs: [][]argFragment{{{s: "hello"}}, {{s: "world"}}},
+		{line: "echo hello world", want: &stmt{
+			name: "echo",
+			args: []Arg{{{Text: "hello"}}, {{Text: "world"}}},
 		}},
-		{line: "echo 'hello  world'", want: &command{
+		{line: "echo 'hello  world'", want: &stmt{
 			name: "echo",
 			// an argument ending in a quoted chunk is closed by an empty
 			// unquoted fragment
-			rawArgs: [][]argFragment{{{s: "hello  world", quoted: true}, {s: ""}}},
+			args: []Arg{{{Text: "hello  world", Quoted: true}, {Text: ""}}},
 		}},
-		{line: `echo 'Don''t'`, want: &command{
+		{line: `echo 'Don''t'`, want: &stmt{
 			// the escaped quote lands at the start of the following fragment
-			name:    "echo",
-			rawArgs: [][]argFragment{{{s: "Don", quoted: true}, {s: "'t", quoted: true}, {s: ""}}},
+			name: "echo",
+			args: []Arg{{{Text: "Don", Quoted: true}, {Text: "'t", Quoted: true}, {Text: ""}}},
 		}},
-		{line: `echo pre'$V'post`, want: &command{
+		{line: `echo pre'$V'post`, want: &stmt{
 			// an argument ending unquoted gets no trailing fragment
-			name:    "echo",
-			rawArgs: [][]argFragment{{{s: "pre"}, {s: "$V", quoted: true}, {s: "post"}}},
+			name: "echo",
+			args: []Arg{{{Text: "pre"}, {Text: "$V", Quoted: true}, {Text: "post"}}},
 		}},
-		{line: "! echo x", want: &command{
-			want:    failure,
-			name:    "echo",
-			rawArgs: [][]argFragment{{{s: "x"}}},
+		{line: "! echo x", want: &stmt{
+			want: failure,
+			name: "echo",
+			args: []Arg{{{Text: "x"}}},
 		}},
-		{line: "? echo x", want: &command{
-			want:    successOrFailure,
-			name:    "echo",
-			rawArgs: [][]argFragment{{{s: "x"}}},
+		{line: "? echo x", want: &stmt{
+			want: successOrFailure,
+			name: "echo",
+			args: []Arg{{{Text: "x"}}},
 		}},
-		{line: "[root] [!GOOS:plan9] echo x", want: &command{
-			conds:   []condition{{want: true, tag: "root"}, {want: false, tag: "GOOS:plan9"}},
-			name:    "echo",
-			rawArgs: [][]argFragment{{{s: "x"}}},
+		{line: "[root] [!GOOS:plan9] echo x", want: &stmt{
+			conds: []condition{{want: true, tag: "root"}, {want: false, tag: "GOOS:plan9"}},
+			name:  "echo",
+			args:  []Arg{{{Text: "x"}}},
 		}},
-		{line: "echo x &", want: &command{
+		{line: "echo x &", want: &stmt{
 			name:       "echo",
-			rawArgs:    [][]argFragment{{{s: "x"}}},
+			args:       []Arg{{{Text: "x"}}},
 			background: true,
 		}},
-		{line: "echo '&' x &", want: &command{
+		{line: "echo '&' x &", want: &stmt{
 			name:       "echo",
-			rawArgs:    [][]argFragment{{{s: "&", quoted: true}, {s: ""}}, {{s: "x"}}},
+			args:       []Arg{{{Text: "&", Quoted: true}, {Text: ""}}, {{Text: "x"}}},
 			background: true,
 		}},
-		{line: "cmd & &", want: &command{
+		{line: "cmd & &", want: &stmt{
 			name:       "cmd",
-			rawArgs:    [][]argFragment{{{s: "&"}}},
+			args:       []Arg{{{Text: "&"}}},
 			background: true,
 		}},
-		{line: "echo\ttabbed", want: &command{
-			name:    "echo",
-			rawArgs: [][]argFragment{{{s: "tabbed"}}},
+		{line: "echo\ttabbed", want: &stmt{
+			name: "echo",
+			args: []Arg{{{Text: "tabbed"}}},
 		}},
-		{line: "echo x # trailing comment", want: &command{
-			name:    "echo",
-			rawArgs: [][]argFragment{{{s: "x"}}},
+		{line: "echo x # trailing comment", want: &stmt{
+			name: "echo",
+			args: []Arg{{{Text: "x"}}},
 		}},
-		{line: "?cmd", want: &command{
+		{line: "?cmd", want: &stmt{
 			// prefixes are only recognized when separated from the command name
 			name: "?cmd",
 		}},
 	}
 
 	for _, tt := range tests {
-		cmd, err := parse("script.txt", 1, tt.line)
+		cmd, err := parseStmt("script.txt", 1, tt.line)
 		if err != nil {
-			t.Errorf("parse(%q): unexpected error %v", tt.line, err)
+			t.Errorf("parseStmt(%q): unexpected error %v", tt.line, err)
 			continue
 		}
 		tt.want.file = "script.txt"
 		tt.want.line = 1
 		if !reflect.DeepEqual(cmd, tt.want) {
-			t.Errorf("parse(%q):\n got %+v\nwant %+v", tt.line, cmd, tt.want)
+			t.Errorf("parseStmt(%q):\n got %+v\nwant %+v", tt.line, cmd, tt.want)
 		}
 	}
 }
 
 func TestParseBlankLines(t *testing.T) {
 	for _, line := range []string{"", "   ", "\t", "# a comment", "   # indented comment"} {
-		cmd, err := parse("script.txt", 1, line)
+		cmd, err := parseStmt("script.txt", 1, line)
 		if cmd != nil || err != nil {
-			t.Errorf("parse(%q) = (%+v, %v); want (nil, nil)", line, cmd, err)
+			t.Errorf("parseStmt(%q) = (%+v, %v); want (nil, nil)", line, cmd, err)
 		}
 	}
 }
@@ -123,19 +124,52 @@ func TestParseErrors(t *testing.T) {
 	}
 
 	for _, tt := range tests {
-		cmd, err := parse("script.txt", 7, tt.line)
+		cmd, err := parseStmt("script.txt", 7, tt.line)
 		if tt.wantErr == "" {
 			if err != nil {
-				t.Errorf("parse(%q): unexpected error %v", tt.line, err)
+				t.Errorf("parseStmt(%q): unexpected error %v", tt.line, err)
 			}
 			continue
 		}
 		if err == nil || err.Error() != tt.wantErr {
-			t.Errorf("parse(%q) error = %v; want %q", tt.line, err, tt.wantErr)
+			t.Errorf("parseStmt(%q) error = %v; want %q", tt.line, err, tt.wantErr)
 		}
 		if cmd != nil {
-			t.Errorf("parse(%q) = %+v; want nil command on error", tt.line, cmd)
+			t.Errorf("parseStmt(%q) = %+v; want nil command on error", tt.line, cmd)
 		}
+	}
+}
+
+// TestStmtExecutableRepeatedly pins the immutability contract of parsed
+// statements: parsing the same line twice yields equal statements, and
+// expanding one of them (twice, under different environments) does not change
+// either.
+func TestStmtExecutableRepeatedly(t *testing.T) {
+	s, err := NewState(context.Background(), t.TempDir(), []string{"A=first"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	line := "! [GOOS:plan9] echo $A 'x  y' &"
+	first, err := parseStmt("script.txt", 1, line)
+	if err != nil {
+		t.Fatal(err)
+	}
+	second, err := parseStmt("script.txt", 1, line)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if got := expandArgs(s, first.args, nil); !reflect.DeepEqual(got, []string{"first", "x  y"}) {
+		t.Fatalf("first expansion = %q", got)
+	}
+	if err := s.Setenv("A", "second"); err != nil {
+		t.Fatal(err)
+	}
+	if got := expandArgs(s, first.args, nil); !reflect.DeepEqual(got, []string{"second", "x  y"}) {
+		t.Fatalf("second expansion = %q", got)
+	}
+	if !reflect.DeepEqual(first, second) {
+		t.Errorf("executing a statement mutated it:\n got %+v\nwant %+v", first, second)
 	}
 }
 
@@ -168,23 +202,16 @@ func FuzzQuoteParseRoundTrip(f *testing.F) {
 		}
 
 		line := "echo " + quoteArgs(args)
-		cmd, err := parse("fuzz.txt", 1, line)
+		cmd, err := parseStmt("fuzz.txt", 1, line)
 		if err != nil {
-			t.Fatalf("parse(%q): %v", line, err)
+			t.Fatalf("parseStmt(%q): %v", line, err)
 		}
 		if cmd.background {
-			t.Fatalf("parse(%q): trailing '&' misdetected", line)
+			t.Fatalf("parseStmt(%q): trailing '&' misdetected", line)
 		}
-		got := make([]string, len(cmd.rawArgs))
-		for i, frags := range cmd.rawArgs {
-			var sb strings.Builder
-			for _, frag := range frags {
-				sb.WriteString(frag.s)
-			}
-			got[i] = sb.String()
-		}
+		got := argTexts(cmd.args)
 		if !reflect.DeepEqual(got, args) {
-			t.Fatalf("round-trip of %q: parse(%q) yielded %q", args, line, got)
+			t.Fatalf("round-trip of %q: parseStmt(%q) yielded %q", args, line, got)
 		}
 	})
 }

@@ -23,12 +23,12 @@ type CommandError struct {
 	Err  error
 }
 
-func cmdError(cmd *command, err error) *CommandError {
+func cmdError(cmd *stmt, args []string, err error) *CommandError {
 	return &CommandError{
 		File: cmd.file,
 		Line: cmd.line,
 		Op:   cmd.name,
-		Args: cmd.args,
+		Args: args,
 		Err:  err,
 	}
 }

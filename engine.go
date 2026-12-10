@@ -251,7 +251,7 @@ func (e *Engine) Execute(s *State, file string, script *bufio.Reader, log io.Wri
 			continue
 		}
 
-		cmd, err := parse(file, lineno, line)
+		cmd, err := parseStmt(file, lineno, line)
 		if cmd == nil && err == nil {
 			continue // Ignore blank lines.
 		}
@@ -272,27 +272,21 @@ func (e *Engine) Execute(s *State, file string, script *bufio.Reader, log io.Wri
 
 		impl := e.Cmds[cmd.name]
 
-		// Expand variables in arguments.
+		// Determine which arguments the command interprets as regular
+		// expressions, then expand variables in the arguments. Both use the
+		// raw, unexpanded argument text; expansion happens here, at execution
+		// time, so the parsed statement is never modified.
 		var regexpArgs []int
 		if impl != nil {
 			usage := impl.Usage()
 			if usage.RegexpArgs != nil {
-				// First join rawArgs without expansion to pass to RegexpArgs.
-				rawArgs := make([]string, 0, len(cmd.rawArgs))
-				for _, frags := range cmd.rawArgs {
-					var b strings.Builder
-					for _, frag := range frags {
-						b.WriteString(frag.s)
-					}
-					rawArgs = append(rawArgs, b.String())
-				}
-				regexpArgs = usage.RegexpArgs(rawArgs...)
+				regexpArgs = usage.RegexpArgs(argTexts(cmd.args)...)
 			}
 		}
-		cmd.args = expandArgs(s, cmd.rawArgs, regexpArgs)
+		args := expandArgs(s, cmd.args, regexpArgs)
 
 		// Run the command.
-		err = e.runCommand(s, cmd, impl)
+		err = e.runCommand(s, cmd, args, impl)
 		if err != nil {
 			if stop := (stopError{}); errors.As(err, &stop) {
 				// Since the 'stop' command halts execution of the entire script,
@@ -311,215 +305,6 @@ func (e *Engine) Execute(s *State, file string, script *bufio.Reader, log io.Wri
 		return lineErr(err)
 	}
 	return nil
-}
-
-// A command is a complete command parsed from a script.
-type command struct {
-	file       string
-	line       int
-	want       expectedStatus
-	conds      []condition // all must be satisfied
-	name       string      // the name of the command; must be non-empty
-	rawArgs    [][]argFragment
-	args       []string // shell-expanded arguments following name
-	background bool     // command should run in background (ends with a trailing &)
-}
-
-// An expectedStatus describes the expected outcome of a command.
-// Script execution halts when a command does not match its expected status.
-type expectedStatus string
-
-const (
-	success          expectedStatus = ""
-	failure          expectedStatus = "!"
-	successOrFailure expectedStatus = "?"
-)
-
-type argFragment struct {
-	s      string
-	quoted bool // if true, disable variable expansion for this fragment
-}
-
-type condition struct {
-	want bool
-	tag  string
-}
-
-const argSepChars = " \t\r\n#"
-
-// parse parses a single line as a list of space-separated arguments.
-// subject to environment variable expansion (but not resplitting).
-// Single quotes around text disable splitting and expansion.
-// To embed a single quote, double it:
-//
-//	'Don''t communicate by sharing memory.'
-func parse(filename string, lineno int, line string) (cmd *command, err error) {
-	cmd = &command{file: filename, line: lineno}
-	var (
-		rawArg []argFragment // text fragments of current arg so far (need to add line[start:i])
-		start  = -1          // if >= 0, position where current arg text chunk starts
-		quoted = false       // currently processing quoted text
-	)
-
-	flushArg := func() error {
-		if len(rawArg) == 0 {
-			return nil // Nothing to flush.
-		}
-		defer func() { rawArg = nil }()
-
-		if cmd.name == "" && len(rawArg) == 1 && !rawArg[0].quoted {
-			arg := rawArg[0].s
-
-			// Command prefix ! means negate the expectations about this command:
-			// go command should fail, match should not be found, etc.
-			// Prefix ? means allow either success or failure.
-			switch want := expectedStatus(arg); want {
-			case failure, successOrFailure:
-				if cmd.want != "" {
-					return errors.New("duplicated '!' or '?' token")
-				}
-				cmd.want = want
-				return nil
-			}
-
-			// Command prefix [cond] means only run this command if cond is satisfied.
-			if strings.HasPrefix(arg, "[") && strings.HasSuffix(arg, "]") {
-				want := true
-				arg = strings.TrimSpace(arg[1 : len(arg)-1])
-				if strings.HasPrefix(arg, "!") {
-					want = false
-					arg = strings.TrimSpace(arg[1:])
-				}
-				if arg == "" {
-					return errors.New("empty condition")
-				}
-				cmd.conds = append(cmd.conds, condition{want: want, tag: arg})
-				return nil
-			}
-
-			if arg == "" {
-				return errors.New("empty command")
-			}
-			cmd.name = arg
-			return nil
-		}
-
-		cmd.rawArgs = append(cmd.rawArgs, rawArg)
-		return nil
-	}
-
-	for i := 0; ; i++ {
-		if !quoted && (i >= len(line) || strings.ContainsRune(argSepChars, rune(line[i]))) {
-			// Found arg-separating space.
-			if start >= 0 {
-				rawArg = append(rawArg, argFragment{s: line[start:i], quoted: false})
-				start = -1
-			}
-			if err := flushArg(); err != nil {
-				return nil, err
-			}
-			if i >= len(line) || line[i] == '#' {
-				break
-			}
-			continue
-		}
-		if i >= len(line) {
-			return nil, errors.New("unterminated quoted argument")
-		}
-		if line[i] == '\'' {
-			if !quoted {
-				// starting a quoted chunk
-				if start >= 0 {
-					rawArg = append(rawArg, argFragment{s: line[start:i], quoted: false})
-				}
-				start = i + 1
-				quoted = true
-				continue
-			}
-			// 'foo''bar' means foo'bar, like in rc shell and Pascal.
-			if i+1 < len(line) && line[i+1] == '\'' {
-				rawArg = append(rawArg, argFragment{s: line[start:i], quoted: true})
-				start = i + 1
-				i++ // skip over second ' before next iteration
-				continue
-			}
-			// ending a quoted chunk
-			rawArg = append(rawArg, argFragment{s: line[start:i], quoted: true})
-			start = i + 1
-			quoted = false
-			continue
-		}
-		// found character worth saving; make sure we're saving
-		if start < 0 {
-			start = i
-		}
-	}
-
-	if cmd.name == "" {
-		if cmd.want != "" || len(cmd.conds) > 0 || len(cmd.rawArgs) > 0 || cmd.background {
-			// The line contains a command prefix or suffix, but no actual command.
-			return nil, errors.New("missing command")
-		}
-
-		// The line is blank, or contains only a comment.
-		return nil, nil
-	}
-
-	if n := len(cmd.rawArgs); n > 0 {
-		last := cmd.rawArgs[n-1]
-		if len(last) == 1 && !last[0].quoted && last[0].s == "&" {
-			cmd.background = true
-			cmd.rawArgs = cmd.rawArgs[:n-1]
-		}
-	}
-	return cmd, nil
-}
-
-// expandArgs expands the shell variables in rawArgs and joins them to form the
-// final arguments to pass to a command.
-func expandArgs(s *State, rawArgs [][]argFragment, regexpArgs []int) []string {
-	args := make([]string, 0, len(rawArgs))
-	for i, frags := range rawArgs {
-		isRegexp := false
-		for _, j := range regexpArgs {
-			if i == j {
-				isRegexp = true
-				break
-			}
-		}
-
-		var b strings.Builder
-		for _, frag := range frags {
-			if frag.quoted {
-				b.WriteString(frag.s)
-			} else {
-				b.WriteString(s.ExpandEnv(frag.s, isRegexp))
-			}
-		}
-		args = append(args, b.String())
-	}
-	return args
-}
-
-// quoteArgs returns a string that parse would parse as args when passed to a command.
-//
-// TODO(bcmills): This function should have a fuzz test.
-func quoteArgs(args []string) string {
-	var b strings.Builder
-	for i, arg := range args {
-		if i > 0 {
-			b.WriteString(" ")
-		}
-		if strings.ContainsAny(arg, "'"+argSepChars) {
-			// Quote the argument to a form that would be parsed as a single argument.
-			b.WriteString("'")
-			b.WriteString(strings.ReplaceAll(arg, "'", "''"))
-			b.WriteString("'")
-		} else {
-			b.WriteString(arg)
-		}
-	}
-	return b.String()
 }
 
 func (e *Engine) conditionsActive(s *State, conds []condition) (bool, error) {
@@ -556,30 +341,31 @@ func (e *Engine) conditionsActive(s *State, conds []condition) (bool, error) {
 	return true, nil
 }
 
-func (e *Engine) runCommand(s *State, cmd *command, impl Cmd) error {
+func (e *Engine) runCommand(s *State, cmd *stmt, args []string, impl Cmd) error {
 	if impl == nil {
-		return cmdError(cmd, errors.New("unknown command"))
+		return cmdError(cmd, args, errors.New("unknown command"))
 	}
 
 	async := impl.Usage().Async
 	if cmd.background && !async {
-		return cmdError(cmd, errors.New("command cannot be run in background"))
+		return cmdError(cmd, args, errors.New("command cannot be run in background"))
 	}
 
-	wait, runErr := impl.Run(s, cmd.args...)
+	wait, runErr := impl.Run(s, args...)
 	if wait == nil {
 		if async && runErr == nil {
-			return cmdError(cmd, errors.New("internal error: async command returned a nil WaitFunc"))
+			return cmdError(cmd, args, errors.New("internal error: async command returned a nil WaitFunc"))
 		}
-		return checkStatus(cmd, runErr)
+		return checkStatus(cmd, args, runErr)
 	}
 	if runErr != nil {
-		return cmdError(cmd, errors.New("internal error: command returned both an error and a WaitFunc"))
+		return cmdError(cmd, args, errors.New("internal error: command returned both an error and a WaitFunc"))
 	}
 
 	if cmd.background {
 		s.background = append(s.background, backgroundCmd{
 			command: cmd,
+			args:    args,
 			wait:    wait,
 		})
 		// Clear stdout and stderr, since they no longer correspond to the last
@@ -599,7 +385,7 @@ func (e *Engine) runCommand(s *State, cmd *command, impl Cmd) error {
 		if stderr != "" {
 			s.Logf("[stderr]\n%s", stderr)
 		}
-		if cmdErr := checkStatus(cmd, waitErr); cmdErr != nil {
+		if cmdErr := checkStatus(cmd, args, waitErr); cmdErr != nil {
 			return cmdErr
 		}
 		if waitErr != nil {
@@ -610,10 +396,10 @@ func (e *Engine) runCommand(s *State, cmd *command, impl Cmd) error {
 	return nil
 }
 
-func checkStatus(cmd *command, err error) error {
+func checkStatus(cmd *stmt, args []string, err error) error {
 	if err == nil {
 		if cmd.want == failure {
-			return cmdError(cmd, ErrUnexpectedSuccess)
+			return cmdError(cmd, args, ErrUnexpectedSuccess)
 		}
 		return nil
 	}
@@ -621,7 +407,7 @@ func checkStatus(cmd *command, err error) error {
 	if s := (stopError{}); errors.As(err, &s) {
 		// This error originated in the Stop command.
 		// Propagate it as-is.
-		return cmdError(cmd, err)
+		return cmdError(cmd, args, err)
 	}
 
 	if w := (waitError{}); errors.As(err, &w) {
@@ -630,11 +416,11 @@ func checkStatus(cmd *command, err error) error {
 		// (Wait itself cannot fail to wait on commands or else it would leak
 		// processes and/or goroutines — so a negative assertion for it would be at
 		// best ambiguous.)
-		return cmdError(cmd, err)
+		return cmdError(cmd, args, err)
 	}
 
 	if cmd.want == success {
-		return cmdError(cmd, err)
+		return cmdError(cmd, args, err)
 	}
 
 	if cmd.want == failure && (errors.Is(err, context.DeadlineExceeded) || errors.Is(err, context.Canceled)) {
@@ -642,7 +428,7 @@ func checkStatus(cmd *command, err error) error {
 		// its output, so we don't know what it would have done had it run to
 		// completion — for all we know, it could have exited without error if it
 		// ran just a smidge faster.
-		return cmdError(cmd, err)
+		return cmdError(cmd, args, err)
 	}
 
 	return nil
