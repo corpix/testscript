@@ -170,6 +170,8 @@ func (s *Scope) finalize(deadline time.Time) error {
 	expired := false
 	for _, op := range s.ops {
 		if op.collected {
+			// A handler's Collect already evaluated and returned the
+			// outcome; the disposal does not re-report it.
 			continue
 		}
 		if !expired {
@@ -189,7 +191,7 @@ func (s *Scope) finalize(deadline time.Time) error {
 				continue
 			}
 		}
-		if _, _, evalErr := op.inv.collectOperation(op); evalErr != nil {
+		if _, _, evalErr := op.inv.collectOperationAtDisposal(op); evalErr != nil {
 			opErr = joinErr(opErr, evalErr)
 		}
 		op.collected = true

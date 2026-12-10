@@ -738,6 +738,203 @@ func TestCollectedOperationUnderInheritedCapture(t *testing.T) {
 	}
 }
 
+// TestWaitPrefersCompletion pins that an operation completed before the
+// waiting context expired is collected, not reported interrupted, and that
+// an interrupted aggregate wait names the operation it was interrupted on.
+func TestWaitPrefersCompletion(t *testing.T) {
+	h := newOperationHarness(t)
+	mustRegister(t, h, "wait", script.Wait())
+	mustRegister(t, h, "idleworker", script.Command(
+		script.CmdUsage{Summary: "succeed in the background", Async: true},
+		func(inv *script.Invocation) (script.Task, error) {
+			return func(context.Context) (string, string, error) {
+				return "", "", nil
+			}, nil
+		}))
+	mustRegister(t, h, "sleeper", script.Command(
+		script.CmdUsage{Summary: "run until canceled", Async: true},
+		func(inv *script.Invocation) (script.Task, error) {
+			return func(ctx context.Context) (string, string, error) {
+				<-ctx.Done()
+				return "", "", ctx.Err()
+			}, nil
+		}))
+	mustRegister(t, h, "boundedwait", script.Command(
+		script.CmdUsage{Summary: "wait under a deadline", Args: "wait [name...]"},
+		func(inv *script.Invocation) (script.Task, error) {
+			res := inv.Invoke(script.Call{
+				Name: inv.Args[0],
+				Args: inv.Raw[1:],
+				Derive: func(p context.Context) (context.Context, context.CancelFunc) {
+					return context.WithTimeout(p, 50*time.Millisecond)
+				},
+			})
+			if res.Err == nil {
+				return nil, errors.New("want the bounded wait to be interrupted")
+			}
+			h.appendLog("interrupted: " + res.Err.Error())
+			return nil, nil
+		}))
+
+	h.run(t, "sleeper &a\nidleworker &c\nboundedwait wait c a\ncancel a\nwait a\nprobe a\nprobe c\n")
+	var interrupted string
+	for _, entry := range h.log {
+		if strings.HasPrefix(entry, "interrupted: ") {
+			interrupted = entry
+		}
+	}
+	if !strings.Contains(interrupted, `"a"`) || strings.Contains(interrupted, `"c"`) {
+		t.Errorf("interrupted = %q; want it to name only the running operation", interrupted)
+	}
+	if want := []string{"unknown a", "unknown c"}; !slices.Contains(h.log, want[0]) || !slices.Contains(h.log, want[1]) {
+		t.Errorf("log = %q; want both operations collected and released", h.log)
+	}
+}
+
+// TestCollectEvaluatesTheExpectation pins that a handler's direct Collect
+// receives the verdict under the operation's recorded expectation: an
+// absorbed failure returns nil, a violated negation returns the unexpected
+// success, and a handler that propagates it fails the script.
+func TestCollectEvaluatesTheExpectation(t *testing.T) {
+	newH := func(t *testing.T) *harness {
+		h := newOperationHarness(t)
+		mustRegister(t, h, "idleworker", script.Command(
+			script.CmdUsage{Summary: "succeed in the background", Async: true},
+			func(inv *script.Invocation) (script.Task, error) {
+				return func(context.Context) (string, string, error) {
+					return "", "", nil
+				}, nil
+			}))
+		mustRegister(t, h, "failingworker", script.Command(
+			script.CmdUsage{Summary: "fail in the background", Async: true},
+			func(inv *script.Invocation) (script.Task, error) {
+				return func(context.Context) (string, string, error) {
+					return "", "", script.OperationFailed(errors.New("worker boom"))
+				}, nil
+			}))
+		mustRegister(t, h, "supcollect", script.Command(
+			script.CmdUsage{Summary: "collect the named operation directly", Args: "name"},
+			func(inv *script.Invocation) (script.Task, error) {
+				op, ok := inv.Operation(inv.Args[0])
+				if !ok {
+					return nil, script.ErrUsage
+				}
+				res := op.Collect()
+				var verdict string
+				if res.Err == nil {
+					verdict = "absorbed"
+				} else {
+					verdict = "violated: " + res.Err.Error()
+				}
+				h.appendLog(verdict)
+				return nil, res.Err
+			}))
+		return h
+	}
+
+	// An absorbed failure collects cleanly.
+	h := newH(t)
+	h.run(t, "! failingworker &f\nsupcollect f\n")
+	if !slices.Contains(h.log, "absorbed") {
+		t.Errorf("log = %q; want the absorbed verdict", h.log)
+	}
+
+	// A violated negation reports the unexpected success to the collector.
+	h = newH(t)
+	err := h.runErr(t, "! idleworker &s\nsupcollect s\n")
+	if !strings.Contains(err.Error(), "unexpected success") {
+		t.Fatalf("error = %v; want the violated negation", err)
+	}
+}
+
+// TestDisposalCollectionRoutesToState pins that the disposal walk's
+// collection of an operation whose capturing invocation has finished routes
+// the output to the state's log instead of a dead capture.
+func TestDisposalCollectionRoutesToState(t *testing.T) {
+	h := newOperationHarness(t)
+	mustRegister(t, h, "wait", script.Wait())
+	mustRegister(t, h, "emitter", script.Command(
+		script.CmdUsage{Summary: "emit output in the background", Async: true},
+		func(inv *script.Invocation) (script.Task, error) {
+			return func(context.Context) (string, string, error) {
+				return "emitted\n", "", nil
+			}, nil
+		}))
+	mustRegister(t, h, "inner", script.Command(
+		script.CmdUsage{Summary: "start an emitter and leave it running"},
+		func(inv *script.Invocation) (script.Task, error) {
+			return nil, inv.Invoke(script.Call{Name: "emitter", Background: true, OperationName: "c"}).Err
+		}))
+	mustRegister(t, h, "supervise", script.Command(
+		script.CmdUsage{Summary: "capture the nested execution"},
+		func(inv *script.Invocation) (script.Task, error) {
+			return nil, inv.Invoke(script.Call{Name: "inner", CaptureOutput: true}).Err
+		}))
+
+	var log bytes.Buffer
+	if err := h.engine.Execute(h.state, "script.txt", bufio.NewReader(strings.NewReader("supervise\n")), &log); err != nil {
+		t.Fatalf("execute: %v", err)
+	}
+	if err := h.state.CloseAndWait(&log); err != nil {
+		t.Fatalf("close: %v", err)
+	}
+	for _, want := range []string{"[stdout]", "emitted\n"} {
+		if !strings.Contains(log.String(), want) {
+			t.Errorf("log = %q; want it to contain %q", log.String(), want)
+		}
+	}
+}
+
+// TestStaleInvocationCannotRegisterOperations pins that a retained
+// invocation whose scope has been disposed cannot register background work:
+// the claim is rejected, so the disposal neither cancels nor reports
+// invisible operations.
+func TestStaleInvocationCannotRegisterOperations(t *testing.T) {
+	h := newOperationHarness(t)
+	var retained *script.Invocation
+	mustRegister(t, h, "opener", script.Command(
+		script.CmdUsage{Summary: "open a scope and retain an invocation from it"},
+		func(inv *script.Invocation) (script.Task, error) {
+			return nil, inv.InScope(func(s *script.Scope) error {
+				return s.Invoke(script.Call{Name: "nest", Args: []script.Arg{script.Literal("retain")}}).Err
+			})
+		}))
+	mustRegister(t, h, "nest", script.Command(
+		script.CmdUsage{Summary: "record the invocation and run a named command", Args: "<command>"},
+		func(inv *script.Invocation) (script.Task, error) {
+			if inv.Args[0] == "retain" {
+				retained = inv
+				return nil, nil
+			}
+			return nil, inv.Invoke(script.Call{Name: inv.Args[0], Background: true, OperationName: "late"}).Err
+		}))
+	mustRegister(t, h, "usurp", script.Command(
+		script.CmdUsage{Summary: "background work through the retained invocation"},
+		func(inv *script.Invocation) (script.Task, error) {
+			res := retained.Invoke(script.Call{Name: "worker", Background: true, OperationName: "late"})
+			if res.Err == nil {
+				return nil, errors.New("want the stale invocation rejected")
+			}
+			h.appendLog("rejected: " + res.Err.Error())
+			return nil, nil
+		}))
+
+	h.run(t, "opener nest retain\nusurp\n")
+	var rejected string
+	for _, entry := range h.log {
+		if strings.HasPrefix(entry, "rejected: ") {
+			rejected = entry
+		}
+	}
+	if !strings.Contains(rejected, "scope is closing") && !strings.Contains(rejected, "scope is disposed") {
+		t.Errorf("rejected = %q; want the closed scope reported", rejected)
+	}
+	var log bytes.Buffer
+	if err := h.state.CloseAndWait(&log); err != nil {
+		t.Fatalf("close: %v", err)
+	}
+}
+
 // TestTeardownOrdering pins the lifecycle contract: owned operations are
 // canceled, they terminate, and only then do the scope's cleanups run.
 func TestTeardownOrdering(t *testing.T) {

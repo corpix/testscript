@@ -93,6 +93,7 @@ func (op *Operation) Name() string { return op.name }
 
 // Context returns the context governing the operation: it is canceled by an
 // explicit cancel request, by the disposal of the operation's owning scope,
+// by cancellation of the state's base context (the owner scope's lineage),
 // by its deadline, and when the operation completes. It carries the values
 // and the effective deadline of the invocation that started the operation.
 func (op *Operation) Context() context.Context { return op.ctx }
@@ -132,10 +133,9 @@ func (op *Operation) Wait() Result {
 	return Result{Stdout: op.stdout, Stderr: op.stderr, Err: op.resultErr()}
 }
 
-// Collect waits for the operation to complete, routes its output to the
-// state, releases its name, and returns its result. Collection is one-time:
-// a later wait command reports the operation as unknown.
-func (op *Operation) Collect() Result {
+// collect waits for the operation to complete and releases its name: the
+// one-time collection the engine's collection paths share.
+func (op *Operation) collect() Result {
 	res := op.Wait()
 	op.collected = true
 	if op.scope != nil && op.name != "" {
@@ -143,6 +143,18 @@ func (op *Operation) Collect() Result {
 			delete(op.scope.byName, op.name)
 		}
 	}
+	return res
+}
+
+// Collect waits for the operation to complete, releases its name, and
+// returns the outcome evaluated under the operation's recorded expectation:
+// nil when the expectation absorbed it, the framed failure otherwise. A
+// handler that discards that error conceals the check, as with any command
+// error. Collection is one-time: a later wait command reports the operation
+// as unknown.
+func (op *Operation) Collect() Result {
+	res := op.collect()
+	res.Err = evaluateWant(op.want, op.inv, res.Err)
 	return res
 }
 
@@ -210,6 +222,12 @@ func (op *Operation) start(task Task) {
 // operation under construction, with its context carrying the invocation's
 // context values and effective deadline under owner-controlled cancellation.
 func (s *Scope) claimOperation(name string, inv *Invocation) (*Operation, error) {
+	if err := s.live(); err != nil {
+		// A stale retained invocation must not register work into a scope
+		// that is closing or disposed: the disposal would neither cancel
+		// nor report it.
+		return nil, internal(err)
+	}
 	if name != "" {
 		// A name held by an unfinished operation anywhere in the scope chain
 		// is a collision. Operations become visible at register, which
@@ -324,17 +342,29 @@ func (inv *Invocation) waitOperations(names []string) error {
 
 	var stdouts, stderrs []string
 	var evalErrs error
+	interrupted := false
 	join := func(op *Operation) {
-		// Waiting respects the waiting invocation's context: cancellation or
-		// a deadline interrupts the wait without touching the operation —
-		// it is not collected, its name is not released, and a later wait
-		// or collection still completes it.
+		if interrupted {
+			// The wait was interrupted: the remaining operations stay
+			// untouched for a later wait or collection.
+			return
+		}
+		// Completion wins over interruption: when the operation is already
+		// done and the context is spent, the select may pick either branch,
+		// so the context branch re-checks for completion.
 		select {
 		case <-op.done:
 		case <-inv.ctx.Done():
-			evalErrs = joinErr(evalErrs, internal(fmt.Errorf("wait for operation %s was interrupted: %w",
-				strconv.Quote(op.displayName()), inv.ctx.Err())))
-			return
+			select {
+			case <-op.done:
+			default:
+				// The wait was interrupted: the operation is not collected,
+				// its name is not released, and it keeps running.
+				evalErrs = joinErr(evalErrs, internal(fmt.Errorf("wait for operation %s was interrupted: %w",
+					strconv.Quote(op.displayName()), inv.ctx.Err())))
+				interrupted = true
+				return
+			}
 		}
 		stdout, stderr, evalErr := inv.collectOperation(op)
 		if route {
@@ -376,10 +406,22 @@ func (inv *Invocation) waitOperations(names []string) error {
 }
 
 // collectOperation waits for one operation, routes its output to the state's
-// buffers and log, evaluates its outcome under the operation's own recorded
+// buffers and log — or to an inherited capture while the capturing execution
+// is live — evaluates its outcome under the operation's own recorded
 // expectation, and releases its name.
 func (inv *Invocation) collectOperation(op *Operation) (stdout, stderr string, evalErr error) {
-	res := op.Collect()
+	return inv.collectAt(op, true)
+}
+
+// collectOperationAtDisposal is the disposal walk's collection: captures
+// from finished invocations are dead, so the output routes to the state
+// instead of being dropped into a finished sink.
+func (inv *Invocation) collectOperationAtDisposal(op *Operation) (stdout, stderr string, evalErr error) {
+	return inv.collectAt(op, false)
+}
+
+func (inv *Invocation) collectAt(op *Operation, liveCapture bool) (stdout, stderr string, evalErr error) {
+	res := op.collect()
 	s := inv.State
 	beforeArgs := ""
 	if len(op.inv.Args) > 0 {
@@ -388,7 +430,7 @@ func (inv *Invocation) collectOperation(op *Operation) (stdout, stderr string, e
 	// The operation header is engine diagnostics: it stays in the log even
 	// when the surrounding execution captures command output.
 	s.Logf("[background] %s%s%s\n", op.inv.stmt.name, beforeArgs, quoteArgs(op.inv.Args))
-	if inv.sink != nil {
+	if liveCapture && inv.sink != nil {
 		// A capture opened by an enclosing invocation holds the operation's
 		// output; the state's buffers are not touched.
 		inv.sink.stdout.WriteString(res.Stdout)
