@@ -1,0 +1,21 @@
+{
+  "instructions": ["GUIDELINES.md"],
+  "permissions": [
+    { "action": "shell", "resource": "git push*", "effect": "ask" },
+    { "action": "shell", "resource": "git commit --amend*", "effect": "ask" },
+    { "action": "shell", "resource": "git commit --fixup*", "effect": "ask" },
+    { "action": "shell", "resource": "git rebase*", "effect": "ask" },
+    { "action": "shell", "resource": "git filter-branch*", "effect": "ask" },
+    { "action": "shell", "resource": "git reset*", "effect": "ask" },
+    { "action": "shell", "resource": "git checkout --*", "effect": "ask" },
+    { "action": "shell", "resource": "git restore*", "effect": "ask" },
+    { "action": "shell", "resource": "git stash*", "effect": "ask" },
+    { "action": "shell", "resource": "git clean*", "effect": "ask" },
+    { "action": "shell", "resource": "git rm*", "effect": "ask" },
+    { "action": "shell", "resource": "git ls-remote*", "effect": "deny" },
+    { "action": "shell", "resource": "go get*", "effect": "ask" },
+    { "action": "shell", "resource": "go install*", "effect": "ask" },
+    { "action": "shell", "resource": "go mod tidy*", "effect": "ask" },
+    { "action": "shell", "resource": "go mod edit*", "effect": "ask" }
+  ]
+}

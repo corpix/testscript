@@ -1,0 +1,60 @@
+# Repository Guidelines
+
+**No AI attribution anywhere: no `Co-Authored-By` trailer, no "Generated with"
+line — commits, comments, files, reports.**
+
+## Working method
+
+- Batches are approved one at a time by the human. Implement only the current
+  batch's assignment; do not pull later batches forward.
+- One commit per phase of an approved batch. Subjects follow history:
+  `script: <what changed>` / `harness: <what changed>`. Rationale belongs in
+  the body, not in comments.
+- Stage explicit paths only; never `git add -A` or `git add .`.
+- Analysis and implementation reports stay untracked: never add or commit
+  one, no `.gitignore` entry, no commit that mentions it.
+- History is local until the human pushes. Rewriting it (rebase,
+  filter-branch, reset, amend) only when the human asks for it in the session;
+  never push.
+- At the end of a batch a reviewer subagent verifies the range; at most five
+  invocations — restart it after fixing the findings it reported.
+- The execution-model invariants are package documentation (doc.go); read
+  them before changing the engine.
+
+## Environment
+
+- The session already runs inside the nix devshell: `go` and `just` are on
+  PATH. Never wrap commands in `nix develop -c`; a missing tool is a broken
+  devshell — report it instead of nesting.
+- `GOTOOLCHAIN=local`: the compiler comes from nixpkgs. Never let go download
+  a toolchain; `go.mod` pins the devshell compiler's version and must keep no
+  `toolchain` line.
+- No new dependencies, ever; `golang.org/x/tools` (txtar) is the only one.
+  `go mod tidy` only when the human asks for it.
+
+## Commands
+
+```sh
+just check   # go vet + go test -race ./... — run before every commit
+just test    just vet    just fmt
+```
+
+## Naming and signatures
+
+- Name new methods, functions and variables with the vocabulary the project
+  already uses; an invented synonym for an existing word is a defect.
+- Function signatures take at most four parameters; more needs strong
+  reasoning. Where sound, factor the parameters into a struct — the resulting
+  shape must be idiomatic Go.
+
+## Tests
+
+- Characterize observable behavior only: transcripts, error text and framing,
+  the `!`/`?` outcome matrix. When a change intentionally corrects pinned
+  behavior, flip the expectation in the same commit.
+- Deterministic: cancellation through the `cancelsleep`/`hang` commands,
+  never timers or sleeps; a background test's sleep must not be able to
+  finish within the test.
+- Composition tests use the public surface only (`package script_test`);
+  in-package tests are for statement internals.
+- `just check` green before every commit; fuzz seeds stay green.
