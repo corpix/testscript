@@ -78,10 +78,6 @@ type Operation struct {
 	// collected marks that the operation's result has been consumed and its
 	// name released.
 	collected bool
-
-	// started marks that the operation's task was published to its
-	// goroutine; an operation claimed but never started is a claim only.
-	started bool
 }
 
 // Name returns the operation's name, or the empty string for an anonymous
@@ -184,7 +180,6 @@ func (op *Operation) resultErr() error {
 // operation is complete: its context is canceled and its result is
 // published.
 func (op *Operation) start(task Task) {
-	op.started = true
 	go func() {
 		defer func() {
 			// A panicking task becomes an engine-classified failure; the
@@ -206,15 +201,13 @@ func (op *Operation) start(task Task) {
 // context values and effective deadline under owner-controlled cancellation.
 func (s *Scope) claimOperation(name string, inv *Invocation) (*Operation, error) {
 	if name != "" {
-		if holder := s.lookupOperation(name); holder != nil {
-			if holder.started {
-				// A started operation keeps its name: starting another under
-				// the same name anywhere in the scope chain is a collision.
-				return nil, internal(fmt.Errorf("operation name %q is already used by an unfinished operation", name))
-			}
-			// An unstarted claim belongs to a delegating caller: transfer the
-			// name to the nested operation.
-			holder.scope.releaseClaim(holder)
+		// A name held by an unfinished operation anywhere in the scope chain
+		// is a collision. Operations become visible at register, which
+		// follows the initiating command's Run: initiation is synchronous,
+		// so a delegating command's nested call claims the name afresh while
+		// the outer claim is discarded unused.
+		if s.lookupOperation(name) != nil {
+			return nil, internal(fmt.Errorf("operation name %q is already used by an unfinished operation", name))
 		}
 	}
 	op := &Operation{
@@ -259,16 +252,6 @@ func (op *Operation) release() {
 	if op.scope != nil && op.name != "" {
 		if cur, ok := op.scope.byName[op.name]; ok && cur == op {
 			delete(op.scope.byName, op.name)
-		}
-	}
-}
-
-// releaseClaim drops an unstarted operation's name reservation: the claim
-// was transferred to a nested operation.
-func (s *Scope) releaseClaim(op *Operation) {
-	if op.name != "" {
-		if cur, ok := s.byName[op.name]; ok && cur == op {
-			delete(s.byName, op.name)
 		}
 	}
 }
@@ -395,10 +378,10 @@ func (inv *Invocation) collectOperation(op *Operation) (stdout, stderr string, e
 	return stdout, stderr, evaluate(op.inv, res.Err)
 }
 
-// shutdownDeadline returns the deadline bounding a teardown's join phase:
-// how long owned operations have to stop after cancellation before teardown
-// reports them stuck. The bound covers the entire phase, including nested
-// scopes. Zero means the default of five seconds.
+// shutdownDeadline returns the deadline bounding one teardown cascade: the
+// scope's owned operations and the stuck child scopes its disposal drains
+// share the same bound. Each scope disposal begins its own cascade. Zero
+// means the default of five seconds.
 func (s *State) shutdownDeadline() time.Time {
 	bound := defaultShutdownBound
 	if s.ShutdownTimeout > 0 {

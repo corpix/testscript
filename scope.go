@@ -147,12 +147,12 @@ func (s *Scope) finalize(deadline time.Time) error {
 		select {
 		case <-op.done:
 		case <-time.After(time.Until(deadline)):
-			stuck = append(stuck, strconv.Quote(op.name))
+			stuck = append(stuck, strconv.Quote(op.displayName()))
 		}
 	}
 	if len(stuck) > 0 {
-		return internal(fmt.Errorf("operation(s) %s did not stop after %s; %d cleanup(s) were not run",
-			strings.Join(stuck, ", "), time.Until(deadline), len(s.cleanups)))
+		return internal(fmt.Errorf("operation(s) %s did not stop within the shutdown bound (exceeded by %s); %d cleanup(s) were not run",
+			strings.Join(stuck, ", "), time.Since(deadline).Round(time.Millisecond), len(s.cleanups)))
 	}
 
 	var opErr error

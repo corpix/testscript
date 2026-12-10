@@ -119,10 +119,6 @@ func Run(t testing.TB, e *script.Engine, s *script.State, filename string, testS
 	}
 }
 
-// skipSideFailures walks the unwrap tree of err and collects every member of
-// a multi-error join that is not the skip outcome itself: the failures a
-// skip cannot absorb. Single-error wrappers are descended but not reported,
-// so a member is reported once, with its full text.
 // pureSkipOutcome reports whether every leaf of err's unwrap tree is a skip
 // outcome: the error carries nothing besides the skip, so the script can end
 // cleanly. An error that carries a skip together with any other failure —

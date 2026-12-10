@@ -329,6 +329,15 @@ func TestStuckOperationFailClosedAndRetry(t *testing.T) {
 	if err == nil || !strings.Contains(err.Error(), "did not stop") {
 		t.Fatalf("execute = %v; want the stuck operation reported", err)
 	}
+	for _, want := range []string{
+		`"<anonymous>"`, // anonymous operations are named in diagnostics
+		"exceeded by",   // the overrun is reported as a positive duration
+		"1 cleanup(s) were not run",
+	} {
+		if !strings.Contains(err.Error(), want) {
+			t.Errorf("error = %v; want it to mention %s", err, want)
+		}
+	}
 	if strings.Contains(log.String(), "cleanup") {
 		t.Errorf("the cleanups ran while the operation was still stuck: %s", log.String())
 	}
