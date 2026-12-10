@@ -46,10 +46,6 @@ type Scope struct {
 	values map[any]any
 	sink   *outputSink
 
-	// origin is the invocation that opened the scope: background intent
-	// delegated through [Scope.Invoke] is marked on it.
-	origin *Invocation
-
 	cleanups []func(context.Context) error
 
 	// operations started in this scope, in start order; named operations are
@@ -87,7 +83,6 @@ func (inv *Invocation) InScope(fn func(*Scope) error) (err error) {
 		engine: inv.engine,
 		state:  inv.State,
 		parent: inv.scope,
-		origin: inv,
 		ctx:    inv.Context(),
 		sink:   inv.sink,
 		file:   inv.stmt.file,
@@ -324,6 +319,11 @@ func (s *Scope) Value(key any) (any, bool) {
 // the scope: resolution walks this scope and its parents before the
 // engine-level registry. Everything else behaves like [Invocation.Invoke];
 // a nested invocation never creates a scope of its own.
+//
+// A background call through the scope produces an operation owned by the
+// scope: the operation is canceled and reported when the scope is disposed.
+// A wrapper that wants the operation to outlive its statement dispatches it
+// through the enclosing scope instead.
 func (s *Scope) Invoke(call Call) Result {
 	if err := s.live(); err != nil {
 		return Result{Err: internal(err)}
@@ -331,11 +331,6 @@ func (s *Scope) Invoke(call Call) Result {
 	f, err := newFrame(call, s.ctx, s, s.sink)
 	if err != nil {
 		return Result{Err: err}
-	}
-	if call.Background && s.origin != nil {
-		// Background intent delegated through this scope belongs to the
-		// opening invocation: producing no task is its normal outcome.
-		s.origin.delegatedBackground = true
 	}
 	st := &stmt{
 		file:       s.file,

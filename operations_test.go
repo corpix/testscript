@@ -217,6 +217,28 @@ func TestScopeOwnedOperation(t *testing.T) {
 	}
 }
 
+// TestBackgroundDelegationThroughScopeIsTransient pins that a background
+// operation dispatched through a handler-internal scope is owned by that
+// scope: leaving the scope cancels it and fails the script, instead of
+// silently keeping an operation whose scope is gone. A wrapper that wants
+// the operation to outlive its statement dispatches it through the
+// enclosing scope (see TestModifierComposesWithBackground).
+func TestBackgroundDelegationThroughScopeIsTransient(t *testing.T) {
+	h := newOperationHarness(t)
+	mustRegister(t, h, "wrapS", script.Command(
+		script.CmdUsage{Summary: "dispatch a background worker through an internal scope"},
+		func(inv *script.Invocation) (script.Task, error) {
+			return nil, inv.InScope(func(s *script.Scope) error {
+				return s.Invoke(script.Call{Name: "worker", Background: true, OperationName: "w"}).Err
+			})
+		}))
+
+	err := h.runErr(t, "wrapS &w\n")
+	if !strings.Contains(err.Error(), `"w"`) || !strings.Contains(err.Error(), "scope is closing") {
+		t.Fatalf("error = %v; want the scope-transient operation reported", err)
+	}
+}
+
 // TestTeardownOrdering pins the lifecycle contract: owned operations are
 // canceled, they terminate, and only then do the scope's cleanups run.
 func TestTeardownOrdering(t *testing.T) {
