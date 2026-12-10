@@ -8,6 +8,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -297,6 +298,17 @@ func (inv *Invocation) waitOperations(names []string) error {
 	var stdouts, stderrs []string
 	var evalErrs error
 	join := func(op *Operation) {
+		// Waiting respects the waiting invocation's context: cancellation or
+		// a deadline interrupts the wait without touching the operation —
+		// it is not collected, its name is not released, and a later wait
+		// or collection still completes it.
+		select {
+		case <-op.done:
+		case <-inv.ctx.Done():
+			evalErrs = joinErr(evalErrs, internal(fmt.Errorf("wait for operation %s was interrupted: %w",
+				strconv.Quote(op.displayName()), inv.ctx.Err())))
+			return
+		}
 		stdout, stderr, evalErr := inv.collectOperation(op)
 		if route {
 			if stdout != "" {

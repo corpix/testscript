@@ -1104,7 +1104,10 @@ func Symlink() Cmd {
 // failed operation behind its own expectation.
 //
 // An operation canceled by an explicit cancel request is not a failure; any
-// other failure the operation reported is.
+// other failure the operation reported is. The wait respects the waiting
+// invocation's context: cancellation or a deadline interrupts the wait —
+// leaving every operation uncollected, named, and running — and the
+// interruption is an engine-classified failure.
 func Wait() Cmd {
 	return Command(
 		CmdUsage{

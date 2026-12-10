@@ -12,6 +12,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -547,6 +548,94 @@ func TestForegroundLaunchesMultipleBackgroundOperations(t *testing.T) {
 	}
 	if err := h.state.CloseAndWait(&log); err != nil {
 		t.Fatalf("close: %v", err)
+	}
+}
+
+// TestWaitRespectsInvocationContext pins that a wait interrupted by its
+// invocation's deadline neither collects the operation nor cancels it: the
+// interruption is an engine-classified failure, the name stays claimed, the
+// operation keeps running, and a later wait completes it.
+func TestWaitRespectsInvocationContext(t *testing.T) {
+	h := newOperationHarness(t)
+	mustRegister(t, h, "wait", script.Wait())
+	mustRegister(t, h, "boundedwait", script.Command(
+		script.CmdUsage{Summary: "wait under a deadline", Args: "wait [name...]"},
+		func(inv *script.Invocation) (script.Task, error) {
+			res := inv.Invoke(script.Call{
+				Name: inv.Args[0],
+				Args: inv.Raw[1:],
+				Derive: func(p context.Context) (context.Context, context.CancelFunc) {
+					return context.WithTimeout(p, 50*time.Millisecond)
+				},
+			})
+			if res.Err == nil {
+				return nil, errors.New("want the bounded wait to be interrupted")
+			}
+			h.appendLog("interrupted: " + res.Err.Error())
+			return nil, nil
+		}))
+
+	h.run(t, "worker &first\nboundedwait wait first\nprobe first\ncancel first\nwait first\nprobe first\n")
+	want := []string{
+		"start first",
+		`interrupted: script.txt:2: wait first: wait for operation "first" was interrupted: context deadline exceeded`,
+		"running first",
+		"cause canceled by request",
+		"unknown first",
+	}
+	if got := strings.Join(h.log, "|"); got != strings.Join(want, "|") {
+		t.Errorf("log = %q; want %q", got, strings.Join(want, "|"))
+	}
+}
+
+// TestCollectedOperationUnderInheritedCapture pins that a supervising
+// handler capturing a nested wait receives the collected operation output
+// through the capture, without writes to the state's output buffers; the
+// engine's background header stays in the log; and the collection is
+// one-time: the name is released.
+func TestCollectedOperationUnderInheritedCapture(t *testing.T) {
+	h := newOperationHarness(t)
+	mustRegister(t, h, "wait", script.Wait())
+	mustRegister(t, h, "emitter", script.Command(
+		script.CmdUsage{Summary: "emit output in the background", Async: true},
+		func(inv *script.Invocation) (script.Task, error) {
+			return func(context.Context) (string, string, error) {
+				return "emitted\n", "", nil
+			}, nil
+		}))
+	mustRegister(t, h, "inner", script.Command(
+		script.CmdUsage{Summary: "start an emitter and wait for it"},
+		func(inv *script.Invocation) (script.Task, error) {
+			if err := inv.Invoke(script.Call{Name: "emitter", Background: true, OperationName: "c"}).Err; err != nil {
+				return nil, err
+			}
+			return nil, inv.Invoke(script.Call{Name: "wait", Args: []script.Arg{script.Literal("c")}}).Err
+		}))
+	mustRegister(t, h, "supervise", script.Command(
+		script.CmdUsage{Summary: "capture the nested execution"},
+		func(inv *script.Invocation) (script.Task, error) {
+			res := inv.Invoke(script.Call{Name: "inner", CaptureOutput: true})
+			h.appendLog("captured:" + res.Stdout)
+			return nil, res.Err
+		}))
+
+	var log bytes.Buffer
+	err := h.engine.Execute(h.state, "script.txt", bufio.NewReader(strings.NewReader("supervise\nwait c\n")), &log)
+	if err == nil || !strings.Contains(err.Error(), "unknown operation") {
+		t.Fatalf("execute error = %v; want the released name reported", err)
+	}
+	if want := "captured:emitted\n"; !slices.Contains(h.log, want) {
+		t.Errorf("log = %q; want it to contain %q", h.log, want)
+	}
+	if h.state.Stdout() != "" {
+		t.Errorf("stdout buffer = %q; want it untouched by the capture", h.state.Stdout())
+	}
+	cerr := h.state.CloseAndWait(&log)
+	if cerr != nil {
+		t.Fatalf("close: %v", cerr)
+	}
+	if !strings.Contains(log.String(), "[background] emitter") {
+		t.Errorf("log = %q; want the engine's background header", log.String())
 	}
 }
 
