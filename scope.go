@@ -41,6 +41,7 @@ type Scope struct {
 
 	cmds   map[string]Cmd
 	values map[any]any
+	sink   *outputSink
 
 	cleanups []func(context.Context) error
 
@@ -66,6 +67,7 @@ func (inv *Invocation) InScope(fn func(*Scope) error) (err error) {
 		state:  inv.State,
 		parent: inv.scope,
 		ctx:    inv.Context(),
+		sink:   inv.sink,
 		file:   inv.stmt.file,
 		line:   inv.stmt.line,
 	}
@@ -243,7 +245,7 @@ func (s *Scope) Invoke(call Call) Result {
 	if err := s.live(); err != nil {
 		return Result{Err: internal(err)}
 	}
-	f, err := newFrame(call, s.ctx, s)
+	f, err := newFrame(call, s.ctx, s, s.sink)
 	if err != nil {
 		return Result{Err: err}
 	}

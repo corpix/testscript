@@ -8,6 +8,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strings"
 )
 
 // An Invocation carries everything one execution of a command needs: the state
@@ -46,6 +47,10 @@ type Invocation struct {
 	// scope is the scope the invocation runs in, or nil when it resolves
 	// directly against the engine-level registry.
 	scope *Scope
+
+	// sink is the capture the invocation's output flows into, or nil when
+	// output is routed to the state's buffers and log.
+	sink *outputSink
 }
 
 // Value returns the value stored under key in the invocation's scope chain.
@@ -99,11 +104,12 @@ type Call struct {
 	// execution even when the derivation itself ignores the parent.
 	Derive func(parent context.Context) (context.Context, context.CancelFunc)
 
-	// CaptureOutput, when true, keeps the nested command's stdout and stderr
-	// out of the state's buffers and log: they are returned in the [Result]
-	// for the caller to route. Engine diagnostics — output the command writes
-	// to the state log, such as match reports — always go to the state log and
-	// are never captured.
+	// CaptureOutput opens a capture for the nested execution: the command's
+	// stdout and stderr — and the output of every nested invocation it starts
+	// — are returned in the [Result] for the caller to route, and are kept
+	// out of the state's buffers and log. Engine diagnostics — output a
+	// command writes to the state log, such as match reports — always go to
+	// the state log and are never captured.
 	CaptureOutput bool
 }
 
@@ -131,7 +137,10 @@ type Result struct {
 // caller can inspect, propagate, or handle. Unless [Call.CaptureOutput] is
 // set, the nested command's output goes to the state's stdout and stderr
 // buffers and its log, exactly as for a foreground statement, and mutations
-// the invoked command makes to the state persist after Invoke returns.
+// the invoked command makes to the state persist after Invoke returns. A
+// capture opened by Invoke holds for the whole nested execution: output of
+// deeper invocations is captured too, unless a deeper call opens its own
+// capture.
 //
 // Invoke does not create isolation, ownership, or cleanup boundaries: it is a
 // frame in the dispatcher, not a scope.
@@ -143,7 +152,7 @@ func (inv *Invocation) Invoke(call Call) Result {
 	if inv.engine == nil {
 		return Result{Err: internal(errors.New("no engine configured"))}
 	}
-	f, err := newFrame(call, inv.Context(), inv.scope)
+	f, err := newFrame(call, inv.Context(), inv.scope, inv.sink)
 	if err != nil {
 		return Result{Err: err}
 	}
@@ -153,7 +162,14 @@ func (inv *Invocation) Invoke(call Call) Result {
 		name: call.Name,
 		args: call.Args,
 	}
-	return inv.engine.dispatch(inv.State, st, f)
+	res := inv.engine.dispatch(inv.State, st, f)
+	if call.CaptureOutput {
+		// The frame opened a fresh capture: report the whole subtree's
+		// accumulated output, not just the head command's.
+		res.Stdout = f.sink.stdout.String()
+		res.Stderr = f.sink.stderr.String()
+	}
+	return res
 }
 
 // newFrame builds the dispatch frame for one nested call: it runs under
@@ -162,11 +178,11 @@ func (inv *Invocation) Invoke(call Call) Result {
 // calls the returned cancel function when parentCtx is canceled and when the
 // invocation completes, so parent cancellation and deadlines reach the nested
 // execution even if the derivation itself ignored the parent.
-func newFrame(call Call, parentCtx context.Context, scope *Scope) (*frame, error) {
+func newFrame(call Call, parentCtx context.Context, scope *Scope, inherited *outputSink) (*frame, error) {
 	if parentCtx == nil {
 		return nil, internal(errors.New("no context configured"))
 	}
-	f := &frame{capture: call.CaptureOutput, scope: scope, ctx: parentCtx}
+	f := &frame{scope: scope, ctx: parentCtx, sink: inherited}
 	if call.Derive != nil {
 		f.ctx, f.cancel = call.Derive(parentCtx)
 		if f.ctx == nil || f.cancel == nil {
@@ -175,6 +191,9 @@ func newFrame(call Call, parentCtx context.Context, scope *Scope) (*frame, error
 		stop := context.AfterFunc(parentCtx, f.cancel)
 		f.stop = func() { stop() }
 	}
+	if call.CaptureOutput {
+		f.sink = &outputSink{}
+	}
 	return f, nil
 }
 
@@ -182,11 +201,16 @@ func newFrame(call Call, parentCtx context.Context, scope *Scope) (*frame, error
 // invocation. Script statements dispatch with the zero frame, which runs
 // under the state's base context.
 type frame struct {
-	ctx     context.Context
-	cancel  context.CancelFunc
-	stop    func()
-	scope   *Scope
-	capture bool
+	ctx    context.Context
+	cancel context.CancelFunc
+	stop   func()
+	scope  *Scope
+	sink   *outputSink
+}
+
+// An outputSink accumulates the output of one captured nested execution.
+type outputSink struct {
+	stdout, stderr strings.Builder
 }
 
 // dispatch executes a single parsed statement. It is the only path by which a
@@ -239,6 +263,7 @@ func (e *Engine) dispatch(s *State, st *stmt, f *frame) Result {
 		engine: e,
 		stmt:   st,
 		ctx:    s.ctx,
+		sink:   f.sink,
 	}
 	if f != nil {
 		if f.ctx != nil {
@@ -298,9 +323,12 @@ func (inv *Invocation) run(impl Cmd, f *frame) Result {
 	}
 
 	stdout, stderr, waitErr := wait(s)
-	if f.capture {
-		// The caller routes the captured output; engine diagnostics the
-		// command wrote to the state log stay there.
+	if inv.sink != nil {
+		// A capture opened by this invocation or by an enclosing one holds
+		// the output; engine diagnostics the command wrote to the state log
+		// stay there.
+		inv.sink.stdout.WriteString(stdout)
+		inv.sink.stderr.WriteString(stderr)
 	} else {
 		s.stdout = stdout
 		s.stderr = stderr

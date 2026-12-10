@@ -471,6 +471,72 @@ func TestNestedContextDerivation(t *testing.T) {
 	}
 }
 
+// TestCaptureHoldsThroughNestedInvocations pins that a capture opened by a
+// supervising command holds for the whole nested execution: output of deeper
+// invocations is captured too and does not reach the state's buffers or log.
+func TestCaptureHoldsThroughNestedInvocations(t *testing.T) {
+	var got script.Result
+	h := newHarness(t, context.Background(), nil, nil)
+	mustRegister(t, h, "fwd", script.Command(
+		script.CmdUsage{Summary: "plainly invoke the named command"},
+		func(inv *script.Invocation) (script.WaitFunc, error) {
+			return nil, inv.Invoke(script.Call{Name: inv.Args[0], Args: inv.Raw[1:]}).Err
+		}))
+	mustRegister(t, h, "capture", script.Command(
+		script.CmdUsage{Summary: "invoke echo with output capture"},
+		func(inv *script.Invocation) (script.WaitFunc, error) {
+			got = inv.Invoke(script.Call{
+				Name:          "fwd",
+				Args:          []script.Arg{script.Literal("echo"), script.Literal("deep")},
+				CaptureOutput: true,
+			})
+			return nil, got.Err
+		}))
+	transcript := h.run(t, "capture\n")
+
+	if want := "deep\n"; got.Stdout != want {
+		t.Errorf("captured stdout = %q; want %q", got.Stdout, want)
+	}
+	if h.state.Stdout() != "" {
+		t.Errorf("state stdout buffer = %q; want empty", h.state.Stdout())
+	}
+	if strings.Contains(transcript, "deep") {
+		t.Errorf("captured output leaked into the log: %q", transcript)
+	}
+}
+
+// TestDeeperCaptureDetaches pins that a nested call opening its own capture
+// takes ownership of its subtree's output: the outer capture no longer sees
+// it.
+func TestDeeperCaptureDetaches(t *testing.T) {
+	var results []script.Result
+	h := newHarness(t, context.Background(), nil, nil)
+	mustRegister(t, h, "capture", script.Command(
+		script.CmdUsage{Summary: "invoke the named command with output capture"},
+		func(inv *script.Invocation) (script.WaitFunc, error) {
+			res := inv.Invoke(script.Call{
+				Name:          inv.Args[0],
+				Args:          inv.Raw[1:],
+				CaptureOutput: true,
+			})
+			results = append(results, res)
+			return nil, res.Err
+		}))
+
+	h.run(t, "capture capture echo deep\n")
+
+	if len(results) != 2 {
+		t.Fatalf("captured %d results; want 2", len(results))
+	}
+	// The inner capture completes and is recorded first.
+	if want := "deep\n"; results[0].Stdout != want {
+		t.Errorf("inner capture = %q; want %q", results[0].Stdout, want)
+	}
+	if results[1].Stdout != "" {
+		t.Errorf("outer capture = %q; want empty (the deeper capture detached)", results[1].Stdout)
+	}
+}
+
 // TestCaptureDoesNotSwallowEngineDiagnostics pins that a command's Logf
 // output is engine diagnostics, not command output: capture returns an empty
 // Result.Stdout for it while the state log still shows it.
