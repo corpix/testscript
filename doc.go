@@ -1,0 +1,82 @@
+// Copyright 2022 The Go Authors. All rights reserved.
+// Use of this source code is governed by a BSD-style
+// license that can be found in the LICENSE file.
+
+// Package script implements a small, customizable, platform-agnostic scripting
+// language.
+//
+// Scripts are run by an [Engine] configured with a set of available commands
+// and conditions that guard those commands. Each script has an associated
+// working directory and environment, along with a buffer containing the stdout
+// and stderr output of a prior command, tracked in a [State] that commands can
+// inspect and modify.
+//
+// The default commands configured by [NewEngine] resemble a simplified Unix
+// shell.
+//
+// # Script Language
+//
+// Each line of a script is parsed into a sequence of space-separated command
+// words, with environment variable expansion within each word and # marking an
+// end-of-line comment. Additional variables named ':' and '/' are expanded
+// within script arguments (expanding to the value of os.PathListSeparator and
+// os.PathSeparator respectively) but are not inherited in subprocess
+// environments.
+//
+// Adding single quotes around text keeps spaces in that text from being treated
+// as word separators and also disables environment variable expansion.
+// Inside a single-quoted block of text, a repeated single quote indicates
+// a literal single quote, as in:
+//
+//	'Don''t communicate by sharing memory.'
+//
+// A line beginning with # is a comment and conventionally explains what is
+// being done or tested at the start of a new section of the script.
+//
+// Commands are executed one at a time, and errors are checked for each command;
+// if any command fails unexpectedly, no subsequent commands in the script are
+// executed.
+//
+// The command prefix ! indicates that the command on the rest of the line
+// must fail instead of succeeding. Only failures that a command classified
+// explicitly — with [Operation] or [Assertion] — satisfy a negative assertion:
+// usage errors, unclassified errors, engine errors, and cancellation are
+// reported even under !, because they say nothing about what the command would
+// have done.
+// The command prefix ? indicates that the command may fail: like !, it
+// tolerates only explicitly classified operation and assertion failures.
+//
+// The command prefix [cond] indicates that the command on the rest of the line
+// should only run when the condition is satisfied.
+//
+// A condition can be negated: [!root] means to run the rest of the line only if
+// the user is not root. Multiple conditions may be given for a single command,
+// for example, '[linux] [amd64] skip'. The command will run if all conditions
+// are satisfied.
+//
+// Package script is particularly good for writing tests; its own execution
+// core is covered by characterization and composition tests.
+//
+// # Execution Model
+//
+// Every command execution — a script statement or a nested programmatic
+// invocation — takes the same path through the dispatcher: condition
+// evaluation, command resolution, argument expansion (after the resolved
+// command's [CmdUsage.RegexpArgs] ran on the raw text), a synchronous handler
+// call in the calling goroutine, output routing, and outcome evaluation.
+//
+// Parsed statements are immutable and can be executed repeatedly against
+// different environments. Handlers that invoke other commands forward
+// [Invocation.Raw] fragments so the invoked command's own expansion rules
+// apply, and use [Literal] for computed arguments; nothing is expanded twice.
+//
+// [Invocation.Invoke] adds a dispatcher frame only: no state isolation, no
+// resource ownership, no cleanup boundaries. Nesting depth is bounded.
+//
+// A command classifies its failures with [Operation], [Assertion] or [Usage].
+// Unclassified errors, usage errors, engine errors and cancellation are
+// terminal: only classified operation and assertion failures satisfy a
+// negative assertion or are tolerated by "?". Control outcomes such as stop
+// propagate untouched. The engine holds no retry policy and no
+// domain-specific behavior.
+package script
