@@ -204,7 +204,7 @@ func (e *Engine) dispatch(s *State, st *stmt, f *frame) Result {
 		inv.ctx = f.ctx
 	}
 
-	if impl := e.Cmds[st.name]; impl != nil {
+	if impl := e.lookupCmd(st.name); impl != nil {
 		// Determine which arguments the command interprets as regular
 		// expressions, then expand variables in the arguments.
 		var regexpArgs []int

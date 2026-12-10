@@ -747,7 +747,7 @@ func Help() Cmd {
 
 			out := new(strings.Builder)
 
-			if len(conds) > 0 || (len(args) == 0 && len(inv.engine.Conds) > 0) {
+			if len(conds) > 0 || (len(args) == 0 && inv.engine.hasConds()) {
 				if conds == nil {
 					out.WriteString("conditions:\n\n")
 				}

@@ -40,7 +40,7 @@ func newHarness(t *testing.T, ctx context.Context, env []string, files map[strin
 	if env == nil {
 		env = []string{"PATH=" + os.Getenv("PATH")}
 	}
-	h := &harness{engine: &script.Engine{Cmds: script.DefaultCmds(), Conds: script.DefaultConds()}}
+	h := &harness{engine: script.NewEngine()}
 	for name, impl := range map[string]script.Cmd{
 		"note":       h.noteCmd(),
 		"boom":       failCmd(errBoom),
@@ -48,10 +48,12 @@ func newHarness(t *testing.T, ctx context.Context, env []string, files map[strin
 		"assertfail": failCmd(script.Assertion(errBoom)),
 		"usage":      failCmd(script.ErrUsage),
 		"recurse":    recurseCmd(),
+		"modifier":   &modifierCmd{h: h},
 	} {
-		h.engine.Cmds[name] = impl
+		if err := h.engine.Register(name, impl); err != nil {
+			t.Fatal(err)
+		}
 	}
-	h.engine.Cmds["modifier"] = &modifierCmd{h: h}
 
 	dir := t.TempDir()
 	for name, data := range files {
@@ -71,6 +73,15 @@ func newHarness(t *testing.T, ctx context.Context, env []string, files map[strin
 	}
 	h.state = s
 	return h
+}
+
+// mustRegister registers a command before the engine starts executing;
+// registration is configuration and cannot fail here.
+func mustRegister(t *testing.T, h *harness, name string, cmd script.Cmd) {
+	t.Helper()
+	if err := h.engine.Register(name, cmd); err != nil {
+		t.Fatal(err)
+	}
 }
 
 // run executes a script and returns the transcript with the work directory
@@ -299,18 +310,22 @@ func TestHandlerRunsOnCallingGoroutineAndThread(t *testing.T) {
 
 	var leafGID, modifierGID string
 	h := newHarness(t, context.Background(), nil, nil)
-	h.engine.Cmds["leaf"] = script.Command(
+	if err := h.engine.Register("leaf", script.Command(
 		script.CmdUsage{Summary: "record the goroutine"},
 		func(inv *script.Invocation) (script.WaitFunc, error) {
 			leafGID = goroutineID()
 			return nil, nil
-		})
-	h.engine.Cmds["gidmod"] = script.Command(
+		})); err != nil {
+		t.Fatal(err)
+	}
+	if err := h.engine.Register("gidmod", script.Command(
 		script.CmdUsage{Summary: "invoke leaf"},
 		func(inv *script.Invocation) (script.WaitFunc, error) {
 			modifierGID = goroutineID()
 			return nil, inv.Invoke(script.Call{Name: "leaf"}).Err
-		})
+		})); err != nil {
+		t.Fatal(err)
+	}
 
 	// Locking the test goroutine to its OS thread makes "same goroutine"
 	// imply "same OS thread".
@@ -326,7 +341,7 @@ func TestHandlerRunsOnCallingGoroutineAndThread(t *testing.T) {
 }
 
 func TestEngineSharedAcrossConcurrentExecutions(t *testing.T) {
-	engine := &script.Engine{Cmds: script.DefaultCmds(), Conds: script.DefaultConds()}
+	engine := script.NewEngine()
 	var wg sync.WaitGroup
 	for i := 0; i < 4; i++ {
 		wg.Add(1)
@@ -357,21 +372,20 @@ func TestRetainedFrameInvocationStaysBounded(t *testing.T) {
 	h := newHarness(t, context.Background(), nil, nil)
 
 	var frame *script.Invocation
-	h.engine.Cmds["capture"] = script.Command(
+	var calls int
+	mustRegister(t, h, "capture", script.Command(
 		script.CmdUsage{Summary: "retain the invocation"},
 		func(inv *script.Invocation) (script.WaitFunc, error) {
 			frame = inv
 			return nil, nil
-		})
-	h.run(t, "capture\n")
-
-	var calls int
-	h.engine.Cmds["self"] = script.Command(
+		}))
+	mustRegister(t, h, "self", script.Command(
 		script.CmdUsage{Summary: "invoke self through the retained frame"},
 		func(inv *script.Invocation) (script.WaitFunc, error) {
 			calls++
 			return nil, frame.Invoke(script.Call{Name: "self"}).Err
-		})
+		}))
+	h.run(t, "capture\n")
 
 	err := frame.Invoke(script.Call{Name: "self"}).Err
 	if err == nil || !strings.Contains(err.Error(), "nested too deeply") {
@@ -388,7 +402,7 @@ func TestRetainedFrameInvocationStaysBounded(t *testing.T) {
 func TestCaptureOutput(t *testing.T) {
 	var got script.Result
 	h := newHarness(t, context.Background(), nil, nil)
-	h.engine.Cmds["capture"] = script.Command(
+	if err := h.engine.Register("capture", script.Command(
 		script.CmdUsage{Summary: "invoke echo with output capture"},
 		func(inv *script.Invocation) (script.WaitFunc, error) {
 			got = inv.Invoke(script.Call{
@@ -397,7 +411,9 @@ func TestCaptureOutput(t *testing.T) {
 				CaptureOutput: true,
 			})
 			return nil, got.Err
-		})
+		})); err != nil {
+		t.Fatal(err)
+	}
 	h.run(t, "capture\n")
 
 	if want := "needle\n"; got.Stdout != want {
@@ -414,7 +430,7 @@ func TestCaptureOutput(t *testing.T) {
 // derived context is canceled when the invocation completes.
 func TestNestedContextDerivation(t *testing.T) {
 	h := newHarness(t, context.Background(), nil, nil)
-	h.engine.Cmds["timeout"] = script.Command(
+	mustRegister(t, h, "timeout", script.Command(
 		script.CmdUsage{Summary: "bound a nested invocation by a deadline", Args: "duration command [arg...]"},
 		func(inv *script.Invocation) (script.WaitFunc, error) {
 			d, err := time.ParseDuration(inv.Args[0])
@@ -428,15 +444,15 @@ func TestNestedContextDerivation(t *testing.T) {
 					return context.WithTimeout(parent, d)
 				},
 			}).Err
-		})
+		}))
 
 	var peeked context.Context
-	h.engine.Cmds["ctxpeek"] = script.Command(
+	mustRegister(t, h, "ctxpeek", script.Command(
 		script.CmdUsage{Summary: "record the invocation context"},
 		func(inv *script.Invocation) (script.WaitFunc, error) {
 			peeked = inv.Context()
 			return nil, nil
-		})
+		}))
 
 	h.run(t, "timeout 50ms ctxpeek\n")
 
@@ -460,7 +476,7 @@ func TestNestedContextDerivation(t *testing.T) {
 func TestCaptureDoesNotSwallowEngineDiagnostics(t *testing.T) {
 	var got script.Result
 	h := newHarness(t, context.Background(), nil, map[string]string{"data.txt": "needle\n"})
-	h.engine.Cmds["capture"] = script.Command(
+	if err := h.engine.Register("capture", script.Command(
 		script.CmdUsage{Summary: "invoke grep with output capture"},
 		func(inv *script.Invocation) (script.WaitFunc, error) {
 			got = inv.Invoke(script.Call{
@@ -469,7 +485,9 @@ func TestCaptureDoesNotSwallowEngineDiagnostics(t *testing.T) {
 				CaptureOutput: true,
 			})
 			return nil, got.Err
-		})
+		})); err != nil {
+		t.Fatal(err)
+	}
 	transcript := h.run(t, "capture\n")
 
 	if got.Stdout != "" {
@@ -485,7 +503,7 @@ func TestCaptureDoesNotSwallowEngineDiagnostics(t *testing.T) {
 // invocation, so the parsed statement and every caller stay intact.
 func TestRawForwardingIsIsolated(t *testing.T) {
 	h := newHarness(t, context.Background(), nil, nil)
-	h.engine.Cmds["mangle"] = script.Command(
+	mustRegister(t, h, "mangle", script.Command(
 		script.CmdUsage{Summary: "mutate the raw arguments in place"},
 		func(inv *script.Invocation) (script.WaitFunc, error) {
 			for _, arg := range inv.Raw {
@@ -494,15 +512,15 @@ func TestRawForwardingIsIsolated(t *testing.T) {
 				}
 			}
 			return nil, nil
-		})
-	h.engine.Cmds["forward-twice"] = script.Command(
+		}))
+	mustRegister(t, h, "forward-twice", script.Command(
 		script.CmdUsage{Summary: "forward the same fragments to mangle, then to note"},
 		func(inv *script.Invocation) (script.WaitFunc, error) {
 			if err := inv.Invoke(script.Call{Name: "mangle", Args: inv.Raw}).Err; err != nil {
 				return nil, err
 			}
 			return nil, inv.Invoke(script.Call{Name: "note", Args: inv.Raw}).Err
-		})
+		}))
 	h.run(t, "forward-twice original\n")
 
 	want := []string{"original"}

@@ -13,12 +13,14 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"regexp"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 )
@@ -26,16 +28,16 @@ import (
 var testElapsed = regexp.MustCompile(`\(\d+\.\d+s\)`)
 
 func testEngine() *Engine {
-	e := &Engine{Cmds: DefaultCmds(), Conds: DefaultConds()}
+	e := NewEngine()
 	// Mirror the "exec" condition that scripttest adds, so background tests
 	// can guard subprocesses portably.
-	e.Conds["exec"] = CachedCondition("<suffix> names an executable in the process PATH",
+	_ = e.RegisterCond("exec", CachedCondition("<suffix> names an executable in the process PATH",
 		func(name string) (bool, error) {
 			_, err := exec.LookPath(name)
 			return err == nil, nil
-		})
+		}))
 	// Deterministic cancellation source for the negation tests.
-	e.Cmds["cancelsleep"] = cancelsleep()
+	_ = e.Register("cancelsleep", cancelsleep())
 	return e
 }
 
@@ -343,6 +345,70 @@ func TestToleratedCancellationAttribution(t *testing.T) {
 	}
 }
 
+// TestRegistryFreezesAtFirstExecution pins that registration is
+// configuration: it works before the first Execute and reports an error
+// afterwards, without leaking the rejected command into the registry.
+func TestRegistryFreezesAtFirstExecution(t *testing.T) {
+	e := NewEngine()
+	if err := e.Register("note", Command(CmdUsage{Summary: "note"}, func(inv *Invocation) (WaitFunc, error) {
+		return nil, nil
+	})); err != nil {
+		t.Fatal(err)
+	}
+
+	res := runScript(t, context.Background(), e, nil, nil, "note\n")
+	if res.Err != nil {
+		t.Fatal(res.Err)
+	}
+
+	err := e.Register("late", Command(CmdUsage{Summary: "late"}, func(inv *Invocation) (WaitFunc, error) {
+		return nil, nil
+	}))
+	if err == nil {
+		t.Fatal("Register after Execute succeeded; want a freeze error")
+	}
+	if _, ok := e.Lookup("late"); ok {
+		t.Error("the rejected command is visible in the registry")
+	}
+	if _, ok := e.Lookup("note"); !ok {
+		t.Error("the registered command is missing from the registry")
+	}
+}
+
+// TestRegistrySurvivesConcurrentExecution pins that a shared engine is safe
+// against registration racing running scripts, and that the freeze lets
+// racing registration fail cleanly.
+func TestRegistrySurvivesConcurrentExecution(t *testing.T) {
+	e := NewEngine()
+
+	script := "echo hi\n"
+	states := make([]*State, 4)
+	for i := range states {
+		s, err := NewState(context.Background(), t.TempDir(), nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		states[i] = s
+	}
+
+	var wg sync.WaitGroup
+	for i := 0; i < 4; i++ {
+		wg.Add(2)
+		go func(i int) {
+			defer wg.Done()
+			_ = e.Register(fmt.Sprintf("cmd%d", i), Command(CmdUsage{Summary: "x"}, func(inv *Invocation) (WaitFunc, error) {
+				return nil, nil
+			}))
+		}(i)
+		go func(s *State) {
+			defer wg.Done()
+			_ = e.Execute(s, "script.txt", bufio.NewReader(strings.NewReader(script)), io.Discard)
+			_ = s.CloseAndWait(io.Discard)
+		}(states[i])
+	}
+	wg.Wait()
+}
+
 // TestDerivedContextCannotDetachFromParent pins that a derived context is a
 // child of the caller's context: cancellation of the script state reaches a
 // nested invocation regardless of its derivation.
@@ -351,7 +417,7 @@ func TestDerivedContextCannotDetachFromParent(t *testing.T) {
 	if _, err := NewState(context.Background(), t.TempDir(), nil); err != nil {
 		t.Fatal(err)
 	}
-	e.Cmds["supervise"] = Command(
+	_ = e.Register("supervise", Command(
 		CmdUsage{Summary: "invoke cancelsleep under a derived context"},
 		func(inv *Invocation) (WaitFunc, error) {
 			return nil, inv.Invoke(Call{
@@ -360,7 +426,7 @@ func TestDerivedContextCannotDetachFromParent(t *testing.T) {
 					return context.WithCancel(parent)
 				},
 			}).Err
-		})
+		}))
 
 	res := runScript(t, context.Background(), e, nil, nil, "supervise\n")
 	want := "script.txt:1: supervise: script.txt:1: cancelsleep: context canceled"
@@ -408,7 +474,7 @@ func TestDeadlineInterruptsForegroundCommand(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Millisecond)
 	defer cancel()
 	e := testEngine()
-	e.Cmds["hang"] = hang()
+	_ = e.Register("hang", hang())
 	res := runScript(t, ctx, e, nil, nil, "hang\n")
 	if res.Err == nil || !errors.Is(res.Err, context.DeadlineExceeded) {
 		t.Fatalf("error = %v; want DeadlineExceeded", res.Err)

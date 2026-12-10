@@ -11,27 +11,127 @@ import (
 	"io"
 	"sort"
 	"strings"
+	"sync"
 	"time"
 )
 
 // An Engine stores the configuration for executing a set of scripts.
 //
 // The same Engine may execute multiple scripts concurrently.
+//
+// The command and condition registries are configuration: they are populated
+// with [NewEngine] and [Engine.Register] before the first [Engine.Execute],
+// and frozen while scripts run. Command visibility during execution is a
+// concern of scopes, not of the engine registries.
 type Engine struct {
-	Cmds  map[string]Cmd
-	Conds map[string]Cond
-
 	// If Quiet is true, Execute deletes log prints from the previous
 	// section when starting a new section.
 	Quiet bool
+
+	mu      sync.Mutex
+	started bool
+	cmds    map[string]Cmd
+	conds   map[string]Cond
 }
 
 // NewEngine returns an Engine configured with a basic set of commands and conditions.
 func NewEngine() *Engine {
 	return &Engine{
-		Cmds:  DefaultCmds(),
-		Conds: DefaultConds(),
+		cmds:  DefaultCmds(),
+		conds: DefaultConds(),
 	}
+}
+
+// Register makes cmd available under name, replacing any engine-level command
+// registered under the same name. Registration is configuration: once the
+// engine has started executing a script it is frozen and Register reports an
+// error; command visibility during execution is a concern of scopes.
+func (e *Engine) Register(name string, cmd Cmd) error {
+	if cmd == nil {
+		return errors.New("Register: nil command")
+	}
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if e.started {
+		return errors.New("engine is executing scripts; command registration is configuration")
+	}
+	if e.cmds == nil {
+		e.cmds = make(map[string]Cmd)
+	}
+	e.cmds[name] = cmd
+	return nil
+}
+
+// RegisterCond makes cond available under name, replacing any engine-level
+// condition registered under the same name. Like [Engine.Register], it is
+// configuration and the engine is frozen once scripts execute.
+func (e *Engine) RegisterCond(name string, cond Cond) error {
+	if cond == nil {
+		return errors.New("RegisterCond: nil condition")
+	}
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if e.started {
+		return errors.New("engine is executing scripts; condition registration is configuration")
+	}
+	if e.conds == nil {
+		e.conds = make(map[string]Cond)
+	}
+	e.conds[name] = cond
+	return nil
+}
+
+// Lookup returns the command registered at the engine level under name.
+// Commands made visible by a scope are not part of the engine registry; a
+// running script resolves names through its scope chain.
+func (e *Engine) Lookup(name string) (Cmd, bool) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	cmd, ok := e.cmds[name]
+	return cmd, ok
+}
+
+// lookupCmd is Lookup without the exported-doc burden.
+func (e *Engine) lookupCmd(name string) Cmd {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	return e.cmds[name]
+}
+
+func (e *Engine) lookupCond(name string) Cond {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	return e.conds[name]
+}
+
+func (e *Engine) hasConds() bool {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	return len(e.conds) > 0
+}
+
+// cmdNames returns the engine-level command names in sorted order.
+func (e *Engine) cmdNames() []string {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	names := make([]string, 0, len(e.cmds))
+	for name := range e.cmds {
+		names = append(names, name)
+	}
+	sort.Strings(names)
+	return names
+}
+
+// condNames returns the engine-level condition names in sorted order.
+func (e *Engine) condNames() []string {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	names := make([]string, 0, len(e.conds))
+	for name := range e.conds {
+		names = append(names, name)
+	}
+	sort.Strings(names)
+	return names
 }
 
 // A Cmd is a command that is available to a script.
@@ -114,6 +214,10 @@ type CondUsage struct {
 // before returning. To stop those, use [State.CloseAndWait] or the
 // [Wait] command.
 func (e *Engine) Execute(s *State, file string, script *bufio.Reader, log io.Writer) (err error) {
+	e.mu.Lock()
+	e.started = true
+	e.mu.Unlock()
+
 	var sectionStart time.Time
 	// endSection flushes the logs for the current section from s.log to log.
 	// ok indicates whether all commands in the section succeeded.
@@ -238,7 +342,7 @@ func (e *Engine) conditionsActive(s *State, conds []condition) (bool, error) {
 		var impl Cond
 		prefix, suffix, ok := strings.Cut(cond.tag, ":")
 		if ok {
-			impl = e.Conds[prefix]
+			impl = e.lookupCond(prefix)
 			if impl == nil {
 				return false, fmt.Errorf("unknown condition prefix %q", prefix)
 			}
@@ -246,7 +350,7 @@ func (e *Engine) conditionsActive(s *State, conds []condition) (bool, error) {
 				return false, fmt.Errorf("condition %q cannot be used with a suffix", prefix)
 			}
 		} else {
-			impl = e.Conds[cond.tag]
+			impl = e.lookupCond(cond.tag)
 			if impl == nil {
 				return false, fmt.Errorf("unknown condition %q", cond.tag)
 			}
@@ -276,15 +380,11 @@ func (e *Engine) conditionsActive(s *State, conds []condition) (bool, error) {
 // commands registered in e.
 func (e *Engine) ListCmds(w io.Writer, verbose bool, names ...string) error {
 	if names == nil {
-		names = make([]string, 0, len(e.Cmds))
-		for name := range e.Cmds {
-			names = append(names, name)
-		}
-		sort.Strings(names)
+		names = e.cmdNames()
 	}
 
 	for _, name := range names {
-		cmd := e.Cmds[name]
+		cmd := e.lookupCmd(name)
 		if cmd == nil {
 			return fmt.Errorf("unknown command %q", name)
 		}
@@ -356,16 +456,12 @@ func wrapLine(w io.Writer, line string, cols int, indent string) error {
 // the engine e.
 func (e *Engine) ListConds(w io.Writer, s *State, tags ...string) error {
 	if tags == nil {
-		tags = make([]string, 0, len(e.Conds))
-		for name := range e.Conds {
-			tags = append(tags, name)
-		}
-		sort.Strings(tags)
+		tags = e.condNames()
 	}
 
 	for _, tag := range tags {
 		if prefix, suffix, ok := strings.Cut(tag, ":"); ok {
-			cond := e.Conds[prefix]
+			cond := e.lookupCond(prefix)
 			if cond == nil {
 				return fmt.Errorf("unknown condition prefix %q", prefix)
 			}
@@ -387,7 +483,7 @@ func (e *Engine) ListConds(w io.Writer, s *State, tags ...string) error {
 			continue
 		}
 
-		cond := e.Conds[tag]
+		cond := e.lookupCond(tag)
 		if cond == nil {
 			return fmt.Errorf("unknown condition %q", tag)
 		}

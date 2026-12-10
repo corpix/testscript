@@ -16,11 +16,8 @@ import (
 
 func TestAll(t *testing.T) {
 	ctx := context.Background()
-	engine := &script.Engine{
-		Conds: scripttest.DefaultConds(),
-		Cmds:  scripttest.DefaultCmds(),
-		Quiet: !testing.Verbose(),
-	}
+	engine := scripttest.NewEngine()
+	engine.Quiet = !testing.Verbose()
 	env := os.Environ()
 	scripttest.Test(t, ctx, engine, env, "testdata/*.txt")
 }
@@ -29,10 +26,7 @@ func TestAll(t *testing.T) {
 // a '!' prefix it is still a skip, not an expected failure to continue past.
 func TestNegatedSkipStopsTheScript(t *testing.T) {
 	t.Run("script", func(t *testing.T) {
-		engine := &script.Engine{
-			Conds: scripttest.DefaultConds(),
-			Cmds:  scripttest.DefaultCmds(),
-		}
+		engine := scripttest.NewEngine()
 		s, err := script.NewState(context.Background(), t.TempDir(), os.Environ())
 		if err != nil {
 			t.Fatal(err)

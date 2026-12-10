@@ -23,6 +23,19 @@ import (
 	"golang.org/x/tools/txtar"
 )
 
+// NewEngine returns an Engine configured with the [DefaultCmds] and
+// [DefaultConds] of this package.
+func NewEngine() *script.Engine {
+	engine := script.NewEngine()
+	for name, cmd := range DefaultCmds() {
+		_ = engine.Register(name, cmd) // configuration: cannot fail before Execute
+	}
+	for name, cond := range DefaultConds() {
+		_ = engine.RegisterCond(name, cond)
+	}
+	return engine
+}
+
 // DefaultCmds returns a set of broadly useful script commands.
 //
 // This set includes all of the commands in script.DefaultCmds,
