@@ -42,7 +42,7 @@ type State struct {
 	stdout  string            // standard output from last 'go' command; for 'stdout' command
 	stderr  string            // standard error from last 'go' command; for 'stderr' command
 
-	background []backgroundCmd
+	background []*backgroundCmd
 }
 
 type backgroundCmd struct {
@@ -51,7 +51,15 @@ type backgroundCmd struct {
 	// command started, so diagnostics at join time cannot reflect handler
 	// mutations made between start and join.
 	args []string
-	wait WaitFunc
+	ctx  context.Context
+
+	cancel context.CancelFunc
+	task   Task
+	done   chan struct{}
+
+	// completed by the operation goroutine when the task returns
+	stdout, stderr string
+	err            error
 }
 
 // NewState returns a new State permanently associated with ctx, with its

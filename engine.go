@@ -6,6 +6,7 @@ package script
 
 import (
 	"bufio"
+	"context"
 	"errors"
 	"fmt"
 	"io"
@@ -139,23 +140,30 @@ type Cmd interface {
 	// Run begins running the command.
 	//
 	// If the command produces output or can be run in the background, run returns
-	// a WaitFunc that will be called to obtain the result of the command and
+	// a Task that will be run to obtain the result of the command and
 	// update the engine's stdout and stderr buffers.
 	//
-	// Run itself and the returned WaitFunc may inspect and/or modify the
+	// Run itself, and the Task it returns, may inspect and/or modify the
 	// invocation's State, but the State's methods must not be called
-	// concurrently after Run has returned.
+	// concurrently after Run has returned. A Task must not touch the
+	// interpreter state: it captures everything it needs when the command
+	// runs, honors its context, and reports its outcome by returning.
 	//
-	// Run may retain and access the invocation's arguments until the WaitFunc
+	// Run may retain and access the invocation's arguments until the Task
 	// has returned; it must not modify them.
-	Run(inv *Invocation) (WaitFunc, error)
+	Run(inv *Invocation) (Task, error)
 
 	// Usage returns the usage for the command, which the caller must not modify.
 	Usage() *CmdUsage
 }
 
-// A WaitFunc is a function called to retrieve the results of a Cmd.
-type WaitFunc func(*State) (stdout, stderr string, err error)
+// A Task is the asynchronous body of a command: the engine runs it —
+// synchronously in the calling goroutine for a foreground command, in a
+// goroutine for a background command — with the context governing the
+// execution, and routes its output. A task must not touch the interpreter
+// state: it captures everything it needs when the command runs, honors its
+// context, and reports its outcome by returning.
+type Task func(ctx context.Context) (stdout, stderr string, err error)
 
 // A CmdUsage describes the usage of a Cmd, independent of its name
 // (which can change based on its registration).
@@ -165,7 +173,7 @@ type CmdUsage struct {
 	Detail  []string // zero or more sentences in the style of the Description section of a Unix 'man' page
 
 	// If Async is true, the Cmd is meaningful to run in the background, and its
-	// Run method must return either a non-nil WaitFunc or a non-nil error.
+	// Run method must return either a non-nil Task or a non-nil error.
 	Async bool
 
 	// RegexpArgs reports which arguments, if any, should be treated as regular

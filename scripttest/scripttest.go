@@ -153,7 +153,7 @@ func Skip() script.Cmd {
 			Summary: "skip the current test",
 			Args:    "[msg]",
 		},
-		func(inv *script.Invocation) (script.WaitFunc, error) {
+		func(inv *script.Invocation) (script.Task, error) {
 			args := inv.Args
 			if len(args) > 1 {
 				return nil, script.ErrUsage

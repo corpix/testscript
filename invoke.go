@@ -18,7 +18,7 @@ import (
 // An Invocation is created by the dispatcher for each execution, whether the
 // command originated in a script statement or in a programmatic invocation.
 // Handlers may retain an Invocation, and its Args and Raw slices, until the
-// WaitFunc returned from the same execution has returned; they must not modify
+// Task returned from the same execution has returned; they must not modify
 // the slices.
 type Invocation struct {
 	// State is the state of the script in which the command runs.
@@ -117,7 +117,7 @@ type Call struct {
 // A Result reports the outcome of a nested invocation started with
 // [Invocation.Invoke].
 type Result struct {
-	// Stdout and Stderr hold the nested command's output as its WaitFunc
+	// Stdout and Stderr hold the nested command's output as its task
 	// reported it. They are populated for every invocation; with
 	// [Call.CaptureOutput] they are the only copy.
 	Stdout string
@@ -147,7 +147,7 @@ type Result struct {
 // frame in the dispatcher, not a scope.
 //
 // Like every other access to the state, Invoke must run on the goroutine that
-// is executing the script — from Run or a WaitFunc of one of that state's
+// is executing the script — from Run or a Task of one of that state's
 // executions; concurrent use races on the state.
 func (inv *Invocation) Invoke(call Call) Result {
 	if inv.engine == nil {
@@ -278,7 +278,10 @@ func (e *Engine) dispatch(s *State, st *stmt, f *frame) Result {
 			regexpArgs = usage.RegexpArgs(argTexts(st.args)...)
 		}
 		inv.Args = expandArgs(s, st.args, regexpArgs)
-		return inv.run(impl, f)
+		if st.background {
+			return e.runBackground(inv, impl)
+		}
+		return inv.run(impl)
 	}
 
 	// Unknown command: expand the arguments anyway, so that the error names
@@ -287,40 +290,23 @@ func (e *Engine) dispatch(s *State, st *stmt, f *frame) Result {
 	return Result{Err: inv.fail(internal(errors.New("unknown command")))}
 }
 
-// run invokes the command implementation and evaluates its outcome.
-func (inv *Invocation) run(impl Cmd, f *frame) Result {
-	s, st := inv.State, inv.stmt
-
-	async := impl.Usage().Async
-	if st.background && !async {
-		return Result{Err: inv.fail(internal(errors.New("command cannot be run in background")))}
-	}
-
-	wait, runErr := impl.Run(inv)
-	if wait == nil {
-		if async && runErr == nil {
-			return Result{Err: inv.fail(internal(errors.New("internal error: async command returned a nil WaitFunc")))}
+// run invokes the command implementation in the foreground and evaluates its
+// outcome: the task runs synchronously in the calling goroutine under the
+// invocation's context.
+func (inv *Invocation) run(impl Cmd) Result {
+	task, runErr := impl.Run(inv)
+	if task == nil {
+		if impl.Usage().Async && runErr == nil {
+			return Result{Err: inv.fail(internal(errors.New("internal error: async command returned no task")))}
 		}
 		return Result{Err: evaluate(inv, runErr)}
 	}
 	if runErr != nil {
-		return Result{Err: inv.fail(internal(errors.New("internal error: command returned both an error and a WaitFunc")))}
+		return Result{Err: inv.fail(internal(errors.New("internal error: command returned both a task and an error")))}
 	}
 
-	if st.background {
-		s.background = append(s.background, backgroundCmd{
-			inv:  inv,
-			args: append(make([]string, 0, len(inv.Args)), inv.Args...),
-			wait: wait,
-		})
-		// Clear stdout and stderr, since they no longer correspond to the last
-		// command executed.
-		s.stdout = ""
-		s.stderr = ""
-		return Result{}
-	}
-
-	stdout, stderr, waitErr := wait(s)
+	s := inv.State
+	stdout, stderr, waitErr := task(inv.ctx)
 	if inv.sink != nil {
 		// A capture opened by this invocation or by an enclosing one holds
 		// the output; engine diagnostics the command wrote to the state log
@@ -345,6 +331,47 @@ func (inv *Invocation) run(impl Cmd, f *frame) Result {
 		s.Logf("[%v]\n", waitErr)
 	}
 	return Result{Stdout: stdout, Stderr: stderr}
+}
+
+// runBackground starts a background command: the command's task runs in a
+// goroutine under its own context — derived from the invocation context and
+// canceled when the state is torn down — and its outcome is evaluated when
+// the operation is joined by wait or CloseAndWait. Initiation is synchronous
+// in the calling goroutine.
+func (e *Engine) runBackground(inv *Invocation, impl Cmd) Result {
+	if !impl.Usage().Async {
+		return Result{Err: inv.fail(internal(errors.New("command cannot be run in background")))}
+	}
+	task, runErr := impl.Run(inv)
+	if task == nil {
+		if runErr == nil {
+			return Result{Err: inv.fail(internal(errors.New("internal error: async command returned no task")))}
+		}
+		return Result{Err: evaluate(inv, runErr)}
+	}
+	if runErr != nil {
+		return Result{Err: inv.fail(internal(errors.New("internal error: command returned both a task and an error")))}
+	}
+
+	ctx, cancel := context.WithCancel(inv.Context())
+	bc := &backgroundCmd{
+		inv:    inv,
+		args:   append(make([]string, 0, len(inv.Args)), inv.Args...),
+		ctx:    ctx,
+		cancel: cancel,
+		task:   task,
+		done:   make(chan struct{}),
+	}
+	inv.State.background = append(inv.State.background, bc)
+	go func() {
+		bc.stdout, bc.stderr, bc.err = bc.task(bc.ctx)
+		close(bc.done)
+	}()
+	// Clear stdout and stderr, since they no longer correspond to the last
+	// command executed.
+	inv.State.stdout = ""
+	inv.State.stderr = ""
+	return Result{}
 }
 
 // fail reports a command-level failure, framed with the invocation's location

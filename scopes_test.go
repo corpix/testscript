@@ -26,7 +26,7 @@ func (m *scopedCmd) Usage() *script.CmdUsage {
 	return &script.CmdUsage{Summary: "run a command under a shadowing binding", Args: "<binding> <command> [arg...]"}
 }
 
-func (m *scopedCmd) Run(inv *script.Invocation) (script.WaitFunc, error) {
+func (m *scopedCmd) Run(inv *script.Invocation) (script.Task, error) {
 	if len(inv.Args) < 2 {
 		return nil, script.ErrUsage
 	}
@@ -41,7 +41,7 @@ func (m *scopedCmd) Run(inv *script.Invocation) (script.WaitFunc, error) {
 func recorder(h *harness, label string) script.Cmd {
 	return script.Command(
 		script.CmdUsage{Summary: label},
-		func(inv *script.Invocation) (script.WaitFunc, error) {
+		func(inv *script.Invocation) (script.Task, error) {
 			h.log = append(h.log, label)
 			return nil, nil
 		})
@@ -64,7 +64,7 @@ func TestScopeBindDuplicateIsAnError(t *testing.T) {
 	h := newHarness(t, context.Background(), nil, nil)
 	mustRegister(t, h, "bindtwice", script.Command(
 		script.CmdUsage{Summary: "bind the same name twice in one scope"},
-		func(inv *script.Invocation) (script.WaitFunc, error) {
+		func(inv *script.Invocation) (script.Task, error) {
 			return nil, inv.InScope(func(s *script.Scope) error {
 				if err := s.Bind("describe", recorder(h, "first")); err != nil {
 					return err
@@ -86,7 +86,7 @@ func TestScopeValues(t *testing.T) {
 	h := newHarness(t, context.Background(), nil, nil)
 	mustRegister(t, h, "provide", script.Command(
 		script.CmdUsage{Summary: "store a value in the scope, then run the named command"},
-		func(inv *script.Invocation) (script.WaitFunc, error) {
+		func(inv *script.Invocation) (script.Task, error) {
 			return nil, inv.InScope(func(s *script.Scope) error {
 				if err := s.SetValue("handle", "thing"); err != nil {
 					return err
@@ -99,14 +99,14 @@ func TestScopeValues(t *testing.T) {
 		}))
 	mustRegister(t, h, "nested", script.Command(
 		script.CmdUsage{Summary: "run the named command in a nested scope"},
-		func(inv *script.Invocation) (script.WaitFunc, error) {
+		func(inv *script.Invocation) (script.Task, error) {
 			return nil, inv.InScope(func(s *script.Scope) error {
 				return s.Invoke(script.Call{Name: inv.Args[0], Args: inv.Raw[1:]}).Err
 			})
 		}))
 	mustRegister(t, h, "use", script.Command(
 		script.CmdUsage{Summary: "report the scope value"},
-		func(inv *script.Invocation) (script.WaitFunc, error) {
+		func(inv *script.Invocation) (script.Task, error) {
 			v, ok := inv.Value("handle")
 			h.log = append(h.log, fmt.Sprintf("%v %v", v, ok))
 			return nil, nil
@@ -126,7 +126,7 @@ func TestDisposedScopeIsInert(t *testing.T) {
 	var kept *script.Scope
 	mustRegister(t, h, "keep", script.Command(
 		script.CmdUsage{Summary: "retain the scope"},
-		func(inv *script.Invocation) (script.WaitFunc, error) {
+		func(inv *script.Invocation) (script.Task, error) {
 			return nil, inv.InScope(func(s *script.Scope) error {
 				kept = s
 				return nil
@@ -160,10 +160,10 @@ func TestScopeAwareHelp(t *testing.T) {
 	h := newHarness(t, context.Background(), nil, nil)
 	mustRegister(t, h, "describe", script.Command(
 		script.CmdUsage{Summary: "base describe"},
-		func(inv *script.Invocation) (script.WaitFunc, error) { return nil, nil }))
+		func(inv *script.Invocation) (script.Task, error) { return nil, nil }))
 	mustRegister(t, h, "scoped", &scopedCmd{h: h, inner: script.Command(
 		script.CmdUsage{Summary: "inner describe"},
-		func(inv *script.Invocation) (script.WaitFunc, error) { return nil, nil })})
+		func(inv *script.Invocation) (script.Task, error) { return nil, nil })})
 
 	transcript := h.run(t, "scoped describe help describe\nhelp describe\n")
 

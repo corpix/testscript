@@ -31,7 +31,7 @@ func TestSkipWithCleanupFailureFailsTheScript(t *testing.T) {
 		}
 		if err := engine.Register("scopedskip", script.Command(
 			script.CmdUsage{Summary: "skip next to a failing cleanup"},
-			func(inv *script.Invocation) (script.WaitFunc, error) {
+			func(inv *script.Invocation) (script.Task, error) {
 				return nil, inv.InScope(func(s *script.Scope) error {
 					if err := s.OnCleanup(func(context.Context) error {
 						return errors.New("release failed")

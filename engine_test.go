@@ -350,7 +350,7 @@ func TestToleratedCancellationAttribution(t *testing.T) {
 // afterwards, without leaking the rejected command into the registry.
 func TestRegistryFreezesAtFirstExecution(t *testing.T) {
 	e := NewEngine()
-	if err := e.Register("note", Command(CmdUsage{Summary: "note"}, func(inv *Invocation) (WaitFunc, error) {
+	if err := e.Register("note", Command(CmdUsage{Summary: "note"}, func(inv *Invocation) (Task, error) {
 		return nil, nil
 	})); err != nil {
 		t.Fatal(err)
@@ -361,7 +361,7 @@ func TestRegistryFreezesAtFirstExecution(t *testing.T) {
 		t.Fatal(res.Err)
 	}
 
-	err := e.Register("late", Command(CmdUsage{Summary: "late"}, func(inv *Invocation) (WaitFunc, error) {
+	err := e.Register("late", Command(CmdUsage{Summary: "late"}, func(inv *Invocation) (Task, error) {
 		return nil, nil
 	}))
 	if err == nil {
@@ -396,7 +396,7 @@ func TestRegistrySurvivesConcurrentExecution(t *testing.T) {
 		wg.Add(2)
 		go func(i int) {
 			defer wg.Done()
-			_ = e.Register(fmt.Sprintf("cmd%d", i), Command(CmdUsage{Summary: "x"}, func(inv *Invocation) (WaitFunc, error) {
+			_ = e.Register(fmt.Sprintf("cmd%d", i), Command(CmdUsage{Summary: "x"}, func(inv *Invocation) (Task, error) {
 				return nil, nil
 			}))
 		}(i)
@@ -427,11 +427,11 @@ func TestRootScopeSpansTheState(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	_ = e.Register("probe", Command(CmdUsage{Summary: "probe"}, func(inv *Invocation) (WaitFunc, error) {
+	_ = e.Register("probe", Command(CmdUsage{Summary: "probe"}, func(inv *Invocation) (Task, error) {
 		topLevel = inv.scope
 		return nil, nil
 	}))
-	_ = e.Register("inscope", Command(CmdUsage{Summary: "open a scope"}, func(inv *Invocation) (WaitFunc, error) {
+	_ = e.Register("inscope", Command(CmdUsage{Summary: "open a scope"}, func(inv *Invocation) (Task, error) {
 		return nil, inv.InScope(func(sc *Scope) error {
 			child = sc
 			return nil
@@ -470,7 +470,7 @@ func TestDerivedContextCannotDetachFromParent(t *testing.T) {
 	e := testEngine()
 	_ = e.Register("supervise", Command(
 		CmdUsage{Summary: "invoke cancelsleep under a derived context"},
-		func(inv *Invocation) (WaitFunc, error) {
+		func(inv *Invocation) (Task, error) {
 			return nil, inv.Invoke(Call{
 				Name: "cancelsleep",
 				Derive: func(parent context.Context) (context.Context, context.CancelFunc) {
@@ -492,7 +492,7 @@ func TestDeriveMustReturnCancel(t *testing.T) {
 	e := testEngine()
 	_ = e.Register("supervise", Command(
 		CmdUsage{Summary: "derive without a cancel function"},
-		func(inv *Invocation) (WaitFunc, error) {
+		func(inv *Invocation) (Task, error) {
 			return nil, inv.Invoke(Call{
 				Name: "cancelsleep",
 				Derive: func(parent context.Context) (context.Context, context.CancelFunc) {
@@ -513,11 +513,12 @@ func TestDeriveMustReturnCancel(t *testing.T) {
 func cancelsleep() Cmd {
 	return Command(
 		CmdUsage{Summary: "cancel the script context, then block until cancelled", Async: true},
-		func(inv *Invocation) (WaitFunc, error) {
+		func(inv *Invocation) (Task, error) {
 			inv.State.cancel()
-			return func(s *State) (string, string, error) {
-				<-s.ctx.Done()
-				return "", "", s.ctx.Err()
+			ctx := inv.Context()
+			return func(context.Context) (string, string, error) {
+				<-ctx.Done()
+				return "", "", ctx.Err()
 			}, nil
 		})
 }
@@ -527,10 +528,11 @@ func cancelsleep() Cmd {
 func hang() Cmd {
 	return Command(
 		CmdUsage{Summary: "block until the script context is done", Async: true},
-		func(inv *Invocation) (WaitFunc, error) {
-			return func(s *State) (string, string, error) {
-				<-s.ctx.Done()
-				return "", "", s.ctx.Err()
+		func(inv *Invocation) (Task, error) {
+			ctx := inv.Context()
+			return func(context.Context) (string, string, error) {
+				<-ctx.Done()
+				return "", "", ctx.Err()
 			}, nil
 		})
 }

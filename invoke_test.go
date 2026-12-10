@@ -116,7 +116,7 @@ func (h *harness) runErr(t *testing.T, script string) error {
 func (h *harness) noteCmd() script.Cmd {
 	return script.Command(
 		script.CmdUsage{Summary: "record the arguments", Args: "what..."},
-		func(inv *script.Invocation) (script.WaitFunc, error) {
+		func(inv *script.Invocation) (script.Task, error) {
 			h.log = append(h.log, strings.Join(inv.Args, " "))
 			return nil, nil
 		})
@@ -126,7 +126,7 @@ func (h *harness) noteCmd() script.Cmd {
 func failCmd(err error) script.Cmd {
 	return script.Command(
 		script.CmdUsage{Summary: "fail"},
-		func(inv *script.Invocation) (script.WaitFunc, error) {
+		func(inv *script.Invocation) (script.Task, error) {
 			return nil, err
 		})
 }
@@ -136,7 +136,7 @@ func failCmd(err error) script.Cmd {
 func recurseCmd() script.Cmd {
 	return script.Command(
 		script.CmdUsage{Summary: "recurse", Args: "count"},
-		func(inv *script.Invocation) (script.WaitFunc, error) {
+		func(inv *script.Invocation) (script.Task, error) {
 			n, err := strconv.Atoi(inv.Args[0])
 			if err != nil {
 				return nil, script.Usage(err)
@@ -166,7 +166,7 @@ func (m *modifierCmd) Usage() *script.CmdUsage {
 	return &script.CmdUsage{Summary: "invoke another command", Args: "<ignored> <name> [arg...]"}
 }
 
-func (m *modifierCmd) Run(inv *script.Invocation) (script.WaitFunc, error) {
+func (m *modifierCmd) Run(inv *script.Invocation) (script.Task, error) {
 	if len(inv.Args) < 2 {
 		return nil, script.ErrUsage
 	}
@@ -313,7 +313,7 @@ func TestHandlerRunsOnCallingGoroutineAndThread(t *testing.T) {
 	h := newHarness(t, context.Background(), nil, nil)
 	if err := h.engine.Register("leaf", script.Command(
 		script.CmdUsage{Summary: "record the goroutine"},
-		func(inv *script.Invocation) (script.WaitFunc, error) {
+		func(inv *script.Invocation) (script.Task, error) {
 			leafGID = goroutineID()
 			return nil, nil
 		})); err != nil {
@@ -321,7 +321,7 @@ func TestHandlerRunsOnCallingGoroutineAndThread(t *testing.T) {
 	}
 	if err := h.engine.Register("gidmod", script.Command(
 		script.CmdUsage{Summary: "invoke leaf"},
-		func(inv *script.Invocation) (script.WaitFunc, error) {
+		func(inv *script.Invocation) (script.Task, error) {
 			modifierGID = goroutineID()
 			return nil, inv.Invoke(script.Call{Name: "leaf"}).Err
 		})); err != nil {
@@ -376,13 +376,13 @@ func TestRetainedFrameInvocationStaysBounded(t *testing.T) {
 	var calls int
 	mustRegister(t, h, "capture", script.Command(
 		script.CmdUsage{Summary: "retain the invocation"},
-		func(inv *script.Invocation) (script.WaitFunc, error) {
+		func(inv *script.Invocation) (script.Task, error) {
 			frame = inv
 			return nil, nil
 		}))
 	mustRegister(t, h, "self", script.Command(
 		script.CmdUsage{Summary: "invoke self through the retained frame"},
-		func(inv *script.Invocation) (script.WaitFunc, error) {
+		func(inv *script.Invocation) (script.Task, error) {
 			calls++
 			return nil, frame.Invoke(script.Call{Name: "self"}).Err
 		}))
@@ -405,7 +405,7 @@ func TestCaptureOutput(t *testing.T) {
 	h := newHarness(t, context.Background(), nil, nil)
 	if err := h.engine.Register("capture", script.Command(
 		script.CmdUsage{Summary: "invoke echo with output capture"},
-		func(inv *script.Invocation) (script.WaitFunc, error) {
+		func(inv *script.Invocation) (script.Task, error) {
 			got = inv.Invoke(script.Call{
 				Name:          "echo",
 				Args:          []script.Arg{script.Literal("needle")},
@@ -433,7 +433,7 @@ func TestNestedContextDerivation(t *testing.T) {
 	h := newHarness(t, context.Background(), nil, nil)
 	mustRegister(t, h, "timeout", script.Command(
 		script.CmdUsage{Summary: "bound a nested invocation by a deadline", Args: "duration command [arg...]"},
-		func(inv *script.Invocation) (script.WaitFunc, error) {
+		func(inv *script.Invocation) (script.Task, error) {
 			d, err := time.ParseDuration(inv.Args[0])
 			if err != nil {
 				return nil, script.Usage(err)
@@ -450,7 +450,7 @@ func TestNestedContextDerivation(t *testing.T) {
 	var peeked context.Context
 	mustRegister(t, h, "ctxpeek", script.Command(
 		script.CmdUsage{Summary: "record the invocation context"},
-		func(inv *script.Invocation) (script.WaitFunc, error) {
+		func(inv *script.Invocation) (script.Task, error) {
 			peeked = inv.Context()
 			return nil, nil
 		}))
@@ -479,12 +479,12 @@ func TestCaptureHoldsThroughNestedInvocations(t *testing.T) {
 	h := newHarness(t, context.Background(), nil, nil)
 	mustRegister(t, h, "fwd", script.Command(
 		script.CmdUsage{Summary: "plainly invoke the named command"},
-		func(inv *script.Invocation) (script.WaitFunc, error) {
+		func(inv *script.Invocation) (script.Task, error) {
 			return nil, inv.Invoke(script.Call{Name: inv.Args[0], Args: inv.Raw[1:]}).Err
 		}))
 	mustRegister(t, h, "capture", script.Command(
 		script.CmdUsage{Summary: "invoke echo with output capture"},
-		func(inv *script.Invocation) (script.WaitFunc, error) {
+		func(inv *script.Invocation) (script.Task, error) {
 			got = inv.Invoke(script.Call{
 				Name:          "fwd",
 				Args:          []script.Arg{script.Literal("echo"), script.Literal("deep")},
@@ -513,7 +513,7 @@ func TestDeeperCaptureDetaches(t *testing.T) {
 	h := newHarness(t, context.Background(), nil, nil)
 	mustRegister(t, h, "capture", script.Command(
 		script.CmdUsage{Summary: "invoke the named command with output capture"},
-		func(inv *script.Invocation) (script.WaitFunc, error) {
+		func(inv *script.Invocation) (script.Task, error) {
 			res := inv.Invoke(script.Call{
 				Name:          inv.Args[0],
 				Args:          inv.Raw[1:],
@@ -545,7 +545,7 @@ func TestCaptureDoesNotSwallowEngineDiagnostics(t *testing.T) {
 	h := newHarness(t, context.Background(), nil, map[string]string{"data.txt": "needle\n"})
 	if err := h.engine.Register("capture", script.Command(
 		script.CmdUsage{Summary: "invoke grep with output capture"},
-		func(inv *script.Invocation) (script.WaitFunc, error) {
+		func(inv *script.Invocation) (script.Task, error) {
 			got = inv.Invoke(script.Call{
 				Name:          "grep",
 				Args:          []script.Arg{script.Literal("needle"), script.Literal("data.txt")},
@@ -572,7 +572,7 @@ func TestRawForwardingIsIsolated(t *testing.T) {
 	h := newHarness(t, context.Background(), nil, nil)
 	mustRegister(t, h, "mangle", script.Command(
 		script.CmdUsage{Summary: "mutate the raw arguments in place"},
-		func(inv *script.Invocation) (script.WaitFunc, error) {
+		func(inv *script.Invocation) (script.Task, error) {
 			for _, arg := range inv.Raw {
 				for i := range arg {
 					arg[i].Text = "mangled"
@@ -582,7 +582,7 @@ func TestRawForwardingIsIsolated(t *testing.T) {
 		}))
 	mustRegister(t, h, "forward-twice", script.Command(
 		script.CmdUsage{Summary: "forward the same fragments to mangle, then to note"},
-		func(inv *script.Invocation) (script.WaitFunc, error) {
+		func(inv *script.Invocation) (script.Task, error) {
 			if err := inv.Invoke(script.Call{Name: "mangle", Args: inv.Raw}).Err; err != nil {
 				return nil, err
 			}
@@ -612,7 +612,7 @@ func (m *resourceCmd) Usage() *script.CmdUsage {
 	return &script.CmdUsage{Summary: "acquire a resource and run a command in its scope", Args: "<name> <command> [arg...]"}
 }
 
-func (m *resourceCmd) Run(inv *script.Invocation) (script.WaitFunc, error) {
+func (m *resourceCmd) Run(inv *script.Invocation) (script.Task, error) {
 	if len(inv.Args) < 2 {
 		return nil, script.ErrUsage
 	}
@@ -710,7 +710,7 @@ func TestCleanupRunsWhenBodyPanics(t *testing.T) {
 	mustRegister(t, h, "resource", &resourceCmd{h: h})
 	mustRegister(t, h, "paniccmd", script.Command(
 		script.CmdUsage{Summary: "panic"},
-		func(inv *script.Invocation) (script.WaitFunc, error) {
+		func(inv *script.Invocation) (script.Task, error) {
 			panic("body panic")
 		}))
 
@@ -733,7 +733,7 @@ func TestCleanupContextSurvivesCancellation(t *testing.T) {
 	h := newHarness(t, context.Background(), nil, nil)
 	mustRegister(t, h, "timeout", script.Command(
 		script.CmdUsage{Summary: "bound a nested invocation by a deadline", Args: "duration command [arg...]"},
-		func(inv *script.Invocation) (script.WaitFunc, error) {
+		func(inv *script.Invocation) (script.Task, error) {
 			d, err := time.ParseDuration(inv.Args[0])
 			if err != nil {
 				return nil, script.Usage(err)
@@ -764,7 +764,7 @@ func TestContextFlowsThroughScopes(t *testing.T) {
 	h := newHarness(t, context.Background(), nil, nil)
 	mustRegister(t, h, "timeout", script.Command(
 		script.CmdUsage{Summary: "bound a nested invocation by a deadline", Args: "duration command [arg...]"},
-		func(inv *script.Invocation) (script.WaitFunc, error) {
+		func(inv *script.Invocation) (script.Task, error) {
 			d, err := time.ParseDuration(inv.Args[0])
 			if err != nil {
 				return nil, script.Usage(err)
@@ -812,7 +812,7 @@ func TestPlainInvokeContinuesTheScopeChain(t *testing.T) {
 	h := newHarness(t, context.Background(), nil, nil)
 	mustRegister(t, h, "provide", script.Command(
 		script.CmdUsage{Summary: "store a value in the scope, then run the named command"},
-		func(inv *script.Invocation) (script.WaitFunc, error) {
+		func(inv *script.Invocation) (script.Task, error) {
 			return nil, inv.InScope(func(s *script.Scope) error {
 				if err := s.SetValue("handle", "thing"); err != nil {
 					return err
@@ -822,12 +822,12 @@ func TestPlainInvokeContinuesTheScopeChain(t *testing.T) {
 		}))
 	mustRegister(t, h, "forward", script.Command(
 		script.CmdUsage{Summary: "plainly invoke the named command"},
-		func(inv *script.Invocation) (script.WaitFunc, error) {
+		func(inv *script.Invocation) (script.Task, error) {
 			return nil, inv.Invoke(script.Call{Name: inv.Args[0], Args: inv.Raw[1:]}).Err
 		}))
 	mustRegister(t, h, "use", script.Command(
 		script.CmdUsage{Summary: "report the scope value"},
-		func(inv *script.Invocation) (script.WaitFunc, error) {
+		func(inv *script.Invocation) (script.Task, error) {
 			v, ok := inv.Value("handle")
 			h.log = append(h.log, fmt.Sprintf("%v %v", v, ok))
 			return nil, nil
@@ -848,7 +848,7 @@ func TestNestedScopes(t *testing.T) {
 	rec := func(label string) script.Cmd {
 		return script.Command(
 			script.CmdUsage{Summary: label},
-			func(inv *script.Invocation) (script.WaitFunc, error) {
+			func(inv *script.Invocation) (script.Task, error) {
 				h.log = append(h.log, label)
 				return nil, nil
 			})
@@ -857,7 +857,7 @@ func TestNestedScopes(t *testing.T) {
 	mustRegister(t, h, "outer-binding", rec("outer-binding"))
 	mustRegister(t, h, "middle", script.Command(
 		script.CmdUsage{Summary: "open a second nested scope"},
-		func(inv *script.Invocation) (script.WaitFunc, error) {
+		func(inv *script.Invocation) (script.Task, error) {
 			return nil, inv.InScope(func(s2 *script.Scope) error {
 				if err := s2.Bind("describe", rec("inner-binding")); err != nil {
 					return err
@@ -867,7 +867,7 @@ func TestNestedScopes(t *testing.T) {
 		}))
 	mustRegister(t, h, "nest2", script.Command(
 		script.CmdUsage{Summary: "open a nested scope, bind describe, run middle"},
-		func(inv *script.Invocation) (script.WaitFunc, error) {
+		func(inv *script.Invocation) (script.Task, error) {
 			return nil, inv.InScope(func(s1 *script.Scope) error {
 				if err := s1.Bind("describe", rec("outer-binding")); err != nil {
 					return err
