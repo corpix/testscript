@@ -409,6 +409,60 @@ func TestRegistrySurvivesConcurrentExecution(t *testing.T) {
 	wg.Wait()
 }
 
+// TestRootScopeSpansTheState pins that top-level invocations run in the
+// state's root scope, that scopes opened at the top level chain to it, and
+// that the root scope is disposed exactly once by CloseAndWait.
+func TestRootScopeSpansTheState(t *testing.T) {
+	e := testEngine()
+	s, err := NewState(context.Background(), t.TempDir(), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	var topLevel, child *Scope
+	cleaned := 0
+	if err := s.root.OnCleanup(func(context.Context) error {
+		cleaned++
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	_ = e.Register("probe", Command(CmdUsage{Summary: "probe"}, func(inv *Invocation) (WaitFunc, error) {
+		topLevel = inv.scope
+		return nil, nil
+	}))
+	_ = e.Register("inscope", Command(CmdUsage{Summary: "open a scope"}, func(inv *Invocation) (WaitFunc, error) {
+		return nil, inv.InScope(func(sc *Scope) error {
+			child = sc
+			return nil
+		})
+	}))
+
+	script := "probe\ninscope\n"
+	if err := e.Execute(s, "script.txt", bufio.NewReader(strings.NewReader(script)), io.Discard); err != nil {
+		t.Fatal(err)
+	}
+
+	if topLevel != s.root {
+		t.Errorf("top-level invocation scope is %p; want the state's root scope %p", topLevel, s.root)
+	}
+	if child == nil || child.parent != s.root {
+		t.Errorf("opened scope's parent = %p; want the root scope", child.parent)
+	}
+	if s.root.disposed {
+		t.Error("the root scope was disposed before CloseAndWait")
+	}
+	if err := s.CloseAndWait(io.Discard); err != nil {
+		t.Fatalf("close: %v", err)
+	}
+	if !s.root.disposed {
+		t.Error("the root scope was not disposed by CloseAndWait")
+	}
+	if cleaned != 1 {
+		t.Errorf("root cleanups ran %d times; want exactly once", cleaned)
+	}
+}
+
 // TestDerivedContextCannotDetachFromParent pins that a derived context is a
 // child of the caller's context: cancellation of the script state reaches a
 // nested invocation regardless of its derivation.

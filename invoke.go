@@ -259,12 +259,15 @@ func (e *Engine) dispatch(s *State, st *stmt, f *frame) Result {
 		stmt:   st,
 		ctx:    s.ctx,
 		sink:   f.sink,
+		scope:  s.root,
 	}
 	if f != nil {
 		if f.ctx != nil {
 			inv.ctx = f.ctx
 		}
-		inv.scope = f.scope
+		if f.scope != nil {
+			inv.scope = f.scope
+		}
 	}
 
 	if impl := e.resolve(st.name, inv.scope); impl != nil {

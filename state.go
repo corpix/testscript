@@ -31,6 +31,10 @@ type State struct {
 	// handler invokes through a frame it retained from an earlier execution.
 	invokeDepth int
 
+	// root is the root scope of the script execution: the owner of resources
+	// and operations registered at the top level, disposed by CloseAndWait.
+	root *Scope
+
 	workdir string            // initial working directory
 	pwd     string            // current working directory during execution
 	env     []string          // environment list (for os/exec)
@@ -91,6 +95,7 @@ func NewState(ctx context.Context, workdir string, initialEnv []string) (*State,
 		env:     env,
 		envMap:  envMap,
 	}
+	s.root = &Scope{state: s, ctx: s.ctx}
 	s.Setenv("PWD", absWork)
 	return s, nil
 }
@@ -101,6 +106,13 @@ func NewState(ctx context.Context, workdir string, initialEnv []string) (*State,
 func (s *State) CloseAndWait(log io.Writer) error {
 	s.cancel()
 	err := waitAll(s)
+	// The root scope covers the whole script execution: disposing it runs
+	// the cleanups registered at the top level, after every operation has
+	// been finalized. A failed teardown stays retryable: CloseAndWait may be
+	// called again after stuck operations terminate.
+	if cerr := s.root.dispose(); cerr != nil {
+		err = joinErr(err, cerr)
+	}
 	if flushErr := s.flushLog(log); err == nil {
 		err = flushErr
 	}

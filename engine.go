@@ -217,6 +217,7 @@ func (e *Engine) Execute(s *State, file string, script *bufio.Reader, log io.Wri
 	e.mu.Lock()
 	e.started = true
 	e.mu.Unlock()
+	s.root.engine = e
 
 	var sectionStart time.Time
 	// endSection flushes the logs for the current section from s.log to log.
