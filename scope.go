@@ -11,6 +11,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"time"
 )
 
@@ -45,6 +46,22 @@ type Scope struct {
 	cmds   map[string]Cmd
 	values map[any]any
 	sink   *outputSink
+
+	// lineage carries the scope's cancellation ancestry: derived from the
+	// parent scope's lineage — the root's from the state's base context —
+	// it is canceled when the state or an enclosing scope shuts down, and
+	// at the scope's completed disposal. Every operation registered in the
+	// scope watches it, so cancellation of the state's base context reaches
+	// running operations independently of the disposal walk, while the
+	// opening invocation's disposal does not. The lineage is unrelated to
+	// the opening invocation's context: operations deliberately outlive it.
+	lineage       context.Context
+	cancelLineage context.CancelFunc
+
+	// disposal marks that a teardown has been attempted for this scope:
+	// the lineage watchers leave the cancellation cause to the disposal
+	// walk once it has begun, so a disposal reports its own scope closing.
+	disposal atomic.Bool
 
 	// origin is the invocation that opened the scope. It is used only to
 	// account background intent delegated through [Scope.Invoke]: the
@@ -98,6 +115,9 @@ func (inv *Invocation) InScope(fn func(*Scope) error) (err error) {
 		// A child scope whose disposal fails stays in its parent's closing
 		// list until it completes, so the parent's disposal drains it.
 		s.parent.closingChildren = append(s.parent.closingChildren, s)
+		s.lineage, s.cancelLineage = context.WithCancel(s.parent.lineage)
+	} else {
+		s.lineage, s.cancelLineage = context.WithCancel(inv.State.ctx)
 	}
 	defer func() {
 		// Cleanups run on every path. Their failures join the body outcome:
@@ -132,6 +152,7 @@ func (inv *Invocation) InScope(fn func(*Scope) error) (err error) {
 // Teardown is retryable: it resumes once the operations terminate, and
 // completes only when every cleanup has run.
 func (s *Scope) finalize(deadline time.Time) error {
+	s.disposal.Store(true)
 	s.closing = true
 
 	// The scope's own operations are the closest resources: they are
@@ -207,8 +228,11 @@ func (s *Scope) finalize(deadline time.Time) error {
 	for i := len(s.cleanups) - 1; i >= 0; i-- {
 		cleanupErr = joinErr(cleanupErr, runCleanup(ctx, s.cleanups[i]))
 	}
+	// Completed disposal releases the lineage watchers and detaches this
+	// scope from its parent's closing list. The watchers are already gated
+	// on the disposal: the cause they would record belongs to the walk.
+	s.cancelLineage()
 	s.disposed = true
-	// Completed disposal detaches this scope from its parent's closing list.
 	s.detach()
 	return joinErr(childErr, joinErr(opErr, cleanupErr))
 }

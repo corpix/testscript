@@ -94,7 +94,8 @@ func NewState(ctx context.Context, workdir string, initialEnv []string) (*State,
 		env:     env,
 		envMap:  envMap,
 	}
-	s.root = &Scope{state: s, ctx: s.ctx}
+	lineage, cancelLineage := context.WithCancel(ctx)
+	s.root = &Scope{state: s, ctx: s.ctx, lineage: lineage, cancelLineage: cancelLineage}
 	s.Setenv("PWD", absWork)
 	return s, nil
 }
@@ -107,6 +108,10 @@ func NewState(ctx context.Context, workdir string, initialEnv []string) (*State,
 // the teardown stays retryable: calling it again resumes after stuck
 // operations terminate.
 func (s *State) CloseAndWait(log io.Writer) error {
+	// Mark the disposal begun before canceling: the lineage watchers then
+	// leave the cancellation cause to the disposal walk, which reports the
+	// scope's own closing.
+	s.root.disposal.Store(true)
 	s.cancel()
 	// The root scope's disposal finalizes every background operation: they
 	// are canceled, joined, and their outcomes evaluated under their own

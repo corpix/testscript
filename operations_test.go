@@ -75,7 +75,11 @@ func (m *probeCmd) Run(inv *script.Invocation) (script.Task, error) {
 }
 
 func newOperationHarness(t *testing.T) *harness {
-	h := newHarness(t, context.Background(), nil, nil)
+	return newOperationHarnessContext(t, context.Background())
+}
+
+func newOperationHarnessContext(t *testing.T, ctx context.Context) *harness {
+	h := newHarness(t, ctx, nil, nil)
 	for name, cmd := range map[string]script.Cmd{
 		"worker": &workerCmd{h: h},
 		"probe":  &probeCmd{h: h},
@@ -548,6 +552,41 @@ func TestForegroundLaunchesMultipleBackgroundOperations(t *testing.T) {
 	}
 	if err := h.state.CloseAndWait(&log); err != nil {
 		t.Fatalf("close: %v", err)
+	}
+}
+
+// TestStateCancellationReachesOperations pins that canceling the state's
+// base context stops running operations independently of CloseAndWait: the
+// scope lineage watches propagate the cause, the disposal reports it rather
+// than its own closing, and the teardown completes on the first attempt.
+func TestStateCancellationReachesOperations(t *testing.T) {
+	ctx, cancelCause := context.WithCancelCause(context.Background())
+	h := newOperationHarnessContext(t, ctx)
+
+	stopped := make(chan struct{})
+	mustRegister(t, h, "stops", script.Command(
+		script.CmdUsage{Summary: "stop when canceled", Async: true},
+		func(inv *script.Invocation) (script.Task, error) {
+			return func(ctx context.Context) (string, string, error) {
+				<-ctx.Done()
+				close(stopped)
+				return "", "", ctx.Err()
+			}, nil
+		}))
+
+	h.run(t, "stops &first\n")
+	cancelCause(errors.New("shutting down"))
+	// The task observed the cancellation: the lineage watcher propagated it
+	// before any disposal walk ran.
+	<-stopped
+
+	var log bytes.Buffer
+	err := h.state.CloseAndWait(&log)
+	if err == nil || !strings.Contains(err.Error(), "shutting down") {
+		t.Fatalf("close = %v; want the propagated cause reported", err)
+	}
+	if err := h.state.CloseAndWait(&log); err != nil {
+		t.Fatalf("retry: %v", err)
 	}
 }
 

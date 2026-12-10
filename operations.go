@@ -234,9 +234,19 @@ func (s *Scope) claimOperation(name string, inv *Invocation) (*Operation, error)
 }
 
 // register publishes the operation in the scope: it becomes visible to
-// lookups and to the scope's teardown.
+// lookups and to the scope's teardown, and it starts watching the scope's
+// lineage, so cancellation of the state's base context or of an enclosing
+// scope reaches the running operation with its cause — independently of the
+// disposal walk, which records its own cause once begun.
 func (s *Scope) register(op *Operation) {
 	s.ops = append(s.ops, op)
+	if s.lineage != nil {
+		context.AfterFunc(s.lineage, func() {
+			if !s.disposal.Load() {
+				op.cancel(context.Cause(s.lineage))
+			}
+		})
+	}
 	if op.name != "" {
 		if s.byName == nil {
 			s.byName = make(map[string]*Operation)

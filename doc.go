@@ -105,10 +105,15 @@
 // optionally naming the operation ("&name") — registers an [Operation] owned
 // by the invocation's scope: the root scope at the top level, the innermost
 // open scope inside one. An operation outlives its initiating invocation and
-// is canceled when its owner scope is disposed; [Wait] collects operations
-// by name or in aggregate, and [Cancel] asks one to stop. Cancellation is a
-// request, not completion: an explicitly canceled operation is not a
-// failure, while an operation canceled by its scope's disposal is reported
+// is canceled when its owner scope is disposed, or when the state's base
+// context is canceled: every scope derives a cancellation lineage from its
+// parent — the root's from the state's context — and registered operations
+// watch it, so owner cancellation reaches them with its cause while the
+// opening invocation's disposal does not touch them. [Wait] collects
+// operations by name or in aggregate — respecting the waiting invocation's
+// context — and [Cancel] asks one to stop. Cancellation is a request, not
+// completion: an explicitly canceled operation is not a failure, while an
+// operation canceled by its scope's disposal is reported
 // when the state is torn down. Scope disposal joins owned operations before
 // running the scope's cleanups, so resources a dependent operation uses stay
 // available until the operation has terminated.
