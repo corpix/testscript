@@ -207,13 +207,12 @@ func TestStopWithoutMessage(t *testing.T) {
 	}
 }
 
-// TestNegationAndTolerance pins the semantics of the ! and ? prefixes,
-// including the deficiencies corrected by the classification commit:
+// TestNegationAndTolerance pins the semantics of the ! and ? prefixes.
 //
-//   - a usage error, an unclassified start failure, or cancellation reported
-//     under ! counts as an expected failure today;
-//   - the same outcomes are tolerated under ? today;
-//   - unknown commands and background misuse fail regardless of prefix.
+// Only explicitly classified operation and assertion failures satisfy a
+// negative assertion or are tolerated by '?'. Usage errors, unclassified
+// errors, engine errors, and cancellation are terminal regardless of the
+// prefix. Unknown commands and background misuse fail regardless of prefix.
 func TestNegationAndTolerance(t *testing.T) {
 	tests := []struct {
 		name string
@@ -222,9 +221,6 @@ func TestNegationAndTolerance(t *testing.T) {
 		canceled bool
 
 		wantErr string // "" when the line must pass
-		// deficient marks outcomes corrected by the classification commit;
-		// the expectation documents the behavior being fixed.
-		deficient string
 	}{
 		{
 			name: "negated assertion failure passes",
@@ -240,29 +236,24 @@ func TestNegationAndTolerance(t *testing.T) {
 			wantErr: "unexpected success",
 		},
 		{
-			// deficient: a usage error must not satisfy a negative assertion
-			name:      "negated usage error passes",
-			line:      "! cmp onearg",
-			deficient: "usage errors satisfy negative assertions",
+			name:    "negated usage error fails",
+			line:    "! cmp onearg",
+			wantErr: "invalid usage",
 		},
 		{
-			// deficient: a usage error must not satisfy a negative assertion
-			name:      "negated invalid duration passes",
-			line:      "! sleep notaduration",
-			deficient: "usage errors satisfy negative assertions",
+			name:    "negated invalid duration fails",
+			line:    "! sleep notaduration",
+			wantErr: `time: invalid duration "notaduration"`,
 		},
 		{
-			// deficient: a usage error must not satisfy a negative assertion
-			name:      "negated invalid regexp passes",
-			line:      "! stdout '['",
-			deficient: "usage errors satisfy negative assertions",
+			name:    "negated invalid regexp fails",
+			line:    "! stdout '['",
+			wantErr: "error parsing regexp",
 		},
 		{
-			// deficient: an unclassified start failure must not satisfy a
-			// negative assertion
-			name:      "negated start failure passes",
-			line:      "! exec /nonexistent-dir-xyz/prog",
-			deficient: "unclassified errors satisfy negative assertions",
+			name:    "negated unclassified start failure fails",
+			line:    "! exec /nonexistent-dir-xyz/prog",
+			wantErr: "fork/exec /nonexistent-dir-xyz/prog: no such file or directory",
 		},
 		{
 			name:    "negated unknown command fails",
@@ -288,16 +279,14 @@ func TestNegationAndTolerance(t *testing.T) {
 			line: "? echo hi",
 		},
 		{
-			// deficient: a usage error is not an expected failure
-			name:      "tolerated usage error passes",
-			line:      "? cmp onearg",
-			deficient: "usage errors are tolerated by ?",
+			name:    "tolerated usage error fails",
+			line:    "? cmp onearg",
+			wantErr: "invalid usage",
 		},
 		{
-			// deficient: an unclassified start failure is not an expected failure
-			name:      "tolerated start failure passes",
-			line:      "? exec /nonexistent-dir-xyz/prog",
-			deficient: "unclassified errors are tolerated by ?",
+			name:    "tolerated unclassified start failure fails",
+			line:    "? exec /nonexistent-dir-xyz/prog",
+			wantErr: "fork/exec",
 		},
 		{
 			name:    "unknown command fails under ?",
@@ -313,9 +302,6 @@ func TestNegationAndTolerance(t *testing.T) {
 				ctx = canceledContext()
 			}
 			res := runScript(t, ctx, testEngine(), nil, nil, tt.line+"\n")
-			if tt.deficient != "" {
-				t.Logf("deficient behavior being corrected: %s", tt.deficient)
-			}
 			if tt.wantErr == "" {
 				if res.Err != nil {
 					t.Fatalf("execute(%q): unexpected error %v (transcript: %s)", tt.line, res.Err, res.Transcript)
@@ -330,20 +316,20 @@ func TestNegationAndTolerance(t *testing.T) {
 }
 
 // TestToleratedCancellationAttribution pins that a cancellation occurring
-// during a '?'-prefixed command is swallowed by the tolerance and reported at
-// the loop boundary instead of the command.
-// deficient: corrected by the classification commit.
+// during a '?'-prefixed command is reported at the command that was
+// cancelled, not at the loop boundary: cancellation is not an expected
+// failure, so the '?' prefix does not conceal it.
 func TestToleratedCancellationAttribution(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	time.AfterFunc(10*time.Millisecond, cancel)
 	defer cancel()
 	script := "? sleep 30s\necho after\n"
 	res := runScript(t, ctx, testEngine(), nil, nil, script)
-	// The loop boundary check runs before the next line is read, so the
-	// error is attributed to the last executed line rather than the
-	// cancelled command.
-	if want := "script.txt:1: context canceled"; res.Text() != want {
+	if want := "script.txt:1: sleep 30s: context canceled"; res.Text() != want {
 		t.Fatalf("error = %v; want %q", res.Err, want)
+	}
+	if strings.Contains(res.Transcript, "after") {
+		t.Errorf("execution should have stopped; transcript: %q", res.Transcript)
 	}
 }
 
@@ -513,30 +499,24 @@ func TestParseErrorFollowsEarlierStatements(t *testing.T) {
 	}
 }
 
-// TestHelpUnknownCommandPanics documents a deficiency corrected by the
-// classification commit: 'help' with an unknown command name dereferences a
-// nil command.
-// deficient: corrected in the classification commit.
-func TestHelpUnknownCommandPanics(t *testing.T) {
-	defer func() {
-		if recover() == nil {
-			t.Fatal("expected nil-command panic for help with an unknown command")
-		}
-	}()
-	runScript(t, context.Background(), testEngine(), nil, nil, "help nosuchcmd\n")
+// TestHelpUnknownCommand pins that 'help' with an unknown command name fails
+// with a usage error instead of dereferencing a nil command.
+func TestHelpUnknownCommand(t *testing.T) {
+	res := runScript(t, context.Background(), testEngine(), nil, nil, "help nosuchcmd\n")
+	if res.Text() != `script.txt:1: help nosuchcmd: unknown command "nosuchcmd"` {
+		t.Fatalf("error = %v", res.Err)
+	}
+	if !errors.Is(res.Err, ErrUsage) {
+		t.Errorf("error %v is not classified as a usage error", res.Err)
+	}
 }
 
-// TestHelpUnknownConditionSilentlySucceeds documents a deficiency corrected by
-// the classification commit: the ListConds error is discarded, so 'help' with
-// an unknown condition name succeeds without producing any output.
-// deficient: corrected in the classification commit.
-func TestHelpUnknownConditionSilentlySucceeds(t *testing.T) {
-	res := runScript(t, context.Background(), testEngine(), nil, nil, "help [nosuch]\n")
-	if res.Err != nil {
-		t.Fatalf("execute: %v", res.Err)
-	}
-	if res.Transcript != "> help [nosuch]\n" {
-		t.Errorf("transcript: %q", res.Transcript)
+// TestHelpUnknownCondition pins that 'help' with an unknown condition name
+// fails instead of succeeding silently.
+func TestHelpUnknownCondition(t *testing.T) {
+	res := runScript(t, context.Background(), testEngine(), nil, nil, "help '[nosuch]'\n")
+	if res.Text() != `script.txt:1: help [nosuch]: unknown condition "nosuch"` {
+		t.Fatalf("error = %v", res.Err)
 	}
 }
 

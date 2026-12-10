@@ -54,7 +54,7 @@ type Invocation struct {
 func (e *Engine) dispatch(s *State, st *stmt) error {
 	ok, err := e.conditionsActive(s, st.conds)
 	if err != nil {
-		return st.locate(err)
+		return st.locate(internal(err))
 	}
 	if !ok {
 		s.Logf("[condition not met]\n")
@@ -82,7 +82,7 @@ func (e *Engine) dispatch(s *State, st *stmt) error {
 	// Unknown command: expand the arguments anyway, so that the error names
 	// them as the script wrote them, expanded.
 	inv.Args = expandArgs(s, st.args, nil)
-	return inv.fail(errors.New("unknown command"))
+	return inv.fail(internal(errors.New("unknown command")))
 }
 
 // run invokes the command implementation and evaluates its outcome.
@@ -91,18 +91,18 @@ func (inv *Invocation) run(impl Cmd) error {
 
 	async := impl.Usage().Async
 	if st.background && !async {
-		return inv.fail(errors.New("command cannot be run in background"))
+		return inv.fail(internal(errors.New("command cannot be run in background")))
 	}
 
 	wait, runErr := impl.Run(inv)
 	if wait == nil {
 		if async && runErr == nil {
-			return inv.fail(errors.New("internal error: async command returned a nil WaitFunc"))
+			return inv.fail(internal(errors.New("internal error: async command returned a nil WaitFunc")))
 		}
-		return checkStatus(inv, runErr)
+		return evaluate(inv, runErr)
 	}
 	if runErr != nil {
-		return inv.fail(errors.New("internal error: command returned both an error and a WaitFunc"))
+		return inv.fail(internal(errors.New("internal error: command returned both an error and a WaitFunc")))
 	}
 
 	if st.background {
@@ -123,7 +123,7 @@ func (inv *Invocation) run(impl Cmd) error {
 	if stderr != "" {
 		s.Logf("[stderr]\n%s", stderr)
 	}
-	if cmdErr := checkStatus(inv, waitErr); cmdErr != nil {
+	if cmdErr := evaluate(inv, waitErr); cmdErr != nil {
 		return cmdErr
 	}
 	if waitErr != nil {

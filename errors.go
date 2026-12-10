@@ -14,6 +14,112 @@ import (
 // fail (as indicated by a "!" prefix) instead completed successfully.
 var ErrUnexpectedSuccess = errors.New("unexpected success")
 
+// ErrOperation and ErrAssertion mark the two kinds of command failure that a
+// negative assertion ("!") can expect, and the only failures that the "?"
+// prefix tolerates. They are rarely compared directly; handlers attach them
+// with [Operation] and [Assertion], and outcomes are inspected with [errors.Is].
+var (
+	ErrOperation = errors.New("operation failed")
+	ErrAssertion = errors.New("assertion failed")
+)
+
+// ErrUsage may be returned by a Command to indicate that it was called with
+// invalid arguments.
+var ErrUsage = errors.New("invalid usage")
+
+// Operation returns err classified as an operation failure: the command ran
+// and failed. Operation failures can satisfy a negative assertion.
+func Operation(err error) error {
+	return classed(ErrOperation, err)
+}
+
+// Assertion returns err classified as an assertion failure: a check performed
+// by the command did not hold. Assertion failures can satisfy a negative
+// assertion.
+func Assertion(err error) error {
+	return classed(ErrAssertion, err)
+}
+
+// Usage returns err classified as a usage error: the command was invoked with
+// invalid arguments. Usage errors are terminal and never satisfy a negative
+// assertion.
+func Usage(err error) error {
+	return classed(ErrUsage, err)
+}
+
+// classedError attaches a classification to an error without changing its
+// text: the classification and the original error are both visible to
+// errors.Is and errors.As through the unwrap chain.
+type classedError struct {
+	class error
+	err   error
+}
+
+func classed(class, err error) error {
+	if err == nil {
+		return nil
+	}
+	return &classedError{class: class, err: err}
+}
+
+func (e *classedError) Error() string { return e.err.Error() }
+
+func (e *classedError) Unwrap() []error { return []error{e.class, e.err} }
+
+// internalError marks errors produced by the engine itself: infrastructure
+// and internal failures that no command classified.
+type internalError struct{ error }
+
+func (e internalError) Unwrap() error { return e.error }
+
+// internal classifies err as an engine error.
+func internal(err error) error {
+	if err == nil {
+		return nil
+	}
+	return internalError{err}
+}
+
+// outcomeClass describes what an error resulting from a command execution
+// represents. Unclassified errors are terminal: they are reported regardless
+// of the statement's expectation.
+type outcomeClass int
+
+const (
+	outcomeUnknown outcomeClass = iota
+	outcomeOperation
+	outcomeAssertion
+	outcomeUsage
+	outcomeCanceled
+	outcomeControl
+	outcomeInternal
+)
+
+// classify inspects the error chain of an outcome and reports its class.
+func classify(err error) outcomeClass {
+	var stop stopError
+	if errors.As(err, &stop) {
+		return outcomeControl
+	}
+	if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+		return outcomeCanceled
+	}
+	if errors.Is(err, ErrUsage) {
+		return outcomeUsage
+	}
+	if errors.Is(err, ErrAssertion) {
+		return outcomeAssertion
+	}
+	if errors.Is(err, ErrOperation) {
+		return outcomeOperation
+	}
+	var engErr internalError
+	if errors.As(err, &engErr) {
+		return outcomeInternal
+	}
+	return outcomeUnknown
+}
+
 // A CommandError describes an error resulting from attempting to execute a
 // specific command.
 type CommandError struct {
@@ -34,7 +140,28 @@ func cmdError(inv *Invocation, err error) *CommandError {
 	}
 }
 
-func checkStatus(inv *Invocation, err error) error {
+func (e *CommandError) Error() string {
+	op := e.Op
+	if len(e.Args) > 0 {
+		op += " " + quoteArgs(e.Args)
+	}
+	if e.File == "" {
+		// Programmatic statements carry no source location.
+		return fmt.Sprintf("%s: %v", op, e.Err)
+	}
+	return fmt.Sprintf("%s:%d: %s: %v", e.File, e.Line, op, e.Err)
+}
+
+func (e *CommandError) Unwrap() error { return e.Err }
+
+// evaluate applies a statement's expectation to the outcome of its command.
+//
+// Only explicitly classified operation and assertion failures can satisfy a
+// negative assertion or be tolerated by the "?" prefix. Usage errors,
+// unclassified errors, engine errors, and cancellation are reported regardless
+// of the expectation: they say nothing about what the command would have done.
+// Control outcomes are never interpreted as failures.
+func evaluate(inv *Invocation, err error) error {
 	if err == nil {
 		if inv.stmt.want == failure {
 			return cmdError(inv, ErrUnexpectedSuccess)
@@ -42,44 +169,20 @@ func checkStatus(inv *Invocation, err error) error {
 		return nil
 	}
 
-	if s := (stopError{}); errors.As(err, &s) {
-		// This error originated in the Stop command.
-		// Propagate it as-is.
+	switch classify(err) {
+	case outcomeControl:
+		// Control outcomes are not failures; propagate them untouched so the
+		// statement loop can interpret them.
+		return cmdError(inv, err)
+	case outcomeOperation, outcomeAssertion:
+		if inv.stmt.want == success {
+			return cmdError(inv, err)
+		}
+		return nil
+	default:
 		return cmdError(inv, err)
 	}
-
-	if w := (waitError{}); errors.As(err, &w) {
-		// This error was surfaced from a background process by a call to Wait.
-		// Add a call frame for Wait itself, but ignore its "want" field.
-		// (Wait itself cannot fail to wait on commands or else it would leak
-		// processes and/or goroutines — so a negative assertion for it would be at
-		// best ambiguous.)
-		return cmdError(inv, err)
-	}
-
-	if inv.stmt.want == success {
-		return cmdError(inv, err)
-	}
-
-	if inv.stmt.want == failure && (errors.Is(err, context.DeadlineExceeded) || errors.Is(err, context.Canceled)) {
-		// The command was terminated because the script is no longer interested in
-		// its output, so we don't know what it would have done had it run to
-		// completion — for all we know, it could have exited without error if it
-		// ran just a smidge faster.
-		return cmdError(inv, err)
-	}
-
-	return nil
 }
-
-func (e *CommandError) Error() string {
-	if len(e.Args) == 0 {
-		return fmt.Sprintf("%s:%d: %s: %v", e.File, e.Line, e.Op, e.Err)
-	}
-	return fmt.Sprintf("%s:%d: %s %s: %v", e.File, e.Line, e.Op, quoteArgs(e.Args), e.Err)
-}
-
-func (e *CommandError) Unwrap() error { return e.Err }
 
 // A UsageError reports the valid arguments for a command.
 //
@@ -97,7 +200,3 @@ func (e *UsageError) Error() string {
 	}
 	return fmt.Sprintf("usage: %s %s%s", e.Name, usage.Args, suffix)
 }
-
-// ErrUsage may be returned by a Command to indicate that it was called with
-// invalid arguments; its Usage method may be called to obtain details.
-var ErrUsage = errors.New("invalid usage")

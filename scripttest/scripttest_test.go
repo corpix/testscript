@@ -25,11 +25,9 @@ func TestAll(t *testing.T) {
 	scripttest.Test(t, ctx, engine, env, "testdata/*.txt")
 }
 
-// TestNegatedSkipIsSwallowed documents a deficiency corrected by the
-// classification commit: under a '!' prefix, the skip outcome is treated as an
-// expected failure, so the script continues instead of skipping.
-// deficient: corrected in the classification commit.
-func TestNegatedSkipIsSwallowed(t *testing.T) {
+// TestNegatedSkipStopsTheScript pins that the skip outcome is terminal: under
+// a '!' prefix it is still a skip, not an expected failure to continue past.
+func TestNegatedSkipStopsTheScript(t *testing.T) {
 	t.Run("script", func(t *testing.T) {
 		engine := &script.Engine{
 			Conds: scripttest.DefaultConds(),
@@ -40,8 +38,8 @@ func TestNegatedSkipIsSwallowed(t *testing.T) {
 			t.Fatal(err)
 		}
 		scripttest.Run(t, engine, s, "inline.txt", strings.NewReader("! skip reason\nstop\n"))
-		if t.Skipped() {
-			t.Errorf("negated skip terminated the script; want it swallowed")
+		if !t.Skipped() {
+			t.Errorf("negated skip did not skip the test")
 		}
 	})
 }

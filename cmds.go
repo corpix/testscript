@@ -113,7 +113,7 @@ func Cat() Cmd {
 					b, err := os.ReadFile(p)
 					buf.Write(b)
 					if err != nil {
-						errc <- err
+						errc <- Operation(err)
 						return
 					}
 				}
@@ -140,7 +140,7 @@ func Cd() Cmd {
 			if len(args) != 1 {
 				return nil, ErrUsage
 			}
-			return nil, s.Chdir(args[0])
+			return nil, Operation(s.Chdir(args[0]))
 		})
 }
 
@@ -163,13 +163,13 @@ func Chmod() Cmd {
 
 			perm, err := strconv.ParseUint(args[0], 0, 32)
 			if err != nil || perm&uint64(fs.ModePerm) != perm {
-				return nil, fmt.Errorf("invalid mode: %s", args[0])
+				return nil, Usage(fmt.Errorf("invalid mode: %s", args[0]))
 			}
 
 			for _, arg := range args[1:] {
 				err := os.Chmod(s.Path(arg), fs.FileMode(perm))
 				if err != nil {
-					return nil, err
+					return nil, Operation(err)
 				}
 			}
 			return nil, nil
@@ -235,14 +235,14 @@ func doCompare(s *State, env bool, args ...string) error {
 	default:
 		data, err := os.ReadFile(s.Path(name1))
 		if err != nil {
-			return err
+			return Operation(err)
 		}
 		text1 = string(data)
 	}
 
 	data, err := os.ReadFile(s.Path(name2))
 	if err != nil {
-		return err
+		return Operation(err)
 	}
 	text2 = string(data)
 
@@ -256,7 +256,7 @@ func doCompare(s *State, env bool, args ...string) error {
 			diffText := diff.Diff(name1, []byte(text1), name2, []byte(text2))
 			s.Logf("%s\n", diffText)
 		}
-		return fmt.Errorf("%s and %s differ", name1, name2)
+		return Assertion(fmt.Errorf("%s and %s differ", name1, name2))
 	}
 	return nil
 }
@@ -281,7 +281,7 @@ func Cp() Cmd {
 			info, err := os.Stat(dst)
 			dstDir := err == nil && info.IsDir()
 			if len(args) > 2 && !dstDir {
-				return nil, &fs.PathError{Op: "cp", Path: dst, Err: errors.New("destination is not a directory")}
+				return nil, Usage(&fs.PathError{Op: "cp", Path: dst, Err: errors.New("destination is not a directory")})
 			}
 
 			for _, arg := range args[:len(args)-1] {
@@ -303,12 +303,12 @@ func Cp() Cmd {
 					src = s.Path(arg)
 					info, err := os.Stat(src)
 					if err != nil {
-						return nil, err
+						return nil, Operation(err)
 					}
 					mode = info.Mode() & 0777
 					data, err = os.ReadFile(src)
 					if err != nil {
-						return nil, err
+						return nil, Operation(err)
 					}
 				}
 				targ := dst
@@ -317,7 +317,7 @@ func Cp() Cmd {
 				}
 				err := os.WriteFile(targ, data, mode)
 				if err != nil {
-					return nil, err
+					return nil, Operation(err)
 				}
 			}
 
@@ -475,7 +475,7 @@ func startCommand(s *State, name, path string, args []string, cancel func(*exec.
 	}
 
 	wait := func(s *State) (stdout, stderr string, err error) {
-		err = cmd.Wait()
+		err = Operation(cmd.Wait())
 		return stdoutBuf.String(), stderrBuf.String(), err
 	}
 	return wait, nil
@@ -601,13 +601,13 @@ func Exists() Cmd {
 				file = s.Path(file)
 				info, err := os.Stat(file)
 				if err != nil {
-					return nil, err
+					return nil, Assertion(err)
 				}
 				if readonly && info.Mode()&0222 != 0 {
-					return nil, fmt.Errorf("%s exists but is writable", file)
+					return nil, Assertion(fmt.Errorf("%s exists but is writable", file))
 				}
 				if exec && runtime.GOOS != "windows" && info.Mode()&0111 == 0 {
-					return nil, fmt.Errorf("%s exists but is not executable", file)
+					return nil, Assertion(fmt.Errorf("%s exists but is not executable", file))
 				}
 			}
 
@@ -646,10 +646,10 @@ func match(s *State, args []string, text, name string) error {
 		var err error
 		n, err = strconv.Atoi(args[0][len("-count="):])
 		if err != nil {
-			return fmt.Errorf("bad -count=: %v", err)
+			return Usage(fmt.Errorf("bad -count=: %v", err))
 		}
 		if n < 1 {
-			return fmt.Errorf("bad -count=: must be at least 1")
+			return Usage(errors.New("bad -count=: must be at least 1"))
 		}
 		args = args[1:]
 	}
@@ -672,14 +672,14 @@ func match(s *State, args []string, text, name string) error {
 	pattern := `(?m)` + args[0]
 	re, err := regexp.Compile(pattern)
 	if err != nil {
-		return err
+		return Usage(err)
 	}
 
 	if isGrep {
 		name = args[1] // for error messages
 		data, err := os.ReadFile(s.Path(args[1]))
 		if err != nil {
-			return err
+			return Operation(err)
 		}
 		text = string(data)
 	}
@@ -687,13 +687,13 @@ func match(s *State, args []string, text, name string) error {
 	if n > 0 {
 		count := len(re.FindAllString(text, -1))
 		if count != n {
-			return fmt.Errorf("found %d matches for %#q in %s", count, pattern, name)
+			return Assertion(fmt.Errorf("found %d matches for %#q in %s", count, pattern, name))
 		}
 		return nil
 	}
 
 	if !re.MatchString(text) {
-		return fmt.Errorf("no match for %#q in %s", pattern, name)
+		return Assertion(fmt.Errorf("no match for %#q in %s", pattern, name))
 	}
 
 	if !quiet {
@@ -751,14 +751,18 @@ func Help() Cmd {
 				if conds == nil {
 					out.WriteString("conditions:\n\n")
 				}
-				inv.engine.ListConds(out, s, conds...)
+				if err := inv.engine.ListConds(out, s, conds...); err != nil {
+					return nil, Usage(err)
+				}
 			}
 
 			if len(cmds) > 0 || len(args) == 0 {
 				if len(args) == 0 {
 					out.WriteString("\ncommands:\n\n")
 				}
-				inv.engine.ListCmds(out, verbose, cmds...)
+				if err := inv.engine.ListCmds(out, verbose, cmds...); err != nil {
+					return nil, Usage(err)
+				}
 			}
 
 			wait := func(*State) (stdout, stderr string, err error) {
@@ -785,7 +789,7 @@ func Mkdir() Cmd {
 			}
 			for _, arg := range args {
 				if err := os.MkdirAll(s.Path(arg), 0777); err != nil {
-					return nil, err
+					return nil, Operation(err)
 				}
 			}
 			return nil, nil
@@ -807,7 +811,7 @@ func Mv() Cmd {
 			if len(args) != 2 {
 				return nil, ErrUsage
 			}
-			return nil, os.Rename(s.Path(args[0]), s.Path(args[1]))
+			return nil, Operation(os.Rename(s.Path(args[0]), s.Path(args[1])))
 		})
 }
 
@@ -868,7 +872,7 @@ func Replace() Cmd {
 			for _, arg := range args[:len(args)-1] {
 				s, err := strconv.Unquote(`"` + arg + `"`)
 				if err != nil {
-					return nil, err
+					return nil, Usage(err)
 				}
 				oldNew = append(oldNew, s)
 			}
@@ -878,11 +882,11 @@ func Replace() Cmd {
 
 			data, err := os.ReadFile(file)
 			if err != nil {
-				return nil, err
+				return nil, Operation(err)
 			}
 			replaced := r.Replace(string(data))
 
-			return nil, os.WriteFile(file, []byte(replaced), 0666)
+			return nil, Operation(os.WriteFile(file, []byte(replaced), 0666))
 		})
 }
 
@@ -906,7 +910,7 @@ func Rm() Cmd {
 			}
 			for _, arg := range args {
 				if err := removeAll(s.Path(arg)); err != nil {
-					return nil, err
+					return nil, Operation(err)
 				}
 			}
 			return nil, nil
@@ -951,7 +955,7 @@ func Sleep() Cmd {
 
 			d, err := time.ParseDuration(args[0])
 			if err != nil {
-				return nil, err
+				return nil, Usage(err)
 			}
 
 			timer := time.NewTimer(d)
@@ -1061,7 +1065,7 @@ func Symlink() Cmd {
 
 			// Note that the link target args[2] is not interpreted with s.Path:
 			// it will be interpreted relative to the directory file is in.
-			return nil, os.Symlink(filepath.FromSlash(args[2]), s.Path(args[0]))
+			return nil, Operation(os.Symlink(filepath.FromSlash(args[2]), s.Path(args[0])))
 		})
 }
 
@@ -1109,7 +1113,7 @@ func Wait() Cmd {
 				if err != nil {
 					s.Logf("[%v]\n", err)
 				}
-				if cmdErr := checkStatus(bg.inv, err); cmdErr != nil {
+				if cmdErr := evaluate(bg.inv, err); cmdErr != nil {
 					errs = append(errs, cmdErr.(*CommandError))
 				}
 			}

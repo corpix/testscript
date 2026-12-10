@@ -35,10 +35,16 @@
 //
 // Commands are executed one at a time, and errors are checked for each command;
 // if any command fails unexpectedly, no subsequent commands in the script are
-// executed. The command prefix ! indicates that the command on the rest of the
-// line (typically go or a matching predicate) must fail instead of succeeding.
-// The command prefix ? indicates that the command may or may not succeed, but
-// the script should continue regardless.
+// executed.
+//
+// The command prefix ! indicates that the command on the rest of the line
+// must fail instead of succeeding. Only failures that a command classified
+// explicitly — with [Operation] or [Assertion] — satisfy a negative assertion:
+// usage errors, unclassified errors, engine errors, and cancellation are
+// reported even under !, because they say nothing about what the command would
+// have done.
+// The command prefix ? indicates that the command may fail: like !, it
+// tolerates only explicitly classified operation and assertion failures.
 //
 // The command prefix [cond] indicates that the command on the rest of the line
 // should only run when the condition is satisfied.
@@ -331,6 +337,9 @@ func (e *Engine) ListCmds(w io.Writer, verbose bool, names ...string) error {
 
 	for _, name := range names {
 		cmd := e.Cmds[name]
+		if cmd == nil {
+			return fmt.Errorf("unknown command %q", name)
+		}
 		usage := cmd.Usage()
 
 		suffix := ""
