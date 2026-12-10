@@ -1,4 +1,4 @@
-module rsc.io/script
+module git.tatikoma.dev/corpix/testscript
 
 go 1.27.0
 

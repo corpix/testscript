@@ -20,7 +20,7 @@ import (
 	"sync"
 	"testing"
 
-	"rsc.io/script"
+	"git.tatikoma.dev/corpix/testscript"
 )
 
 var errBoom = errors.New("boom")

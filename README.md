@@ -1,11 +1,6 @@
-This is a copy of cmd/go/internal/script.
+This is a copy of the go command's script language
+(`cmd/go/internal/script`), extracted as
+git.tatikoma.dev/corpix/testscript and refactored for composability.
 
-See <https://pkg.go.dev/rsc.io/script> and <https://pkg.go.dev/rsc.io/script/scripttest>.
-Posting it here makes it available for others to try
-without us committing to officially supporting it.
-We have been using it in the go command for many years now;
-the code is quite stable.
-Ironically, it has very few tests.
-
-<https://github.com/rogpeppe/go-internal/testscript> is a port
-of an earlier version of the go command script language.
+<https://github.com/rogpeppe/go-internal/testscript> is a port of an
+earlier version of the go command script language.

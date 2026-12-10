@@ -18,7 +18,7 @@ import (
 	"sync"
 	"time"
 
-	"rsc.io/script/internal/diff"
+	"git.tatikoma.dev/corpix/testscript/internal/diff"
 )
 
 // DefaultCmds returns a set of broadly useful script commands.

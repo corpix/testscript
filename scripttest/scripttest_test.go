@@ -10,8 +10,8 @@ import (
 	"strings"
 	"testing"
 
-	"rsc.io/script"
-	"rsc.io/script/scripttest"
+	"git.tatikoma.dev/corpix/testscript"
+	"git.tatikoma.dev/corpix/testscript/scripttest"
 )
 
 func TestAll(t *testing.T) {
