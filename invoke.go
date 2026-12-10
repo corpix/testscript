@@ -37,6 +37,50 @@ type Invocation struct {
 	// a script carry a source location; statements built programmatically
 	// may not.
 	stmt *stmt
+
+	// parent is the invocation whose handler started this one, if any.
+	// It is nil for statements executed directly by Execute.
+	parent *Invocation
+
+	// depth is this invocation's position in the chain of nested invocations.
+	// Statements executed by Execute have depth 0.
+	depth int
+}
+
+// maxInvokeDepth bounds how deeply commands may invoke other commands.
+// It exists to turn runaway recursion into an error instead of unbounded
+// memory growth; legitimate recursion stays well below it.
+const maxInvokeDepth = 100
+
+// Invoke runs the command registered under name with the given raw arguments,
+// as a nested invocation in the same script state.
+//
+// The arguments are expanded by the invoked command's own rules — including
+// its RegexpArgs declaration — exactly as if they had been written on a script
+// line. Pass forwarded [Invocation.Raw] fragments to preserve quoting, and
+// [Literal] for arguments computed programmatically, which are never expanded.
+//
+// The nested invocation runs synchronously in the calling goroutine. It
+// expects success: no conditions are evaluated and no negation is applied, so
+// a failing command comes back as a classified error that the caller can
+// inspect, propagate, or handle. Its output goes to the state's stdout and
+// stderr buffers and its log, exactly as for a foreground statement, and
+// mutations the invoked command makes to the state persist after Invoke
+// returns.
+//
+// Invoke does not create isolation, ownership, or cleanup boundaries: it is a
+// frame in the dispatcher, not a scope.
+func (inv *Invocation) Invoke(name string, args ...Arg) error {
+	if inv.engine == nil {
+		return errors.New("no engine configured")
+	}
+	st := &stmt{
+		file: inv.stmt.file,
+		line: inv.stmt.line,
+		name: name,
+		args: args,
+	}
+	return inv.engine.dispatch(inv.State, st, inv)
 }
 
 // dispatch executes a single parsed statement. It is the only path by which a
@@ -51,7 +95,11 @@ type Invocation struct {
 // when it has one.
 //
 // Handlers run synchronously in the calling goroutine.
-func (e *Engine) dispatch(s *State, st *stmt) error {
+func (e *Engine) dispatch(s *State, st *stmt, parent *Invocation) error {
+	if parent != nil && parent.depth >= maxInvokeDepth {
+		return st.locate(internal(errors.New("command invocation nested too deeply")))
+	}
+
 	ok, err := e.conditionsActive(s, st.conds)
 	if err != nil {
 		return st.locate(internal(err))
@@ -66,6 +114,11 @@ func (e *Engine) dispatch(s *State, st *stmt) error {
 		Raw:    st.args,
 		engine: e,
 		stmt:   st,
+		parent: parent,
+		depth:  0,
+	}
+	if parent != nil {
+		inv.depth = parent.depth + 1
 	}
 
 	if impl := e.Cmds[st.name]; impl != nil {

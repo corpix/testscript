@@ -5,6 +5,7 @@ stdout 'hello world'
 # A background start clears both buffers.
 [exec:true] exec true &
 [exec:true] cmp stdout empty.txt
+[exec:true] wait
 
 # grep counts matches with -count=N.
 [exec:sh] exec sh -c 'printf "a\nb\na\n"'

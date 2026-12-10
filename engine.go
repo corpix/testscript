@@ -265,7 +265,7 @@ func (e *Engine) Execute(s *State, file string, script *bufio.Reader, log io.Wri
 
 		// Run the command. Errors returned by dispatch are already
 		// positioned, so they are not wrapped again here.
-		if err := e.dispatch(s, cmd); err != nil {
+		if err := e.dispatch(s, cmd, nil); err != nil {
 			if stop := (stopError{}); errors.As(err, &stop) {
 				// Since the 'stop' command halts execution of the entire script,
 				// log its message separately from the section in which it appears.
