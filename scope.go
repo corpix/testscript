@@ -191,7 +191,7 @@ func (s *Scope) finalize(deadline time.Time) error {
 				continue
 			}
 		}
-		if _, _, evalErr := op.inv.collectOperationAtDisposal(op); evalErr != nil {
+		if _, _, evalErr := op.inv.collectOperation(op); evalErr != nil {
 			opErr = joinErr(opErr, evalErr)
 		}
 		op.collected = true

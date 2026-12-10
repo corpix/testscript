@@ -406,21 +406,10 @@ func (inv *Invocation) waitOperations(names []string) error {
 }
 
 // collectOperation waits for one operation, routes its output to the state's
-// buffers and log — or to an inherited capture while the capturing execution
-// is live — evaluates its outcome under the operation's own recorded
+// buffers and log — or to the inherited capture while that capture is still
+// live — evaluates its outcome under the operation's own recorded
 // expectation, and releases its name.
 func (inv *Invocation) collectOperation(op *Operation) (stdout, stderr string, evalErr error) {
-	return inv.collectAt(op, true)
-}
-
-// collectOperationAtDisposal is the disposal walk's collection: captures
-// from finished invocations are dead, so the output routes to the state
-// instead of being dropped into a finished sink.
-func (inv *Invocation) collectOperationAtDisposal(op *Operation) (stdout, stderr string, evalErr error) {
-	return inv.collectAt(op, false)
-}
-
-func (inv *Invocation) collectAt(op *Operation, liveCapture bool) (stdout, stderr string, evalErr error) {
 	res := op.collect()
 	s := inv.State
 	beforeArgs := ""
@@ -430,9 +419,11 @@ func (inv *Invocation) collectAt(op *Operation, liveCapture bool) (stdout, stder
 	// The operation header is engine diagnostics: it stays in the log even
 	// when the surrounding execution captures command output.
 	s.Logf("[background] %s%s%s\n", op.inv.stmt.name, beforeArgs, quoteArgs(op.inv.Args))
-	if liveCapture && inv.sink != nil {
+	if inv.sink != nil && !inv.sink.closed {
 		// A capture opened by an enclosing invocation holds the operation's
-		// output; the state's buffers are not touched.
+		// output while that execution is live; the state's buffers are not
+		// touched. Once the capturing invocation has returned, the sink is
+		// dead and the output routes to the state instead.
 		inv.sink.stdout.WriteString(res.Stdout)
 		inv.sink.stderr.WriteString(res.Stderr)
 		return "", "", evaluateWant(op.want, op.inv, res.Err)

@@ -249,9 +249,11 @@ func (inv *Invocation) Invoke(call Call) Result {
 	res := inv.engine.dispatch(inv.State, st, f)
 	if call.CaptureOutput {
 		// The frame opened a fresh capture: report the whole subtree's
-		// accumulated output, not just the head command's.
+		// accumulated output, not just the head command's. The capture is
+		// closed now: output collected later routes to the state.
 		res.Stdout = f.sink.stdout.String()
 		res.Stderr = f.sink.stderr.String()
+		f.sink.closed = true
 	}
 	return res
 }
@@ -297,9 +299,12 @@ type frame struct {
 	intentWant expectedStatus
 }
 
-// An outputSink accumulates the output of one captured nested execution.
+// An outputSink accumulates the output of one captured nested execution. It
+// is closed when the capturing invocation returns; output collected after
+// that routes to the state instead.
 type outputSink struct {
 	stdout, stderr strings.Builder
+	closed         bool
 }
 
 // dispatch executes a single parsed statement. It is the only path by which a
@@ -483,6 +488,13 @@ func (e *Engine) runBackground(inv *Invocation, impl Cmd, st *stmt) Result {
 		return Result{Err: inv.fail(internal(errors.New("command cannot be run in background")))}
 	}
 
+	// Register only in a live scope: a handler that tore the execution down
+	// during Run must not leave behind an operation the disposal would
+	// neither cancel nor report.
+	if err := inv.scope.live(); err != nil {
+		op.release()
+		return Result{Err: inv.fail(internal(err))}
+	}
 	inv.scope.register(op)
 	op.start(task)
 	if inv.delegating != nil {

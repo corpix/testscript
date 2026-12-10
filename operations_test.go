@@ -738,9 +738,11 @@ func TestCollectedOperationUnderInheritedCapture(t *testing.T) {
 	}
 }
 
-// TestWaitPrefersCompletion pins that an operation completed before the
-// waiting context expired is collected, not reported interrupted, and that
-// an interrupted aggregate wait names the operation it was interrupted on.
+// TestWaitPrefersCompletion pins the interrupted wait's determinism: an
+// operation completed under a spent waiting context is collected (both
+// channels ready — completion wins), and an interrupted aggregate wait stops
+// there, naming the operation it was interrupted on and leaving the rest
+// untouched and collectable.
 func TestWaitPrefersCompletion(t *testing.T) {
 	h := newOperationHarness(t)
 	mustRegister(t, h, "wait", script.Wait())
@@ -759,6 +761,38 @@ func TestWaitPrefersCompletion(t *testing.T) {
 				return "", "", ctx.Err()
 			}, nil
 		}))
+	// spentwait waits under a context that is spent at birth: every wait it
+	// performs faces the both-ready case, so any collection proves that
+	// completion wins.
+	mustRegister(t, h, "spentwait", script.Command(
+		script.CmdUsage{Summary: "wait under an already-expired context", Args: "wait [name...]"},
+		func(inv *script.Invocation) (script.Task, error) {
+			res := inv.Invoke(script.Call{
+				Name: inv.Args[0],
+				Args: inv.Raw[1:],
+				Derive: func(p context.Context) (context.Context, context.CancelFunc) {
+					return context.WithDeadline(p, time.Now().Add(-time.Second))
+				},
+			})
+			if res.Err != nil {
+				return nil, fmt.Errorf("spent wait failed: %w", res.Err)
+			}
+			h.appendLog("spent-ok")
+			return nil, nil
+		}))
+	// syncdone blocks until the named operation's completion is observable,
+	// without collecting it: the synchronization point that makes the
+	// both-ready case deterministic.
+	mustRegister(t, h, "syncdone", script.Command(
+		script.CmdUsage{Summary: "block until the operation completes", Args: "name"},
+		func(inv *script.Invocation) (script.Task, error) {
+			op, ok := inv.Operation(inv.Args[0])
+			if !ok {
+				return nil, script.ErrUsage
+			}
+			<-op.Done()
+			return nil, nil
+		}))
 	mustRegister(t, h, "boundedwait", script.Command(
 		script.CmdUsage{Summary: "wait under a deadline", Args: "wait [name...]"},
 		func(inv *script.Invocation) (script.Task, error) {
@@ -776,18 +810,97 @@ func TestWaitPrefersCompletion(t *testing.T) {
 			return nil, nil
 		}))
 
-	h.run(t, "sleeper &a\nidleworker &c\nboundedwait wait c a\ncancel a\nwait a\nprobe a\nprobe c\n")
-	var interrupted string
-	for _, entry := range h.log {
-		if strings.HasPrefix(entry, "interrupted: ") {
-			interrupted = entry
-		}
+	h.run(t, "sleeper &a\nidleworker &c\nsyncdone c\n"+
+		"spentwait wait c\n"+ // both ready: c is collected under the spent context
+		"idleworker &e\nsyncdone e\nsleeper &d\n"+
+		"boundedwait wait a e d\n"+ // interrupts on a: e and d stay untouched
+		"probe a\nprobe e\nprobe d\n"+
+		"spentwait wait e\n"+ // the skipped completed operation is still collectable
+		"cancel a\nwait a\ncancel d\nwait d\n"+
+		"probe a\nprobe d\n")
+	want := []string{
+		"spent-ok",
+		`interrupted: script.txt:8: wait a e d: wait for operation "a" was interrupted: context deadline exceeded`,
+		"running a",
+		"done e", // untouched by the interrupted aggregate: done, uncollected
+		"running d",
+		"spent-ok",
+		"unknown a",
+		"unknown d",
 	}
-	if !strings.Contains(interrupted, `"a"`) || strings.Contains(interrupted, `"c"`) {
-		t.Errorf("interrupted = %q; want it to name only the running operation", interrupted)
+	if got := strings.Join(h.log, "|"); got != strings.Join(want, "|") {
+		t.Errorf("log = %q; want %q", got, strings.Join(want, "|"))
 	}
-	if want := []string{"unknown a", "unknown c"}; !slices.Contains(h.log, want[0]) || !slices.Contains(h.log, want[1]) {
-		t.Errorf("log = %q; want both operations collected and released", h.log)
+}
+
+// TestDisposalInsideLiveCaptureKeepsSinkRouting pins that a scope disposed
+// inside a still-live capture routes collected output to that capture: the
+// capturing Result carries it, and the state's buffers stay untouched. Only
+// a capture whose invocation has returned routes to the state.
+func TestDisposalInsideLiveCaptureKeepsSinkRouting(t *testing.T) {
+	h := newOperationHarness(t)
+	mustRegister(t, h, "wait", script.Wait())
+	mustRegister(t, h, "emitter", script.Command(
+		script.CmdUsage{Summary: "emit output in the background", Async: true},
+		func(inv *script.Invocation) (script.Task, error) {
+			return func(context.Context) (string, string, error) {
+				return "emitted\n", "", nil
+			}, nil
+		}))
+	mustRegister(t, h, "inner", script.Command(
+		script.CmdUsage{Summary: "scope an emitter and collect it at the scope's disposal"},
+		func(inv *script.Invocation) (script.Task, error) {
+			return nil, inv.InScope(func(s *script.Scope) error {
+				return s.Invoke(script.Call{Name: "emitter", Background: true, OperationName: "c"}).Err
+			})
+		}))
+	mustRegister(t, h, "supervise", script.Command(
+		script.CmdUsage{Summary: "capture the nested execution"},
+		func(inv *script.Invocation) (script.Task, error) {
+			res := inv.Invoke(script.Call{Name: "inner", CaptureOutput: true})
+			h.appendLog("captured:" + res.Stdout)
+			return nil, res.Err
+		}))
+
+	h.run(t, "supervise\n")
+	if want := "captured:emitted\n"; !slices.Contains(h.log, want) {
+		t.Errorf("log = %q; want the live capture to carry the output", h.log)
+	}
+	if h.state.Stdout() != "" {
+		t.Errorf("stdout buffer = %q; want it untouched by the capture", h.state.Stdout())
+	}
+	var log bytes.Buffer
+	if err := h.state.CloseAndWait(&log); err != nil {
+		t.Fatalf("close: %v", err)
+	}
+}
+
+// TestRegisterAfterTeardownIsRejected pins that a handler tearing the
+// execution down during Run cannot leave behind an operation: registering
+// the returned task into the disposed scope is rejected.
+func TestRegisterAfterTeardownIsRejected(t *testing.T) {
+	h := newOperationHarness(t)
+	mustRegister(t, h, "suicidal", script.Command(
+		script.CmdUsage{Summary: "tear the execution down and return a task", Async: true},
+		func(inv *script.Invocation) (script.Task, error) {
+			if err := inv.State.CloseAndWait(io.Discard); err != nil {
+				return nil, err
+			}
+			return func(ctx context.Context) (string, string, error) {
+				<-ctx.Done()
+				return "", "", ctx.Err()
+			}, nil
+		}))
+
+	var log bytes.Buffer
+	err := h.engine.Execute(h.state, "script.txt", bufio.NewReader(strings.NewReader("suicidal &s\n")), &log)
+	if err == nil || !(!strings.Contains(err.Error(), "did not stop") &&
+		(strings.Contains(err.Error(), "scope is closing") || strings.Contains(err.Error(), "scope is disposed"))) {
+		t.Fatalf("execute error = %v; want the registration rejected, not a stuck operation", err)
+	}
+	// The rejection released the claim: the disposal is clean.
+	if err := h.state.CloseAndWait(&log); err != nil {
+		t.Fatalf("close: %v", err)
 	}
 }
 
