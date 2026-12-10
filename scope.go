@@ -46,6 +46,11 @@ type Scope struct {
 	values map[any]any
 	sink   *outputSink
 
+	// origin is the invocation that opened the scope. It is used only to
+	// account background intent delegated through [Scope.Invoke]: the
+	// operations themselves are owned by this scope.
+	origin *Invocation
+
 	cleanups []func(context.Context) error
 
 	// operations started in this scope, in start order; named operations are
@@ -83,6 +88,7 @@ func (inv *Invocation) InScope(fn func(*Scope) error) (err error) {
 		engine: inv.engine,
 		state:  inv.State,
 		parent: inv.scope,
+		origin: inv,
 		ctx:    inv.Context(),
 		sink:   inv.sink,
 		file:   inv.stmt.file,
@@ -109,10 +115,11 @@ func (inv *Invocation) InScope(fn func(*Scope) error) (err error) {
 	return fn(s)
 }
 
-// finalize attempts to close the scope: it drains closing child scopes,
-// cancels and joins the operations owned by the scope under one join bound,
-// and then runs the cleanups in reverse order — on success, failure,
-// cancellation, and panic alike. Each cleanup runs with a context that the
+// finalize attempts to close the scope: it cancels and joins the operations
+// owned by the scope first, then drains closing child scopes — one bound
+// shared across the cascade — and finally runs the cleanups in reverse
+// order, on success, failure, cancellation, and panic alike. Each cleanup
+// runs with a context that the
 // execution context cannot cancel — cancellation must not make disposal
 // impossible — and is recovered individually: a cleanup that returns an
 // error or panics becomes an engine-classified failure, and later cleanups
@@ -126,20 +133,14 @@ func (inv *Invocation) InScope(fn func(*Scope) error) (err error) {
 func (s *Scope) finalize(deadline time.Time) error {
 	s.closing = true
 
-	// Children detach themselves from this list when their disposal
-	// completes; a stuck child stays registered for the retry.
-	for i := len(s.closingChildren) - 1; i >= 0; i-- {
-		if err := s.closingChildren[i].finalize(deadline); err != nil {
-			return fmt.Errorf("child scope did not close: %w", err)
-		}
-	}
-
+	// The scope's own operations are the closest resources: they are
+	// canceled and joined first, under the full bound. The remainder of the
+	// bound is shared with the child scopes drained afterwards.
 	for _, op := range s.ops {
 		op.cancel(errScopeClosing)
 	}
-	// One deadline bounds the whole join phase: children and this scope's
-	// operations share it.
 	var stuck []string
+	var opErr error
 	for _, op := range s.ops {
 		if op.collected {
 			continue
@@ -148,22 +149,27 @@ func (s *Scope) finalize(deadline time.Time) error {
 		case <-op.done:
 		case <-time.After(time.Until(deadline)):
 			stuck = append(stuck, strconv.Quote(op.displayName()))
-		}
-	}
-	if len(stuck) > 0 {
-		return internal(fmt.Errorf("operation(s) %s did not stop within the shutdown bound (exceeded by %s); %d cleanup(s) were not run",
-			strings.Join(stuck, ", "), time.Since(deadline).Round(time.Millisecond), len(s.cleanups)))
-	}
-
-	var opErr error
-	for _, op := range s.ops {
-		if op.collected {
 			continue
 		}
 		if _, _, evalErr := op.inv.collectOperation(op); evalErr != nil {
 			opErr = joinErr(opErr, evalErr)
 		}
 		op.collected = true
+	}
+	if len(stuck) > 0 {
+		return internal(fmt.Errorf("operation(s) %s did not stop within the shutdown bound (exceeded by %s); %d cleanup(s) were not run",
+			strings.Join(stuck, ", "), time.Since(deadline), len(s.cleanups)))
+	}
+
+	// Children detach themselves from this list when their disposal
+	// completes; a stuck child stays registered for the retry. A child's
+	// failure does not stop the drain: this scope's own operations have
+	// already been asked to stop and joined.
+	var childErr error
+	for i := len(s.closingChildren) - 1; i >= 0; i-- {
+		if err := s.closingChildren[i].finalize(deadline); err != nil {
+			childErr = joinErr(childErr, err)
+		}
 	}
 
 	// The parent's drain loop splices this scope out of its closing list on
@@ -177,7 +183,7 @@ func (s *Scope) finalize(deadline time.Time) error {
 	s.disposed = true
 	// Completed disposal detaches this scope from its parent's closing list.
 	s.detach()
-	return joinErr(opErr, cleanupErr)
+	return joinErr(childErr, joinErr(opErr, cleanupErr))
 }
 
 func runCleanup(ctx context.Context, fn func(context.Context) error) (err error) {
@@ -284,6 +290,15 @@ func (s *Scope) SetValue(key, value any) error {
 	return nil
 }
 
+// Operation returns the named operation owned by this scope or one of its
+// parents: the handle a wrapper uses to wait for or collect an operation it
+// delegated through [Scope.Invoke]. Operations that were already collected
+// are no longer named and are not reported.
+func (s *Scope) Operation(name string) (*Operation, bool) {
+	op := s.lookupOperation(name)
+	return op, op != nil
+}
+
 // OnCleanup registers fn to run when the scope is disposed, after the body
 // of [Invocation.InScope] has returned. Cleanups run in reverse registration
 // order, each with a context that the execution context cannot cancel:
@@ -323,7 +338,8 @@ func (s *Scope) Value(key any) (any, bool) {
 // A background call through the scope produces an operation owned by the
 // scope: the operation is canceled and reported when the scope is disposed.
 // A wrapper that wants the operation to outlive its statement dispatches it
-// through the enclosing scope instead.
+// through the enclosing scope instead; a wrapper that collects the operation
+// inside the scope may delegate the statement's background intent here.
 func (s *Scope) Invoke(call Call) Result {
 	if err := s.live(); err != nil {
 		return Result{Err: internal(err)}
@@ -331,6 +347,19 @@ func (s *Scope) Invoke(call Call) Result {
 	f, err := newFrame(call, s.ctx, s, s.sink)
 	if err != nil {
 		return Result{Err: err}
+	}
+	if call.Background && s.origin != nil {
+		// The opening invocation's statement carries the intent: producing
+		// no task is its normal outcome once the nested call registers the
+		// operation. The operation remains owned by this scope.
+		if s.origin.delegatedBackground {
+			if f.cancel != nil {
+				f.cancel()
+			}
+			return Result{Err: internal(errors.New("delegating command forwarded the background intent more than once"))}
+		}
+		s.origin.delegatedBackground = true
+		f.delegating = s.origin
 	}
 	st := &stmt{
 		file:       s.file,

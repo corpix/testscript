@@ -39,7 +39,7 @@
 //
 // The command prefix ! indicates that the command on the rest of the line
 // must fail instead of succeeding. Only failures that a command classified
-// explicitly — with [Operation] or [Assertion] — satisfy a negative assertion:
+// explicitly — with [OperationFailed] or [Assertion] — satisfy a negative assertion:
 // usage errors, unclassified errors, engine errors, and cancellation are
 // reported even under !, because they say nothing about what the command would
 // have done.
@@ -73,7 +73,7 @@
 // [Invocation.Invoke] adds a dispatcher frame only: no state isolation, no
 // resource ownership, no cleanup boundaries. Nesting depth is bounded.
 //
-// A command classifies its failures with [Operation], [Assertion] or [Usage].
+// A command classifies its failures with [OperationFailed], [Assertion] or [Usage].
 // Unclassified errors, usage errors, engine errors and cancellation are
 // terminal: only classified operation and assertion failures satisfy a
 // negative assertion or are tolerated by "?". Control outcomes such as stop

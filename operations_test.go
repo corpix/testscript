@@ -239,6 +239,103 @@ func TestBackgroundDelegationThroughScopeIsTransient(t *testing.T) {
 	}
 }
 
+// TestDelegationAccounting pins the exactly-one-operation accounting for
+// delegating commands: a nested call that registered the operation satisfies
+// the statement's intent; a nested call that failed must not let the command
+// silently drop the intent; a fallback task after a failed delegation
+// produces exactly one operation; and a second forwarded intent is an engine
+// error.
+func TestDelegationAccounting(t *testing.T) {
+	h := newOperationHarness(t)
+
+	mustRegister(t, h, "fallback", script.Command(
+		script.CmdUsage{Summary: "delegate, then fall back to its own worker"},
+		func(inv *script.Invocation) (script.Task, error) {
+			if err := inv.Invoke(script.Call{Name: "nosuch", Background: true}).Err; err == nil {
+				return nil, errors.New("want the nested call to fail")
+			}
+			return func(context.Context) (string, string, error) {
+				h.log = append(h.log, "fallback ran")
+				return "", "", nil
+			}, nil
+		}))
+	mustRegister(t, h, "swallow", script.Command(
+		script.CmdUsage{Summary: "delegate and hide the nested failure"},
+		func(inv *script.Invocation) (script.Task, error) {
+			_ = inv.Invoke(script.Call{Name: "nosuch", Background: true}).Err
+			return nil, nil
+		}))
+	mustRegister(t, h, "twice", script.Command(
+		script.CmdUsage{Summary: "forward the background intent twice"},
+		func(inv *script.Invocation) (script.Task, error) {
+			if err := inv.Invoke(script.Call{Name: "worker", Background: true}).Err; err != nil {
+				return nil, err
+			}
+			return nil, inv.Invoke(script.Call{Name: "worker", Background: true}).Err
+		}))
+
+	h.run(t, "fallback &fb\nwait fb\n")
+	if want := "fallback ran"; strings.Join(h.log, "|") != want {
+		t.Errorf("log = %q; want %q", h.log, want)
+	}
+
+	var log bytes.Buffer
+	err := h.engine.Execute(h.state, "script.txt", bufio.NewReader(strings.NewReader("swallow &s\n")), &log)
+	if err == nil || !strings.Contains(err.Error(), "discarded a failed nested call") {
+		t.Fatalf("execute error = %v; want the hidden failure rejected", err)
+	}
+
+	err = h.engine.Execute(h.state, "script.txt", bufio.NewReader(strings.NewReader("twice &d\n")), &log)
+	if err == nil || !strings.Contains(err.Error(), "forwarded the background intent more than once") {
+		t.Fatalf("execute error = %v; want the second forward rejected", err)
+	}
+	// The first forward registered a live worker: disposal cancels and
+	// reports it; a further CloseAndWait is clean.
+	if err := h.state.CloseAndWait(&log); err == nil {
+		t.Error("close = nil; want the pending worker reported")
+	}
+	if err := h.state.CloseAndWait(&log); err != nil {
+		t.Fatalf("second close: %v", err)
+	}
+}
+
+// TestBackgroundDelegationThroughScopeCollectsInside pins that a wrapper may
+// delegate the statement's background intent through a handler-opened scope
+// and collect the operation inside it: collection before disposal leaves
+// nothing transient, and the statement succeeds with exactly one operation.
+func TestBackgroundDelegationThroughScopeCollectsInside(t *testing.T) {
+	h := newOperationHarness(t)
+	mustRegister(t, h, "wrapcollect", script.Command(
+		script.CmdUsage{Summary: "delegate through an internal scope and collect"},
+		func(inv *script.Invocation) (script.Task, error) {
+			return nil, inv.InScope(func(s *script.Scope) error {
+				if err := s.Invoke(script.Call{Name: "worker", Background: true, OperationName: "w"}).Err; err != nil {
+					return err
+				}
+				op, ok := s.Operation("w")
+				if !ok {
+					return errors.New("operation w missing")
+				}
+				// The operation lives only within the scope: stop it and
+				// collect it before the disposal.
+				op.Cancel()
+				op.Collect()
+				return nil
+			})
+		}))
+
+	h.run(t, "wrapcollect &w\n")
+	if want := "start w|cause canceled by request"; strings.Join(h.log, "|") != want {
+		t.Errorf("log = %q; want %q", h.log, want)
+	}
+	// The collected operation is canceled at disposal without being
+	// reported: its outcome was already consumed.
+	var log bytes.Buffer
+	if err := h.state.CloseAndWait(&log); err != nil {
+		t.Fatalf("close = %v; want a clean disposal", err)
+	}
+}
+
 // TestTeardownOrdering pins the lifecycle contract: owned operations are
 // canceled, they terminate, and only then do the scope's cleanups run.
 func TestTeardownOrdering(t *testing.T) {
@@ -350,6 +447,65 @@ func TestStuckOperationFailClosedAndRetry(t *testing.T) {
 	}
 	if got := strings.Join(snapshot(), "|"); got != "terminated|cleanup" {
 		t.Errorf("order = %q; want the operation terminating before the cleanup", got)
+	}
+}
+
+// TestTeardownDrainCancelsOwnedOperations pins that a stuck child scope does
+// not stop the parent's drain: the parent's own operations are still asked
+// to stop and their outcomes join the failure, and a retry after the child
+// terminates completes the teardown.
+func TestTeardownDrainCancelsOwnedOperations(t *testing.T) {
+	h := newOperationHarness(t)
+	h.state.ShutdownTimeout = 100 * time.Millisecond
+
+	release := make(chan struct{})
+	mustRegister(t, h, "stuck", script.Command(
+		script.CmdUsage{Summary: "ignore cancellation until released", Async: true},
+		func(inv *script.Invocation) (script.Task, error) {
+			return func(context.Context) (string, string, error) {
+				<-release
+				return "", "", nil
+			}, nil
+		}))
+	mustRegister(t, h, "scopedstuck", script.Command(
+		script.CmdUsage{Summary: "scope with the stuck operation"},
+		func(inv *script.Invocation) (script.Task, error) {
+			return nil, inv.InScope(func(s *script.Scope) error {
+				return s.Invoke(script.Call{Name: "stuck", Background: true}).Err
+			})
+		}))
+	stopped := make(chan struct{})
+	mustRegister(t, h, "stops", script.Command(
+		script.CmdUsage{Summary: "stop when canceled", Async: true},
+		func(inv *script.Invocation) (script.Task, error) {
+			return func(ctx context.Context) (string, string, error) {
+				<-ctx.Done()
+				close(stopped)
+				return "", "", ctx.Err()
+			}, nil
+		}))
+
+	var log bytes.Buffer
+	err := h.engine.Execute(h.state, "script.txt", bufio.NewReader(strings.NewReader("stops &top\nscopedstuck\n")), &log)
+	if err == nil || !strings.Contains(err.Error(), "did not stop") {
+		t.Fatalf("execute error = %v; want the stuck operation reported", err)
+	}
+	// The stuck child must not stop the drain: the root scope's own
+	// operation is asked to stop first, joined under the full bound, and
+	// both failures are reported together.
+	if err := h.state.CloseAndWait(&log); err == nil ||
+		!strings.Contains(err.Error(), "did not stop") || !strings.Contains(err.Error(), `"top"`) {
+		t.Fatalf("close = %v; want the stuck child and the canceled top-level operation", err)
+	}
+	// The join waited for the operation: its task observed the cancellation.
+	<-stopped
+	// The stuck child stays registered for the retry until it terminates.
+	if err := h.state.CloseAndWait(&log); err == nil {
+		t.Error("retry before termination = nil; want the stuck child reported again")
+	}
+	close(release)
+	if err := h.state.CloseAndWait(&log); err != nil {
+		t.Fatalf("retry after termination: %v", err)
 	}
 }
 

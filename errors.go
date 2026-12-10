@@ -17,7 +17,7 @@ var ErrUnexpectedSuccess = errors.New("unexpected success")
 // ErrOperation and ErrAssertion mark the two kinds of command failure that a
 // negative assertion ("!") can expect, and the only failures that the "?"
 // prefix tolerates. They are rarely compared directly; handlers attach them
-// with [Operation] and [Assertion], and outcomes are inspected with [errors.Is].
+// with [OperationFailed] and [Assertion], and outcomes are inspected with [errors.Is].
 var (
 	ErrOperation = errors.New("operation failed")
 	ErrAssertion = errors.New("assertion failed")

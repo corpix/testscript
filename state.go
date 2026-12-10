@@ -36,11 +36,12 @@ type State struct {
 	// and operations registered at the top level, disposed by CloseAndWait.
 	root *Scope
 
-	// ShutdownTimeout bounds the join phase of a scope teardown: how long
-	// owned operations have to stop after cancellation before teardown
-	// reports them stuck and refuses to dispose the scope's resources. Zero
-	// means the default of five seconds. The bound covers the entire join
-	// phase of a teardown, including nested scopes.
+	// ShutdownTimeout bounds one teardown cascade: how long owned
+	// operations have to stop after cancellation before teardown reports
+	// them stuck and refuses to dispose the scope's resources. A disposal
+	// drains its stuck child scopes and joins its own operations under one
+	// shared bound; each scope disposal begins its own cascade. Zero means
+	// the default of five seconds.
 	ShutdownTimeout time.Duration
 
 	workdir string            // initial working directory

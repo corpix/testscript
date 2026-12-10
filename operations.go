@@ -244,16 +244,12 @@ func (s *Scope) register(op *Operation) {
 	}
 }
 
-// release discards an operation that produced no work: its name claim is
-// dropped and its context is canceled. Nested operations are unaffected:
+// release discards an operation that produced no work: its context is
+// canceled, and its name claim — never having been registered — vanishes
+// with it. Nested operations are unaffected:
 // their contexts were cut from this one at creation.
 func (op *Operation) release() {
 	op.cancel(context.Canceled)
-	if op.scope != nil && op.name != "" {
-		if cur, ok := op.scope.byName[op.name]; ok && cur == op {
-			delete(op.scope.byName, op.name)
-		}
-	}
 }
 
 // lookupOperation resolves name through the scope chain, innermost first.

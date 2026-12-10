@@ -62,8 +62,17 @@ type Invocation struct {
 
 	// delegatedBackground marks that this invocation already forwarded its
 	// background intent to a nested call: producing no task is then the
-	// normal outcome of a delegating command.
+	// normal outcome of a delegating command, but only once the nested call
+	// has registered the operation (delegatedConsumed).
 	delegatedBackground bool
+
+	// delegating is the invocation whose background intent this invocation
+	// was created to forward, or nil for a statement-level invocation.
+	delegating *Invocation
+
+	// delegatedConsumed marks that the forwarded intent became a registered
+	// operation; it propagates up a delegation chain with the acceptance.
+	delegatedConsumed bool
 }
 
 // Value returns the value stored under key in the invocation's scope chain.
@@ -204,8 +213,17 @@ func (inv *Invocation) Invoke(call Call) Result {
 	}
 	if call.Background {
 		// Forwarding a background call from this invocation is delegation:
-		// producing no task is then the normal outcome of this command.
+		// producing no task is then the normal outcome of this command, once
+		// the nested call registers its operation. Forwarding twice would
+		// register two operations for one intent.
+		if inv.delegatedBackground {
+			if f.cancel != nil {
+				f.cancel()
+			}
+			return Result{Err: internal(errors.New("delegating command forwarded the background intent more than once"))}
+		}
 		inv.delegatedBackground = true
+		f.delegating = inv
 	}
 	st := &stmt{
 		file:       inv.stmt.file,
@@ -257,6 +275,10 @@ type frame struct {
 	stop   func()
 	scope  *Scope
 	sink   *outputSink
+
+	// delegating is the invocation forwarding background intent through the
+	// nested invocation built from this frame, or nil.
+	delegating *Invocation
 }
 
 // An outputSink accumulates the output of one captured nested execution.
@@ -322,6 +344,7 @@ func (e *Engine) dispatch(s *State, st *stmt, f *frame) Result {
 		if f.scope != nil {
 			inv.scope = f.scope
 		}
+		inv.delegating = f.delegating
 	}
 
 	if impl := e.resolve(st.name, inv.scope); impl != nil {
@@ -409,9 +432,16 @@ func (e *Engine) runBackground(inv *Invocation, impl Cmd, st *stmt) Result {
 			return Result{Err: evaluate(inv, runErr)}
 		}
 		if inv.delegatedBackground {
-			// A delegating command forwarded the background intent to a
-			// nested call, which registered its own operation: the wrapper
-			// itself contributes no work.
+			if !inv.delegatedConsumed {
+				// The nested call failed and the command hid the failure:
+				// the background intent would silently do nothing.
+				return Result{Err: inv.fail(internal(errors.New("delegating command discarded a failed nested call")))}
+			}
+			// The nested call registered the operation; the intent is
+			// satisfied by exactly that one operation.
+			if inv.delegating != nil {
+				inv.delegating.delegatedConsumed = true
+			}
 			return Result{}
 		}
 		if !impl.Usage().Async {
@@ -423,7 +453,7 @@ func (e *Engine) runBackground(inv *Invocation, impl Cmd, st *stmt) Result {
 		op.release()
 		return Result{Err: evaluate(inv, runErr)}
 	}
-	if inv.delegatedBackground {
+	if inv.delegatedBackground && inv.delegatedConsumed {
 		// A delegating command must not start an operation of its own: the
 		// nested call already registered exactly one.
 		op.release()
@@ -438,6 +468,9 @@ func (e *Engine) runBackground(inv *Invocation, impl Cmd, st *stmt) Result {
 
 	inv.scope.register(op)
 	op.start(task)
+	if inv.delegating != nil {
+		inv.delegating.delegatedConsumed = true
+	}
 	// Clear stdout and stderr, since they no longer correspond to the last
 	// command executed.
 	inv.State.stdout = ""
