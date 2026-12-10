@@ -97,11 +97,12 @@ type Call struct {
 	Args []Arg
 
 	// Derive, when non-nil, derives the context the nested invocation runs
-	// under from the caller's context. It must return a context and a cancel
-	// function derived from that parent; the engine calls the cancel function
-	// when the caller's context is canceled and when the invocation
-	// completes, so parent cancellation and deadlines reach the nested
-	// execution even when the derivation itself ignores the parent.
+	// under from the caller's context. Derive must return a context and a
+	// cancel function derived from that parent — the engine assumes ownership
+	// of the cancel function and calls it exactly once when the invocation
+	// completes; Derive itself must never call it. A derivation that ignores
+	// the parent detaches the nested execution from parent cancellation and
+	// deadlines; that is the author's contract to keep.
 	Derive func(parent context.Context) (context.Context, context.CancelFunc)
 
 	// CaptureOutput opens a capture for the nested execution: the command's
@@ -174,10 +175,10 @@ func (inv *Invocation) Invoke(call Call) Result {
 
 // newFrame builds the dispatch frame for one nested call: it runs under
 // parentCtx, resolves through scope, and applies the call's derivation and
-// output mode. The derivation is bridged to the caller's context: the engine
-// calls the returned cancel function when parentCtx is canceled and when the
-// invocation completes, so parent cancellation and deadlines reach the nested
-// execution even if the derivation itself ignored the parent.
+// output mode. The derivation contract is the caller's to keep: Derive must
+// return a context and a cancel function derived from parentCtx, and the
+// engine assumes ownership of the cancel function, calling it exactly once
+// when the invocation completes.
 func newFrame(call Call, parentCtx context.Context, scope *Scope, inherited *outputSink) (*frame, error) {
 	if parentCtx == nil {
 		return nil, internal(errors.New("no context configured"))
@@ -188,8 +189,6 @@ func newFrame(call Call, parentCtx context.Context, scope *Scope, inherited *out
 		if f.ctx == nil || f.cancel == nil {
 			return nil, internal(errors.New("Derive must return a context and a cancel function"))
 		}
-		stop := context.AfterFunc(parentCtx, f.cancel)
-		f.stop = func() { stop() }
 	}
 	if call.CaptureOutput {
 		f.sink = &outputSink{}
@@ -233,15 +232,11 @@ func (e *Engine) dispatch(s *State, st *stmt, f *frame) Result {
 	s.invokeDepth++
 	defer func() {
 		s.invokeDepth--
-		if f != nil {
-			// The derived context governs exactly this invocation, and its
-			// parent bridge is released with it.
-			if f.cancel != nil {
-				f.cancel()
-			}
-			if f.stop != nil {
-				f.stop()
-			}
+		if f != nil && f.cancel != nil {
+			// The derived context governs exactly this invocation: the
+			// engine owns its cancel function and releases it exactly once,
+			// here.
+			f.cancel()
 		}
 	}()
 	if s.invokeDepth > maxInvokeDepth {

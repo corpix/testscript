@@ -432,50 +432,6 @@ func TestDerivedContextCannotDetachFromParent(t *testing.T) {
 	}
 }
 
-// TestDerivedContextBridgedToParent pins that the engine bridges a derivation
-// that ignored its parent: even a context built from context.Background is
-// canceled the moment the script state's context is, because the engine wires
-// the derivation's cancel function to the caller's context. The nested
-// command waits on its invocation context with a bounded fallback, so the
-// bridge — not the fallback deadline — decides the outcome.
-func TestDerivedContextBridgedToParent(t *testing.T) {
-	e := testEngine()
-	_ = e.Register("supervise", Command(
-		CmdUsage{Summary: "invoke cancelwait under a derivation that ignores its parent"},
-		func(inv *Invocation) (WaitFunc, error) {
-			return nil, inv.Invoke(Call{
-				Name: "cancelwait",
-				Derive: func(context.Context) (context.Context, context.CancelFunc) {
-					return context.WithTimeout(context.Background(), time.Hour)
-				},
-			}).Err
-		}))
-	_ = e.Register("cancelwait", Command(
-		CmdUsage{Summary: "cancel the state, then wait for the invocation context", Async: true},
-		func(inv *Invocation) (WaitFunc, error) {
-			inv.State.cancel()
-			ctx := inv.Context()
-			timer := time.NewTimer(2 * time.Second)
-			return func(*State) (string, string, error) {
-				select {
-				case <-ctx.Done():
-					timer.Stop()
-					return "", "", ctx.Err()
-				case <-timer.C:
-					return "", "", errors.New("fallback fired: the derived context never canceled")
-				}
-			}, nil
-		}))
-
-	res := runScript(t, context.Background(), e, nil, nil, "supervise\n")
-	if !strings.Contains(res.Text(), "context canceled") {
-		t.Fatalf("error = %v; want the bridge to cancel the derived context", res.Err)
-	}
-	if strings.Contains(res.Text(), "fallback fired") {
-		t.Fatalf("error = %v; the bridge did not cancel the derived context", res.Err)
-	}
-}
-
 // TestDeriveMustReturnCancel pins that a derivation returning no cancel
 // function is rejected outright.
 func TestDeriveMustReturnCancel(t *testing.T) {
