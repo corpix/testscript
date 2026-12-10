@@ -21,24 +21,24 @@ func TestDispatchWithoutLocation(t *testing.T) {
 	}
 
 	// A usage error from a location-less statement.
-	err = e.dispatch(s, &stmt{name: "cmp", args: []Arg{Literal("onearg")}})
-	if err == nil {
+	res := e.dispatch(s, &stmt{name: "cmp", args: []Arg{Literal("onearg")}}, &frame{})
+	if res.Err == nil {
 		t.Fatal("expected a usage error")
 	}
-	if want := "cmp onearg: invalid usage"; err.Error() != want {
-		t.Fatalf("error = %v; want %q", err, want)
+	if want := "cmp onearg: invalid usage"; res.Err.Error() != want {
+		t.Fatalf("error = %v; want %q", res.Err, want)
 	}
-	if !errors.Is(err, ErrUsage) {
-		t.Errorf("error %v is not classified as a usage error", err)
+	if !errors.Is(res.Err, ErrUsage) {
+		t.Errorf("error %v is not classified as a usage error", res.Err)
 	}
 
 	// A condition evaluation error from a location-less statement.
-	err = e.dispatch(s, &stmt{name: "echo", conds: []condition{{tag: "nosuch"}}})
-	if err == nil {
+	res = e.dispatch(s, &stmt{name: "echo", conds: []condition{{tag: "nosuch"}}}, &frame{})
+	if res.Err == nil {
 		t.Fatal("expected a condition error")
 	}
-	if want := `unknown condition "nosuch"`; err.Error() != want {
-		t.Fatalf("error = %v; want %q", err, want)
+	if want := `unknown condition "nosuch"`; res.Err.Error() != want {
+		t.Fatalf("error = %v; want %q", res.Err, want)
 	}
 }
 
@@ -59,7 +59,7 @@ func TestNestedInvocationWithoutLocation(t *testing.T) {
 		engine: e,
 		stmt:   &stmt{name: "outer"},
 	}
-	err = parent.Invoke("cmp", Literal("onearg"))
+	err = parent.Invoke(Call{Name: "cmp", Args: []Arg{Literal("onearg")}}).Err
 	if err == nil {
 		t.Fatal("expected a usage error")
 	}
@@ -82,7 +82,7 @@ func TestNestedInvocationReachesDispatcher(t *testing.T) {
 	}
 
 	parent := &Invocation{State: s, engine: e, stmt: &stmt{file: "script.txt", line: 3, name: "outer"}}
-	err = parent.Invoke("no-such-command")
+	err = parent.Invoke(Call{Name: "no-such-command"}).Err
 	if err == nil {
 		t.Fatal("expected an unknown-command error")
 	}
@@ -99,7 +99,7 @@ func TestNestedInvocationReachesDispatcher(t *testing.T) {
 // State.CloseAndWait builds) cannot start nested invocations.
 func TestInvokeWithoutEngine(t *testing.T) {
 	inv := &Invocation{State: &State{}}
-	if err := inv.Invoke("echo"); err == nil || err.Error() != "no engine configured" {
+	if err := inv.Invoke(Call{}).Err; err == nil || err.Error() != "no engine configured" {
 		t.Fatalf("error = %v; want no engine configured", err)
 	}
 }

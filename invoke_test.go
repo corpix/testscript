@@ -131,7 +131,10 @@ func recurseCmd() script.Cmd {
 			if n <= 1 {
 				return nil, nil
 			}
-			return nil, inv.Invoke("recurse", script.Literal(strconv.Itoa(n-1)))
+			return nil, inv.Invoke(script.Call{
+				Name: "recurse",
+				Args: []script.Arg{script.Literal(strconv.Itoa(n - 1))},
+			}).Err
 		})
 }
 
@@ -155,7 +158,7 @@ func (m *modifierCmd) Run(inv *script.Invocation) (script.WaitFunc, error) {
 		return nil, script.ErrUsage
 	}
 	m.h.log = append(m.h.log, "modifier "+strings.Join(inv.Args, " "))
-	return nil, inv.Invoke(inv.Args[1], inv.Raw[2:]...)
+	return nil, inv.Invoke(script.Call{Name: inv.Args[1], Args: inv.Raw[2:]}).Err
 }
 
 func TestModifierInvokesCommand(t *testing.T) {
@@ -305,7 +308,7 @@ func TestHandlerRunsOnCallingGoroutineAndThread(t *testing.T) {
 		script.CmdUsage{Summary: "invoke leaf"},
 		func(inv *script.Invocation) (script.WaitFunc, error) {
 			modifierGID = goroutineID()
-			return nil, inv.Invoke("leaf")
+			return nil, inv.Invoke(script.Call{Name: "leaf"}).Err
 		})
 
 	// Locking the test goroutine to its OS thread makes "same goroutine"
@@ -366,15 +369,98 @@ func TestRetainedFrameInvocationStaysBounded(t *testing.T) {
 		script.CmdUsage{Summary: "invoke self through the retained frame"},
 		func(inv *script.Invocation) (script.WaitFunc, error) {
 			calls++
-			return nil, frame.Invoke("self")
+			return nil, frame.Invoke(script.Call{Name: "self"}).Err
 		})
 
-	err := frame.Invoke("self")
+	err := frame.Invoke(script.Call{Name: "self"}).Err
 	if err == nil || !strings.Contains(err.Error(), "nested too deeply") {
 		t.Fatalf("error = %v; want a depth error", err)
 	}
 	if calls > 200 {
 		t.Errorf("recursion ran %d levels deep; want it bounded well below that", calls)
+	}
+}
+
+// TestCaptureOutput pins the capture mode: the nested command's stdout and
+// stderr come back in the Result and leave the state's buffers and log
+// untouched.
+func TestCaptureOutput(t *testing.T) {
+	var got script.Result
+	h := newHarness(t, context.Background(), nil, nil)
+	h.engine.Cmds["capture"] = script.Command(
+		script.CmdUsage{Summary: "invoke echo with output capture"},
+		func(inv *script.Invocation) (script.WaitFunc, error) {
+			got = inv.Invoke(script.Call{
+				Name:          "echo",
+				Args:          []script.Arg{script.Literal("needle")},
+				CaptureOutput: true,
+			})
+			return nil, got.Err
+		})
+	h.run(t, "capture\n")
+
+	if want := "needle\n"; got.Stdout != want {
+		t.Errorf("captured stdout = %q; want %q", got.Stdout, want)
+	}
+	if h.state.Stdout() != "" {
+		t.Errorf("state stdout buffer = %q; want empty", h.state.Stdout())
+	}
+}
+
+// TestCaptureDoesNotSwallowEngineDiagnostics pins that a command's Logf
+// output is engine diagnostics, not command output: capture returns an empty
+// Result.Stdout for it while the state log still shows it.
+func TestCaptureDoesNotSwallowEngineDiagnostics(t *testing.T) {
+	var got script.Result
+	h := newHarness(t, context.Background(), nil, map[string]string{"data.txt": "needle\n"})
+	h.engine.Cmds["capture"] = script.Command(
+		script.CmdUsage{Summary: "invoke grep with output capture"},
+		func(inv *script.Invocation) (script.WaitFunc, error) {
+			got = inv.Invoke(script.Call{
+				Name:          "grep",
+				Args:          []script.Arg{script.Literal("needle"), script.Literal("data.txt")},
+				CaptureOutput: true,
+			})
+			return nil, got.Err
+		})
+	transcript := h.run(t, "capture\n")
+
+	if got.Stdout != "" {
+		t.Errorf("captured stdout = %q; want empty (diagnostics are not command output)", got.Stdout)
+	}
+	if want := "matched: needle\n"; !strings.Contains(transcript, want) {
+		t.Errorf("engine diagnostics missing from the log: %q", transcript)
+	}
+}
+
+// TestRawForwardingIsIsolated pins that mutations of a forwarded Raw view
+// cannot reach the caller's fragments: the dispatcher clones arguments per
+// invocation, so the parsed statement and every caller stay intact.
+func TestRawForwardingIsIsolated(t *testing.T) {
+	h := newHarness(t, context.Background(), nil, nil)
+	h.engine.Cmds["mangle"] = script.Command(
+		script.CmdUsage{Summary: "mutate the raw arguments in place"},
+		func(inv *script.Invocation) (script.WaitFunc, error) {
+			for _, arg := range inv.Raw {
+				for i := range arg {
+					arg[i].Text = "mangled"
+				}
+			}
+			return nil, nil
+		})
+	h.engine.Cmds["forward-twice"] = script.Command(
+		script.CmdUsage{Summary: "forward the same fragments to mangle, then to note"},
+		func(inv *script.Invocation) (script.WaitFunc, error) {
+			if err := inv.Invoke(script.Call{Name: "mangle", Args: inv.Raw}).Err; err != nil {
+				return nil, err
+			}
+			return nil, inv.Invoke(script.Call{Name: "note", Args: inv.Raw}).Err
+		})
+	h.run(t, "forward-twice original\n")
+
+	want := []string{"original"}
+	if strings.Join(h.log, "|") != strings.Join(want, "|") {
+		t.Errorf("log = %q; want %q", h.log, want)
 	}
 }
 

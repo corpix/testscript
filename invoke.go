@@ -44,21 +44,53 @@ type Invocation struct {
 // memory growth; legitimate recursion stays well below it.
 const maxInvokeDepth = 100
 
-// Invoke runs the command registered under name with the given raw arguments,
-// as a nested invocation in the same script state.
+// A Call names a command and its arguments for a nested invocation, started
+// with [Invocation.Invoke].
 //
 // The arguments are expanded by the invoked command's own rules — including
 // its RegexpArgs declaration — exactly as if they had been written on a script
 // line. Pass forwarded [Invocation.Raw] fragments to preserve quoting, and
 // [Literal] for arguments computed programmatically, which are never expanded.
+type Call struct {
+	// Name is the name the command is registered under.
+	Name string
+
+	// Args are the command's arguments, unexpanded.
+	Args []Arg
+
+	// CaptureOutput, when true, keeps the nested command's stdout and stderr
+	// out of the state's buffers and log: they are returned in the [Result]
+	// for the caller to route. Engine diagnostics — output the command writes
+	// to the state log, such as match reports — always go to the state log and
+	// are never captured.
+	CaptureOutput bool
+}
+
+// A Result reports the outcome of a nested invocation started with
+// [Invocation.Invoke].
+type Result struct {
+	// Stdout and Stderr hold the nested command's output as its WaitFunc
+	// reported it. They are populated for every invocation; with
+	// [Call.CaptureOutput] they are the only copy.
+	Stdout string
+	Stderr string
+
+	// Err is the classified outcome: nil on success, otherwise the error as a
+	// script statement would have produced it, framed with the nested
+	// statement's location.
+	Err error
+}
+
+// Invoke runs the command named in call as a nested invocation in the same
+// script state.
 //
 // The nested invocation runs synchronously in the calling goroutine. It
 // expects success: no conditions are evaluated and no negation is applied, so
-// a failing command comes back as a classified error that the caller can
-// inspect, propagate, or handle. Its output goes to the state's stdout and
-// stderr buffers and its log, exactly as for a foreground statement, and
-// mutations the invoked command makes to the state persist after Invoke
-// returns.
+// a failing command comes back as a classified error in [Result.Err] that the
+// caller can inspect, propagate, or handle. Unless [Call.CaptureOutput] is
+// set, the nested command's output goes to the state's stdout and stderr
+// buffers and its log, exactly as for a foreground statement, and mutations
+// the invoked command makes to the state persist after Invoke returns.
 //
 // Invoke does not create isolation, ownership, or cleanup boundaries: it is a
 // frame in the dispatcher, not a scope.
@@ -66,17 +98,23 @@ const maxInvokeDepth = 100
 // Like every other access to the state, Invoke must run on the goroutine that
 // is executing the script — from Run or a WaitFunc of one of that state's
 // executions; concurrent use races on the state.
-func (inv *Invocation) Invoke(name string, args ...Arg) error {
+func (inv *Invocation) Invoke(call Call) Result {
 	if inv.engine == nil {
-		return internal(errors.New("no engine configured"))
+		return Result{Err: internal(errors.New("no engine configured"))}
 	}
 	st := &stmt{
 		file: inv.stmt.file,
 		line: inv.stmt.line,
-		name: name,
-		args: args,
+		name: call.Name,
+		args: call.Args,
 	}
-	return inv.engine.dispatch(inv.State, st)
+	return inv.engine.dispatch(inv.State, st, &frame{capture: call.CaptureOutput})
+}
+
+// frame carries the dispatch settings a caller controls for one nested
+// invocation. Script statements dispatch with the zero frame.
+type frame struct {
+	capture bool
 }
 
 // dispatch executes a single parsed statement. It is the only path by which a
@@ -85,34 +123,34 @@ func (inv *Invocation) Invoke(name string, args ...Arg) error {
 // argument preparation, handler invocation, output handling, and result
 // evaluation.
 //
-// The returned error is always positioned: command failures are wrapped in a
-// *CommandError carrying the statement's location (if any) and expanded
+// The returned Result.Err is always positioned: command failures are wrapped
+// in a *CommandError carrying the statement's location (if any) and expanded
 // arguments; errors from condition evaluation carry the statement's location
 // when it has one.
 //
 // Handlers run synchronously in the calling goroutine.
-func (e *Engine) dispatch(s *State, st *stmt) error {
+func (e *Engine) dispatch(s *State, st *stmt, f *frame) Result {
 	// The nesting bound lives on the state, not on the frames, so it holds
 	// even when a handler invokes through a frame it retained from an
 	// earlier execution.
 	if s.invokeDepth >= maxInvokeDepth {
-		return st.locate(internal(errors.New("command invocation nested too deeply")))
+		return Result{Err: st.locate(internal(errors.New("command invocation nested too deeply")))}
 	}
 	s.invokeDepth++
 	defer func() { s.invokeDepth-- }()
 
 	ok, err := e.conditionsActive(s, st.conds)
 	if err != nil {
-		return st.locate(internal(err))
+		return Result{Err: st.locate(internal(err))}
 	}
 	if !ok {
 		s.Logf("[condition not met]\n")
-		return nil
+		return Result{}
 	}
 
 	inv := &Invocation{
 		State:  s,
-		Raw:    st.args,
+		Raw:    cloneArgs(st.args),
 		engine: e,
 		stmt:   st,
 	}
@@ -125,33 +163,33 @@ func (e *Engine) dispatch(s *State, st *stmt) error {
 			regexpArgs = usage.RegexpArgs(argTexts(st.args)...)
 		}
 		inv.Args = expandArgs(s, st.args, regexpArgs)
-		return inv.run(impl)
+		return inv.run(impl, f)
 	}
 
 	// Unknown command: expand the arguments anyway, so that the error names
 	// them as the script wrote them, expanded.
 	inv.Args = expandArgs(s, st.args, nil)
-	return inv.fail(internal(errors.New("unknown command")))
+	return Result{Err: inv.fail(internal(errors.New("unknown command")))}
 }
 
 // run invokes the command implementation and evaluates its outcome.
-func (inv *Invocation) run(impl Cmd) error {
+func (inv *Invocation) run(impl Cmd, f *frame) Result {
 	s, st := inv.State, inv.stmt
 
 	async := impl.Usage().Async
 	if st.background && !async {
-		return inv.fail(internal(errors.New("command cannot be run in background")))
+		return Result{Err: inv.fail(internal(errors.New("command cannot be run in background")))}
 	}
 
 	wait, runErr := impl.Run(inv)
 	if wait == nil {
 		if async && runErr == nil {
-			return inv.fail(internal(errors.New("internal error: async command returned a nil WaitFunc")))
+			return Result{Err: inv.fail(internal(errors.New("internal error: async command returned a nil WaitFunc")))}
 		}
-		return evaluate(inv, runErr)
+		return Result{Err: evaluate(inv, runErr)}
 	}
 	if runErr != nil {
-		return inv.fail(internal(errors.New("internal error: command returned both an error and a WaitFunc")))
+		return Result{Err: inv.fail(internal(errors.New("internal error: command returned both an error and a WaitFunc")))}
 	}
 
 	if st.background {
@@ -164,26 +202,31 @@ func (inv *Invocation) run(impl Cmd) error {
 		// command executed.
 		s.stdout = ""
 		s.stderr = ""
-		return nil
+		return Result{}
 	}
 
 	stdout, stderr, waitErr := wait(s)
-	s.stdout = stdout
-	s.stderr = stderr
-	if stdout != "" {
-		s.Logf("[stdout]\n%s", stdout)
-	}
-	if stderr != "" {
-		s.Logf("[stderr]\n%s", stderr)
+	if f.capture {
+		// The caller routes the captured output; engine diagnostics the
+		// command wrote to the state log stay there.
+	} else {
+		s.stdout = stdout
+		s.stderr = stderr
+		if stdout != "" {
+			s.Logf("[stdout]\n%s", stdout)
+		}
+		if stderr != "" {
+			s.Logf("[stderr]\n%s", stderr)
+		}
 	}
 	if cmdErr := evaluate(inv, waitErr); cmdErr != nil {
-		return cmdErr
+		return Result{Stdout: stdout, Stderr: stderr, Err: cmdErr}
 	}
 	if waitErr != nil {
 		// waitErr was expected (by st.want), so log it instead of returning it.
 		s.Logf("[%v]\n", waitErr)
 	}
-	return nil
+	return Result{Stdout: stdout, Stderr: stderr}
 }
 
 // fail reports a command-level failure, framed with the invocation's location

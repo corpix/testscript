@@ -44,6 +44,18 @@ func argTexts(args []Arg) []string {
 	return texts
 }
 
+// cloneArgs deep-copies arguments, including their fragment slices, so that
+// mutations of a dispatch frame's Raw view cannot reach the statement the
+// arguments were parsed into, or the caller's slices.
+func cloneArgs(args []Arg) []Arg {
+	out := make([]Arg, len(args))
+	for i, arg := range args {
+		out[i] = make(Arg, len(arg))
+		copy(out[i], arg)
+	}
+	return out
+}
+
 // A stmt is a parsed statement: everything about one script line except the
 // expanded form of its arguments.
 //
