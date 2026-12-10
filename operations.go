@@ -79,6 +79,11 @@ type Operation struct {
 	// collected marks that the operation's result has been consumed and its
 	// name released.
 	collected bool
+
+	// want is the expectation the outcome is evaluated under: the one that
+	// accompanied the background intent, which a delegating chain carries
+	// from the statement that requested the work.
+	want expectedStatus
 }
 
 // Name returns the operation's name, or the empty string for an anonymous
@@ -230,6 +235,14 @@ func (s *Scope) claimOperation(name string, inv *Invocation) (*Operation, error)
 		cancelCause(cause)
 	}
 	op.ctx = causeCtx
+	// The outcome is evaluated under the expectation that accompanied the
+	// background intent: a delegating chain carries it from the statement
+	// that requested the work, so a nested registration cannot conceal a
+	// failure behind its own (expectation-less) statement.
+	op.want = inv.intentWant
+	if op.want == "" {
+		op.want = inv.stmt.want
+	}
 	return op, nil
 }
 
@@ -376,7 +389,7 @@ func (inv *Invocation) collectOperation(op *Operation) (stdout, stderr string, e
 		// output; the state's buffers are not touched.
 		inv.sink.stdout.WriteString(res.Stdout)
 		inv.sink.stderr.WriteString(res.Stderr)
-		return "", "", evaluate(op.inv, res.Err)
+		return "", "", evaluateWant(op.want, op.inv, res.Err)
 	}
 	if res.Stdout != "" {
 		s.Logf("[stdout]\n%s", res.Stdout)
@@ -393,7 +406,7 @@ func (inv *Invocation) collectOperation(op *Operation) (stdout, stderr string, e
 		// the cancellation the script asked for happened: visible, benign
 		s.Logf("[%v]\n", context.Cause(op.ctx))
 	}
-	return stdout, stderr, evaluate(op.inv, res.Err)
+	return stdout, stderr, evaluateWant(op.want, op.inv, res.Err)
 }
 
 // shutdownDeadline returns the deadline bounding one teardown cascade: the

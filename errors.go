@@ -169,8 +169,12 @@ func (e *CommandError) Unwrap() error { return e.Err }
 // of the expectation: they say nothing about what the command would have done.
 // Control outcomes are never interpreted as failures.
 func evaluate(inv *Invocation, err error) error {
+	return evaluateWant(inv.stmt.want, inv, err)
+}
+
+func evaluateWant(want expectedStatus, inv *Invocation, err error) error {
 	if err == nil {
-		if inv.stmt.want == failure {
+		if want == failure {
 			return cmdError(inv, ErrUnexpectedSuccess)
 		}
 		return nil
@@ -182,7 +186,7 @@ func evaluate(inv *Invocation, err error) error {
 		// statement loop can interpret them.
 		return cmdError(inv, err)
 	case outcomeOperation, outcomeAssertion:
-		if inv.stmt.want == success {
+		if want == success {
 			return cmdError(inv, err)
 		}
 		return nil

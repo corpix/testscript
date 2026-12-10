@@ -413,6 +413,12 @@ func (s *Scope) Invoke(call Call) Result {
 		}
 		s.origin.delegatedBackground = true
 		f.delegating = s.origin
+		// The expectation travels with the intent: the eventual outcome is
+		// evaluated under the statement that requested the work.
+		f.intentWant = s.origin.intentWant
+		if f.intentWant == "" {
+			f.intentWant = s.origin.stmt.want
+		}
 	}
 	st := &stmt{
 		file:       s.file,

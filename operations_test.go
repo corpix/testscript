@@ -555,6 +555,66 @@ func TestForegroundLaunchesMultipleBackgroundOperations(t *testing.T) {
 	}
 }
 
+// TestBackgroundExpectationFollowsTheIntent pins that a statement prefix on
+// a delegating background statement applies to the eventual operation
+// outcome, not to the registration: a failing worker satisfies !, a
+// succeeding worker violates it at the wait, and ? tolerates either.
+func TestBackgroundExpectationFollowsTheIntent(t *testing.T) {
+	newH := func(t *testing.T) *harness {
+		h := newOperationHarness(t)
+		mustRegister(t, h, "modifier", script.Command(
+			script.CmdUsage{Summary: "invoke the named command", Args: "<ignored> <command> [arg...]"},
+			func(inv *script.Invocation) (script.Task, error) {
+				if len(inv.Args) < 2 {
+					return nil, script.ErrUsage
+				}
+				return nil, inv.Invoke(script.Call{
+					Name:          inv.Args[1],
+					Args:          inv.Raw[2:],
+					Background:    inv.Background,
+					OperationName: inv.OperationName,
+				}).Err
+			}))
+		mustRegister(t, h, "wait", script.Wait())
+		mustRegister(t, h, "failingworker", script.Command(
+			script.CmdUsage{Summary: "fail in the background", Async: true},
+			func(inv *script.Invocation) (script.Task, error) {
+				return func(context.Context) (string, string, error) {
+					return "", "", script.OperationFailed(errors.New("worker boom"))
+				}, nil
+			}))
+		mustRegister(t, h, "idleworker", script.Command(
+			script.CmdUsage{Summary: "succeed in the background", Async: true},
+			func(inv *script.Invocation) (script.Task, error) {
+				return func(context.Context) (string, string, error) {
+					return "", "", nil
+				}, nil
+			}))
+		return h
+	}
+
+	// A failing worker satisfies the negated statement at the wait.
+	h := newH(t)
+	out := h.run(t, "! modifier x failingworker &f\nwait f\n")
+	if !strings.Contains(out, "[worker boom]") {
+		t.Errorf("transcript = %q; want the reported worker failure", out)
+	}
+
+	// A succeeding worker violates it there.
+	h = newH(t)
+	err := h.runErr(t, "! modifier x idleworker &o\nwait o\n")
+	if !strings.Contains(err.Error(), "unexpected success") {
+		t.Fatalf("error = %v; want the unexpected success reported", err)
+	}
+
+	// Either outcome is tolerated under ?.
+	h = newH(t)
+	out = h.run(t, "? modifier x failingworker &q\nwait q\n")
+	if !strings.Contains(out, "[worker boom]") {
+		t.Errorf("transcript = %q; want the tolerated failure reported", out)
+	}
+}
+
 // TestStateCancellationReachesOperations pins that canceling the state's
 // base context stops running operations independently of CloseAndWait: the
 // scope lineage watches propagate the cause, the disposal reports it rather

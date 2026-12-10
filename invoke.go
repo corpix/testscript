@@ -70,6 +70,11 @@ type Invocation struct {
 	// was created to forward, or nil for a statement-level invocation.
 	delegating *Invocation
 
+	// intentWant is the expectation that accompanied the forwarded intent:
+	// the statement prefix of the background statement that requested the
+	// work, carried down a delegation chain.
+	intentWant expectedStatus
+
 	// delegatedConsumed marks that the forwarded intent became a registered
 	// operation; it propagates up a delegation chain with the acceptance.
 	delegatedConsumed bool
@@ -226,6 +231,12 @@ func (inv *Invocation) Invoke(call Call) Result {
 		}
 		inv.delegatedBackground = true
 		f.delegating = inv
+		// The expectation travels with the intent: the eventual outcome is
+		// evaluated under the statement that requested the work.
+		f.intentWant = inv.intentWant
+		if f.intentWant == "" {
+			f.intentWant = inv.stmt.want
+		}
 	}
 	st := &stmt{
 		file:       inv.stmt.file,
@@ -281,6 +292,9 @@ type frame struct {
 	// delegating is the invocation forwarding background intent through the
 	// nested invocation built from this frame, or nil.
 	delegating *Invocation
+
+	// intentWant is the expectation carried with the forwarded intent.
+	intentWant expectedStatus
 }
 
 // An outputSink accumulates the output of one captured nested execution.
@@ -347,6 +361,7 @@ func (e *Engine) dispatch(s *State, st *stmt, f *frame) Result {
 			inv.scope = f.scope
 		}
 		inv.delegating = f.delegating
+		inv.intentWant = f.intentWant
 	}
 
 	if impl := e.resolve(st.name, inv.scope); impl != nil {
