@@ -690,6 +690,57 @@ func TestCleanupContextSurvivesCancellation(t *testing.T) {
 	}
 }
 
+// TestContextFlowsThroughScopes pins that a scope inherits the invocation
+// context it was opened in, so a context derived outside a scope governs
+// nested execution inside it.
+func TestContextFlowsThroughScopes(t *testing.T) {
+	if _, err := exec.LookPath("sleep"); err != nil {
+		t.Skip("sleep not available")
+	}
+	h := newHarness(t, context.Background(), nil, nil)
+	mustRegister(t, h, "timeout", script.Command(
+		script.CmdUsage{Summary: "bound a nested invocation by a deadline", Args: "duration command [arg...]"},
+		func(inv *script.Invocation) (script.WaitFunc, error) {
+			d, err := time.ParseDuration(inv.Args[0])
+			if err != nil {
+				return nil, script.Usage(err)
+			}
+			return nil, inv.Invoke(script.Call{
+				Name: inv.Args[1],
+				Args: inv.Raw[2:],
+				Derive: func(parent context.Context) (context.Context, context.CancelFunc) {
+					return context.WithTimeout(parent, d)
+				},
+			}).Err
+		}))
+	sleep, ok := h.engine.Lookup("sleep")
+	if !ok {
+		t.Fatal("sleep is not registered")
+	}
+	mustRegister(t, h, "scoped", &scopedCmd{h: h, inner: sleep})
+
+	err := h.runErr(t, "timeout 50ms scoped sleep sleep 30s\n")
+	if !strings.Contains(err.Error(), "sleep 30s: context deadline exceeded") {
+		t.Fatalf("error = %v; want the nested sleep deadline", err)
+	}
+}
+
+// TestBackgroundSurvivesScopeDisposal pins the boundary to the legacy
+// background model: a scope's disposal does not touch background commands,
+// which are owned by the state, run under the state's base context, and are
+// reaped by wait or CloseAndWait.
+func TestBackgroundSurvivesScopeDisposal(t *testing.T) {
+	h := newHarness(t, context.Background(), nil, nil)
+	mustRegister(t, h, "resource", &resourceCmd{h: h})
+
+	h.run(t, "resource first note in-scope\nsleep 60s &\n")
+
+	closeErr := h.state.CloseAndWait(io.Discard)
+	if closeErr == nil || !strings.Contains(closeErr.Error(), "sleep 60s: context canceled") {
+		t.Fatalf("close = %v; want the pending background command reaped", closeErr)
+	}
+}
+
 // TestNativeCommandsStillWork guards that the refactored default commands
 // keep behaving when driven programmatically alongside synthetic ones.
 func TestNativeCommandsAlongsideSynthetic(t *testing.T) {

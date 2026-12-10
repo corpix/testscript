@@ -79,4 +79,26 @@
 // negative assertion or are tolerated by "?". Control outcomes such as stop
 // propagate untouched. The engine holds no retry policy and no
 // domain-specific behavior.
+//
+// An invocation runs under the context [Invocation.Context] reports: the
+// state's base context, or a context derived from it for this invocation
+// through [Call.Derive]. A derived context is always a child of the caller's
+// context — parent cancellation and deadlines reach the nested execution —
+// and the engine cancels it when the invocation completes. Commands that
+// honor cancellation and deadlines read the invocation context.
+//
+// A [Scope] is an explicit region of nested execution: [Invocation.InScope]
+// runs a function with a child scope whose command bindings and values
+// shadow the outer scopes ahead of the engine registry. Disposal is
+// deterministic and exactly once, on every path including panics, and
+// cleanups registered with [Scope.OnCleanup] run in reverse order with a
+// context that the execution context cannot cancel. Cleanup failures are
+// engine-classified: they join next to the primary outcome and no expectation
+// can absorb them.
+//
+// Background commands — a script statement with a trailing "&" — remain
+// script-wide: the state owns them, they run under the state's base context,
+// and the [Wait] command or [State.CloseAndWait] joins them. Neither scopes
+// nor nested invocations own background commands, and a nested invocation
+// always joins its command before returning.
 package script
