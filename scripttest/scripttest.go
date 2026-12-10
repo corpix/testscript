@@ -102,6 +102,15 @@ func Run(t testing.TB, e *script.Engine, s *script.State, filename string, testS
 	}()
 
 	if skip := (skipError{}); errors.As(err, &skip) {
+		// A skip is a control outcome: failures joined next to it — a cleanup
+		// failure, for one — cannot be absorbed by it and are surfaced here.
+		if joined, ok := err.(interface{ Unwrap() []error }); ok {
+			for _, member := range joined.Unwrap() {
+				if _, isSkip := member.(skipError); !isSkip {
+					t.Errorf("SKIP left a failure behind: %v", member)
+				}
+			}
+		}
 		if skip.msg == "" {
 			t.Skip("SKIP")
 		} else {

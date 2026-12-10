@@ -143,7 +143,7 @@ func (inv *Invocation) Invoke(call Call) Result {
 	if inv.engine == nil {
 		return Result{Err: internal(errors.New("no engine configured"))}
 	}
-	f, err := newFrame(call, inv.ctx, inv.scope)
+	f, err := newFrame(call, inv.Context(), inv.scope)
 	if err != nil {
 		return Result{Err: err}
 	}
@@ -204,10 +204,8 @@ type frame struct {
 func (e *Engine) dispatch(s *State, st *stmt, f *frame) Result {
 	// The nesting bound lives on the state, not on the frames, so it holds
 	// even when a handler invokes through a frame it retained from an
-	// earlier execution.
-	if s.invokeDepth >= maxInvokeDepth {
-		return Result{Err: st.locate(internal(errors.New("command invocation nested too deeply")))}
-	}
+	// earlier execution. The frame is released on every path, including the
+	// refusal, so a derived context is never left uncanceled.
 	s.invokeDepth++
 	defer func() {
 		s.invokeDepth--
@@ -222,6 +220,9 @@ func (e *Engine) dispatch(s *State, st *stmt, f *frame) Result {
 			}
 		}
 	}()
+	if s.invokeDepth > maxInvokeDepth {
+		return Result{Err: st.locate(internal(errors.New("command invocation nested too deeply")))}
+	}
 
 	ok, err := e.conditionsActive(s, st.conds)
 	if err != nil {
