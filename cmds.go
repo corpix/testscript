@@ -1101,6 +1101,9 @@ func waitAll(s *State) error {
 	var stdouts, stderrs []string
 	var errs []*CommandError
 	for _, bg := range s.background {
+		// From here on, diagnostics see the arguments as they were at start
+		// time, not whatever the handler may have written since.
+		bg.inv.Args = bg.args
 		stdout, stderr, err := bg.wait(s)
 
 		beforeArgs := ""

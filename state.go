@@ -42,7 +42,11 @@ type State struct {
 }
 
 type backgroundCmd struct {
-	inv  *Invocation
+	inv *Invocation
+	// args is a snapshot of the invocation's arguments taken when the
+	// command started, so diagnostics at join time cannot reflect handler
+	// mutations made between start and join.
+	args []string
 	wait WaitFunc
 }
 

@@ -155,10 +155,11 @@ func (inv *Invocation) run(impl Cmd) error {
 	}
 
 	if st.background {
-		// Snapshot the arguments: diagnostics taken at join time must not
-		// reflect handler mutations made between start and join.
-		inv.Args = append(make([]string, 0, len(inv.Args)), inv.Args...)
-		s.background = append(s.background, backgroundCmd{inv: inv, wait: wait})
+		s.background = append(s.background, backgroundCmd{
+			inv:  inv,
+			args: append(make([]string, 0, len(inv.Args)), inv.Args...),
+			wait: wait,
+		})
 		// Clear stdout and stderr, since they no longer correspond to the last
 		// command executed.
 		s.stdout = ""
