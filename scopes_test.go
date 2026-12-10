@@ -80,8 +80,8 @@ func TestScopeBindDuplicateIsAnError(t *testing.T) {
 }
 
 // TestScopeValues pins that a scope carries programmatic values to nested
-// commands, that parent lookup works, and that the value is gone outside the
-// scope.
+// commands, that a nested scope reads the value through its parent, and that
+// the value is gone outside the scope.
 func TestScopeValues(t *testing.T) {
 	h := newHarness(t, context.Background(), nil, nil)
 	mustRegister(t, h, "provide", script.Command(
@@ -91,6 +91,16 @@ func TestScopeValues(t *testing.T) {
 				if err := s.SetValue("handle", "thing"); err != nil {
 					return err
 				}
+				// run the rest inside a nested scope: it reads the value
+				// through its parent. The whole raw argument list names the
+				// nested command and its arguments.
+				return s.Invoke(script.Call{Name: "nested", Args: inv.Raw}).Err
+			})
+		}))
+	mustRegister(t, h, "nested", script.Command(
+		script.CmdUsage{Summary: "run the named command in a nested scope"},
+		func(inv *script.Invocation) (script.WaitFunc, error) {
+			return nil, inv.InScope(func(s *script.Scope) error {
 				return s.Invoke(script.Call{Name: inv.Args[0], Args: inv.Raw[1:]}).Err
 			})
 		}))

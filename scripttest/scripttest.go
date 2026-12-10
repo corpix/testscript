@@ -104,12 +104,8 @@ func Run(t testing.TB, e *script.Engine, s *script.State, filename string, testS
 	if skip := (skipError{}); errors.As(err, &skip) {
 		// A skip is a control outcome: failures joined next to it — a cleanup
 		// failure, for one — cannot be absorbed by it and are surfaced here.
-		if joined, ok := err.(interface{ Unwrap() []error }); ok {
-			for _, member := range joined.Unwrap() {
-				if _, isSkip := member.(skipError); !isSkip {
-					t.Errorf("SKIP left a failure behind: %v", member)
-				}
-			}
+		for _, member := range skipSideFailures(err) {
+			t.Errorf("SKIP left a failure behind: %v", member)
 		}
 		if skip.msg == "" {
 			t.Skip("SKIP")
@@ -120,6 +116,35 @@ func Run(t testing.TB, e *script.Engine, s *script.State, filename string, testS
 	if err != nil {
 		t.Errorf("FAIL: %v", err)
 	}
+}
+
+// skipSideFailures walks the unwrap tree of err and collects every member of
+// a multi-error join that is not the skip outcome itself: the failures a
+// skip cannot absorb. Single-error wrappers are descended but not reported,
+// so a member is reported once, with its full text.
+func skipSideFailures(err error) []error {
+	var out []error
+	seen := make(map[string]bool)
+	var walk func(error)
+	walk = func(e error) {
+		switch u := e.(type) {
+		case interface{ Unwrap() []error }:
+			for _, member := range u.Unwrap() {
+				if _, isSkip := member.(skipError); isSkip {
+					continue
+				}
+				if !seen[member.Error()] {
+					seen[member.Error()] = true
+					out = append(out, member)
+				}
+				walk(member)
+			}
+		case interface{ Unwrap() error }:
+			walk(u.Unwrap())
+		}
+	}
+	walk(err)
+	return out
 }
 
 // Skip returns a sentinel error that causes Run to mark the test as skipped.
