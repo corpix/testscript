@@ -529,6 +529,167 @@ func TestRawForwardingIsIsolated(t *testing.T) {
 	}
 }
 
+// resourceCmd acquires a named resource, registers its release as a cleanup,
+// and runs the remaining arguments inside the scope:
+//
+//	resource first note hello
+type resourceCmd struct {
+	h *harness
+	// brokenRelease makes every cleanup fail, to exercise cleanup failures.
+	brokenRelease bool
+	// panicRelease makes every cleanup panic, to exercise panicking cleanups.
+	panicRelease bool
+}
+
+func (m *resourceCmd) Usage() *script.CmdUsage {
+	return &script.CmdUsage{Summary: "acquire a resource and run a command in its scope", Args: "<name> <command> [arg...]"}
+}
+
+func (m *resourceCmd) Run(inv *script.Invocation) (script.WaitFunc, error) {
+	if len(inv.Args) < 2 {
+		return nil, script.ErrUsage
+	}
+	name := inv.Args[0]
+	return nil, inv.InScope(func(s *script.Scope) error {
+		m.h.log = append(m.h.log, "acquire "+name)
+		var cleanupCtx context.Context
+		if err := s.OnCleanup(func(ctx context.Context) error {
+			cleanupCtx = ctx
+			m.h.log = append(m.h.log, "release "+name)
+			switch {
+			case m.panicRelease:
+				panic("release exploded")
+			case m.brokenRelease:
+				return errors.New("release failed")
+			}
+			return nil
+		}); err != nil {
+			return err
+		}
+		if err := s.Invoke(script.Call{Name: inv.Args[1], Args: inv.Raw[2:]}).Err; err != nil {
+			return err
+		}
+		if cleanupCtx != nil && cleanupCtx.Err() != nil {
+			m.h.log = append(m.h.log, "cleanup context was canceled")
+		}
+		return nil
+	})
+}
+
+func TestResourceLifecycleIsLIFO(t *testing.T) {
+	h := newHarness(t, context.Background(), nil, nil)
+	mustRegister(t, h, "resource", &resourceCmd{h: h})
+
+	h.run(t, "resource first resource second note x\n")
+
+	want := []string{"acquire first", "acquire second", "x", "release second", "release first"}
+	if strings.Join(h.log, "|") != strings.Join(want, "|") {
+		t.Errorf("log = %q; want %q", h.log, want)
+	}
+}
+
+func TestCleanupRunsOnBodyFailure(t *testing.T) {
+	h := newHarness(t, context.Background(), nil, nil)
+	mustRegister(t, h, "resource", &resourceCmd{h: h})
+
+	err := h.runErr(t, "resource first boom\n")
+	if !strings.Contains(err.Error(), "boom") {
+		t.Fatalf("error = %v; want the primary failure", err)
+	}
+	if want := []string{"acquire first", "release first"}; strings.Join(h.log, "|") != strings.Join(want, "|") {
+		t.Errorf("log = %q; want %q", h.log, want)
+	}
+}
+
+// TestCleanupFailuresAreTerminal pins that cleanup failures ride next to the
+// primary outcome as engine-classified errors: they surface on success, are
+// preserved next to a primary failure, and cannot be absorbed by an
+// expectation.
+func TestCleanupFailuresAreTerminal(t *testing.T) {
+	h := newHarness(t, context.Background(), nil, nil)
+	mustRegister(t, h, "brokenresource", &resourceCmd{h: h, brokenRelease: true})
+
+	// A successful body still reports the cleanup failure.
+	err := h.runErr(t, "brokenresource first note ok\n")
+	if !strings.Contains(err.Error(), "cleanup: release failed") {
+		t.Fatalf("error = %v; want the cleanup failure", err)
+	}
+
+	// The same holds under a failing body and a negated statement.
+	h = newHarness(t, context.Background(), nil, nil)
+	mustRegister(t, h, "brokenresource", &resourceCmd{h: h, brokenRelease: true})
+	err = h.runErr(t, "! brokenresource first boom\n")
+	if !strings.Contains(err.Error(), "cleanup: release failed") || !strings.Contains(err.Error(), "boom") {
+		t.Fatalf("error = %v; want primary and cleanup failures preserved", err)
+	}
+}
+
+// TestPanickingCleanupRunsTheRest pins that a panicking cleanup is converted
+// into an engine failure and later cleanups still run.
+func TestPanickingCleanupRunsTheRest(t *testing.T) {
+	h := newHarness(t, context.Background(), nil, nil)
+	mustRegister(t, h, "brokenresource", &resourceCmd{h: h, panicRelease: true})
+
+	err := h.runErr(t, "brokenresource first note ok\n")
+	if !strings.Contains(err.Error(), "cleanup panicked") {
+		t.Fatalf("error = %v; want the panicking cleanup reported", err)
+	}
+}
+
+// TestCleanupRunsWhenBodyPanics pins that the panic path disposes the scope
+// before the panic surfaces.
+func TestCleanupRunsWhenBodyPanics(t *testing.T) {
+	h := newHarness(t, context.Background(), nil, nil)
+	mustRegister(t, h, "resource", &resourceCmd{h: h})
+	mustRegister(t, h, "paniccmd", script.Command(
+		script.CmdUsage{Summary: "panic"},
+		func(inv *script.Invocation) (script.WaitFunc, error) {
+			panic("body panic")
+		}))
+
+	defer func() {
+		if r := recover(); r == nil {
+			t.Fatal("expected the body panic to propagate out of Execute")
+		}
+		want := []string{"acquire first", "release first"}
+		if strings.Join(h.log, "|") != strings.Join(want, "|") {
+			t.Errorf("log = %q; want %q", h.log, want)
+		}
+	}()
+	h.run(t, "resource first paniccmd\n")
+}
+
+// TestCleanupContextSurvivesCancellation pins that a canceled execution
+// context does not cancel disposal: the cleanup observes a live context even
+// though the nested command was cut off by the deadline.
+func TestCleanupContextSurvivesCancellation(t *testing.T) {
+	h := newHarness(t, context.Background(), nil, nil)
+	mustRegister(t, h, "timeout", script.Command(
+		script.CmdUsage{Summary: "bound a nested invocation by a deadline", Args: "duration command [arg...]"},
+		func(inv *script.Invocation) (script.WaitFunc, error) {
+			d, err := time.ParseDuration(inv.Args[0])
+			if err != nil {
+				return nil, script.Usage(err)
+			}
+			return nil, inv.Invoke(script.Call{
+				Name: inv.Args[1],
+				Args: inv.Raw[2:],
+				Derive: func(parent context.Context) (context.Context, context.CancelFunc) {
+					return context.WithTimeout(parent, d)
+				},
+			}).Err
+		}))
+	mustRegister(t, h, "resource", &resourceCmd{h: h})
+
+	err := h.runErr(t, "timeout 50ms resource first sleep 30s\n")
+	if !strings.Contains(err.Error(), "context deadline exceeded") {
+		t.Fatalf("error = %v; want the nested deadline", err)
+	}
+	if want := []string{"acquire first", "release first"}; strings.Join(h.log, "|") != strings.Join(want, "|") {
+		t.Errorf("log = %q; want %q", h.log, want)
+	}
+}
+
 // TestNativeCommandsStillWork guards that the refactored default commands
 // keep behaving when driven programmatically alongside synthetic ones.
 func TestNativeCommandsAlongsideSynthetic(t *testing.T) {

@@ -7,6 +7,7 @@ package script
 import (
 	"context"
 	"errors"
+	"fmt"
 	"sort"
 )
 
@@ -41,6 +42,8 @@ type Scope struct {
 	cmds   map[string]Cmd
 	values map[any]any
 
+	cleanups []func(context.Context) error
+
 	disposed bool
 }
 
@@ -49,9 +52,12 @@ type Scope struct {
 //
 // fn may bind commands, store values, and start nested invocations in the
 // scope; outside the invocation of fn the scope has no effect, and state
-// mutations the nested commands make are not rolled back. The error of fn is
-// returned as-is; it is the caller's classification to keep.
-func (inv *Invocation) InScope(fn func(*Scope) error) error {
+// mutations the nested commands make are not rolled back. Cleanups registered
+// with [Scope.OnCleanup] run when fn returns, on every path including
+// panics. The error of fn is returned as-is; it is the caller's
+// classification to keep, joined with any cleanup failures, which are
+// engine-classified and therefore terminal.
+func (inv *Invocation) InScope(fn func(*Scope) error) (err error) {
 	if inv.engine == nil {
 		return internal(errors.New("no engine configured"))
 	}
@@ -63,14 +69,62 @@ func (inv *Invocation) InScope(fn func(*Scope) error) error {
 		file:   inv.stmt.file,
 		line:   inv.stmt.line,
 	}
-	defer s.dispose()
+	defer func() {
+		cleanupErr := s.dispose()
+		if r := recover(); r != nil {
+			// The body panicked: the cleanups have run. Cleanup failures
+			// cannot ride on a panic, so they go to the state log before the
+			// panic continues.
+			if cleanupErr != nil {
+				inv.State.Logf("[scope] %v\n", cleanupErr)
+			}
+			panic(r)
+		}
+		if cleanupErr != nil {
+			err = joinErr(err, cleanupErr)
+		}
+	}()
 	return fn(s)
 }
 
-// dispose marks the scope dead. Resource disposal joins here once scopes
-// carry cleanups.
-func (s *Scope) dispose() {
+// dispose marks the scope dead and runs the registered cleanups in reverse
+// order. Each cleanup runs with a context that the execution context cannot
+// cancel — cancellation must not make disposal impossible — and is recovered
+// individually: a cleanup that returns an error or panics becomes an
+// engine-classified failure, and later cleanups still run.
+func (s *Scope) dispose() error {
 	s.disposed = true
+	if len(s.cleanups) == 0 {
+		return nil
+	}
+	ctx := context.WithoutCancel(s.ctx)
+	var err error
+	for i := len(s.cleanups) - 1; i >= 0; i-- {
+		err = joinErr(err, runCleanup(ctx, s.cleanups[i]))
+	}
+	return err
+}
+
+func runCleanup(ctx context.Context, fn func(context.Context) error) (err error) {
+	defer func() {
+		if r := recover(); r != nil {
+			err = internal(fmt.Errorf("cleanup panicked: %v", r))
+		}
+	}()
+	if err := fn(ctx); err != nil {
+		return internal(fmt.Errorf("cleanup: %w", err))
+	}
+	return nil
+}
+
+func joinErr(a, b error) error {
+	if a == nil {
+		return b
+	}
+	if b == nil {
+		return a
+	}
+	return errors.Join(a, b)
 }
 
 func (s *Scope) live() error {
@@ -149,6 +203,23 @@ func (s *Scope) SetValue(key, value any) error {
 		s.values = make(map[any]any)
 	}
 	s.values[key] = value
+	return nil
+}
+
+// OnCleanup registers fn to run when the scope is disposed, after the body
+// of [Invocation.InScope] has returned. Cleanups run in reverse registration
+// order, each with a context that the execution context cannot cancel:
+// cancellation must not make disposal impossible. A cleanup that returns an
+// error or panics does not prevent the remaining cleanups from running; its
+// failure is engine-classified, so no expectation can absorb it.
+func (s *Scope) OnCleanup(fn func(context.Context) error) error {
+	if err := s.live(); err != nil {
+		return internal(err)
+	}
+	if fn == nil {
+		return internal(errors.New("OnCleanup: nil cleanup"))
+	}
+	s.cleanups = append(s.cleanups, fn)
 	return nil
 }
 
