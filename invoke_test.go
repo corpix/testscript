@@ -19,6 +19,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"git.tatikoma.dev/corpix/testscript"
 )
@@ -404,6 +405,52 @@ func TestCaptureOutput(t *testing.T) {
 	}
 	if h.state.Stdout() != "" {
 		t.Errorf("state stdout buffer = %q; want empty", h.state.Stdout())
+	}
+}
+
+// TestNestedContextDerivation pins that a supervising command can bound a
+// nested invocation with a derived context: parent cancellation and deadlines
+// always apply, the nested command observes the derived context, and the
+// derived context is canceled when the invocation completes.
+func TestNestedContextDerivation(t *testing.T) {
+	h := newHarness(t, context.Background(), nil, nil)
+	h.engine.Cmds["timeout"] = script.Command(
+		script.CmdUsage{Summary: "bound a nested invocation by a deadline", Args: "duration command [arg...]"},
+		func(inv *script.Invocation) (script.WaitFunc, error) {
+			d, err := time.ParseDuration(inv.Args[0])
+			if err != nil {
+				return nil, script.Usage(err)
+			}
+			return nil, inv.Invoke(script.Call{
+				Name: inv.Args[1],
+				Args: inv.Raw[2:],
+				Derive: func(parent context.Context) (context.Context, context.CancelFunc) {
+					return context.WithTimeout(parent, d)
+				},
+			}).Err
+		})
+
+	var peeked context.Context
+	h.engine.Cmds["ctxpeek"] = script.Command(
+		script.CmdUsage{Summary: "record the invocation context"},
+		func(inv *script.Invocation) (script.WaitFunc, error) {
+			peeked = inv.Context()
+			return nil, nil
+		})
+
+	h.run(t, "timeout 50ms ctxpeek\n")
+
+	// The derived context is canceled when the invocation completes.
+	select {
+	case <-peeked.Done():
+	default:
+		t.Error("derived context was not canceled after the invocation completed")
+	}
+
+	// The deadline ends the nested command; the state's own context is
+	// untouched, so the script keeps running under it.
+	if err := h.runErr(t, "timeout 50ms sleep 30s\n"); !strings.Contains(err.Error(), "sleep 30s: context deadline exceeded") {
+		t.Fatalf("error = %v; want the nested sleep deadline", err)
 	}
 }
 

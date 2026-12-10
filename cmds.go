@@ -436,17 +436,17 @@ func Exec(cancel func(*exec.Cmd) error, waitDelay time.Duration) Cmd {
 				}
 			}
 
-			return startCommand(s, name, path, args[1:], cancel, waitDelay)
+			return startCommand(inv, name, path, args[1:], cancel, waitDelay)
 		})
 }
 
-func startCommand(s *State, name, path string, args []string, cancel func(*exec.Cmd) error, waitDelay time.Duration) (WaitFunc, error) {
+func startCommand(inv *Invocation, name, path string, args []string, cancel func(*exec.Cmd) error, waitDelay time.Duration) (WaitFunc, error) {
 	var (
 		cmd                  *exec.Cmd
 		stdoutBuf, stderrBuf strings.Builder
 	)
 	for {
-		cmd = exec.CommandContext(s.Context(), path, args...)
+		cmd = exec.CommandContext(inv.Context(), path, args...)
 		if cancel == nil {
 			cmd.Cancel = nil
 		} else {
@@ -454,8 +454,8 @@ func startCommand(s *State, name, path string, args []string, cancel func(*exec.
 		}
 		cmd.WaitDelay = waitDelay
 		cmd.Args[0] = name
-		cmd.Dir = s.Getwd()
-		cmd.Env = s.env
+		cmd.Dir = inv.State.Getwd()
+		cmd.Env = inv.State.env
 		cmd.Stdout = &stdoutBuf
 		cmd.Stderr = &stderrBuf
 		err := cmd.Start()
@@ -841,14 +841,14 @@ func Program(name string, cancel func(*exec.Cmd) error, waitDelay time.Duration)
 			Async:   true,
 		},
 		func(inv *Invocation) (WaitFunc, error) {
-			s, args := inv.State, inv.Args
+			args := inv.Args
 			lookPathOnce.Do(func() {
 				path, pathErr = exec.LookPath(name)
 			})
 			if pathErr != nil {
 				return nil, pathErr
 			}
-			return startCommand(s, shortName, path, args, cancel, waitDelay)
+			return startCommand(inv, shortName, path, args, cancel, waitDelay)
 		})
 }
 
@@ -959,8 +959,10 @@ func Sleep() Cmd {
 			}
 
 			timer := time.NewTimer(d)
+			// capture the invocation context: the WaitFunc may run after the
+			// invocation completed
+			ctx := inv.Context()
 			wait := func(s *State) (stdout, stderr string, err error) {
-				ctx := s.Context()
 				select {
 				case <-ctx.Done():
 					timer.Stop()

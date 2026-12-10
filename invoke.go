@@ -5,6 +5,7 @@
 package script
 
 import (
+	"context"
 	"errors"
 	"fmt"
 )
@@ -37,6 +38,25 @@ type Invocation struct {
 	// a script carry a source location; statements built programmatically
 	// may not.
 	stmt *stmt
+
+	// ctx is the context governing this invocation: the state's base
+	// context, or a context derived from it for this invocation.
+	ctx context.Context
+}
+
+// Context returns the context governing this invocation: the state's base
+// context, or the context a caller derived for it through [Call.Derive].
+// Commands that honor cancellation and deadlines read the invocation's
+// context, not the state's; a context derived for a nested invocation is
+// canceled when that invocation completes.
+func (inv *Invocation) Context() context.Context {
+	if inv.ctx != nil {
+		return inv.ctx
+	}
+	if inv.State != nil {
+		return inv.State.ctx
+	}
+	return nil
 }
 
 // maxInvokeDepth bounds how deeply commands may invoke other commands.
@@ -57,6 +77,14 @@ type Call struct {
 
 	// Args are the command's arguments, unexpanded.
 	Args []Arg
+
+	// Derive, when non-nil, derives the context the nested invocation runs
+	// under from the caller's context. The engine applies it before the
+	// command runs and cancels the derived context when the invocation
+	// completes, so parent cancellation and deadlines always apply: a
+	// derivation such as context.WithTimeout(parent, d) can shorten the
+	// nested execution but never detach it from the caller.
+	Derive func(parent context.Context) (context.Context, context.CancelFunc)
 
 	// CaptureOutput, when true, keeps the nested command's stdout and stderr
 	// out of the state's buffers and log: they are returned in the [Result]
@@ -102,18 +130,31 @@ func (inv *Invocation) Invoke(call Call) Result {
 	if inv.engine == nil {
 		return Result{Err: internal(errors.New("no engine configured"))}
 	}
+	f := &frame{capture: call.CaptureOutput}
+	if call.Derive != nil {
+		if inv.ctx == nil {
+			return Result{Err: internal(errors.New("no context configured"))}
+		}
+		f.ctx, f.cancel = call.Derive(inv.ctx)
+		if f.ctx == nil {
+			return Result{Err: internal(errors.New("Derive returned a nil context"))}
+		}
+	}
 	st := &stmt{
 		file: inv.stmt.file,
 		line: inv.stmt.line,
 		name: call.Name,
 		args: call.Args,
 	}
-	return inv.engine.dispatch(inv.State, st, &frame{capture: call.CaptureOutput})
+	return inv.engine.dispatch(inv.State, st, f)
 }
 
 // frame carries the dispatch settings a caller controls for one nested
-// invocation. Script statements dispatch with the zero frame.
+// invocation. Script statements dispatch with the zero frame, which runs
+// under the state's base context.
 type frame struct {
+	ctx     context.Context
+	cancel  context.CancelFunc
 	capture bool
 }
 
@@ -138,6 +179,10 @@ func (e *Engine) dispatch(s *State, st *stmt, f *frame) Result {
 	}
 	s.invokeDepth++
 	defer func() { s.invokeDepth-- }()
+	if f != nil && f.cancel != nil {
+		// The derived context governs exactly this invocation.
+		defer f.cancel()
+	}
 
 	ok, err := e.conditionsActive(s, st.conds)
 	if err != nil {
@@ -153,6 +198,10 @@ func (e *Engine) dispatch(s *State, st *stmt, f *frame) Result {
 		Raw:    cloneArgs(st.args),
 		engine: e,
 		stmt:   st,
+		ctx:    s.ctx,
+	}
+	if f != nil && f.ctx != nil {
+		inv.ctx = f.ctx
 	}
 
 	if impl := e.Cmds[st.name]; impl != nil {

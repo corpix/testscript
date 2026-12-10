@@ -118,11 +118,6 @@ func (s *State) Chdir(path string) error {
 	return nil
 }
 
-// Context returns the Context with which the State was created.
-func (s *State) Context() context.Context {
-	return s.ctx
-}
-
 // Environ returns a copy of the current script environment,
 // in the form "key=value".
 func (s *State) Environ() []string {

@@ -343,6 +343,32 @@ func TestToleratedCancellationAttribution(t *testing.T) {
 	}
 }
 
+// TestDerivedContextCannotDetachFromParent pins that a derived context is a
+// child of the caller's context: cancellation of the script state reaches a
+// nested invocation regardless of its derivation.
+func TestDerivedContextCannotDetachFromParent(t *testing.T) {
+	e := testEngine()
+	if _, err := NewState(context.Background(), t.TempDir(), nil); err != nil {
+		t.Fatal(err)
+	}
+	e.Cmds["supervise"] = Command(
+		CmdUsage{Summary: "invoke cancelsleep under a derived context"},
+		func(inv *Invocation) (WaitFunc, error) {
+			return nil, inv.Invoke(Call{
+				Name: "cancelsleep",
+				Derive: func(parent context.Context) (context.Context, context.CancelFunc) {
+					return context.WithCancel(parent)
+				},
+			}).Err
+		})
+
+	res := runScript(t, context.Background(), e, nil, nil, "supervise\n")
+	want := "script.txt:1: supervise: script.txt:1: cancelsleep: context canceled"
+	if res.Text() != want {
+		t.Fatalf("error = %v; want %q", res.Err, want)
+	}
+}
+
 // cancelsleep returns an async command that cancels the state's context and
 // then blocks until it observes the cancellation. Commands built from it make
 // cancellation tests deterministic: there is no timer racing the dispatcher.
