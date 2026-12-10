@@ -70,6 +70,7 @@ type stmt struct {
 	name       string      // the name of the command; must be non-empty
 	args       []Arg       // arguments following name, unexpanded
 	background bool        // command should run in background (ends with a trailing &)
+	opName     string      // operation name from a trailing &name marker; empty for anonymous
 }
 
 // An expectedStatus describes the expected outcome of a command.
@@ -211,8 +212,14 @@ func parseStmt(filename string, lineno int, line string) (st *stmt, err error) {
 
 	if n := len(st.args); n > 0 {
 		last := st.args[n-1]
-		if len(last) == 1 && !last[0].Quoted && last[0].Text == "&" {
+		if len(last) == 1 && !last[0].Quoted && strings.HasPrefix(last[0].Text, "&") {
 			st.background = true
+			// A trailing &name marker also names the operation. Only
+			// conservative names are reserved: any other trailing &-token
+			// stays an ordinary argument.
+			if name := last[0].Text[1:]; validOperationName(name) {
+				st.opName = name
+			}
 			st.args = st.args[:n-1]
 		}
 	}

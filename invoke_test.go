@@ -45,7 +45,7 @@ func newHarness(t *testing.T, ctx context.Context, env []string, files map[strin
 	for name, impl := range map[string]script.Cmd{
 		"note":       h.noteCmd(),
 		"boom":       failCmd(errBoom),
-		"opfail":     failCmd(script.Operation(errBoom)),
+		"opfail":     failCmd(script.OperationFailed(errBoom)),
 		"assertfail": failCmd(script.Assertion(errBoom)),
 		"usage":      failCmd(script.ErrUsage),
 		"recurse":    recurseCmd(),

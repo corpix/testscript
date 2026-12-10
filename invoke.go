@@ -48,9 +48,22 @@ type Invocation struct {
 	// directly against the engine-level registry.
 	scope *Scope
 
+	// Background reports that the statement this invocation executes asked
+	// for background execution, and OperationName holds the operation name
+	// its trailing &name marker carried, if any. A handler forwards them on
+	// a nested call to compose with background execution without knowing
+	// what the underlying command does.
+	Background    bool
+	OperationName string
+
 	// sink is the capture the invocation's output flows into, or nil when
 	// output is routed to the state's buffers and log.
 	sink *outputSink
+
+	// delegatedBackground marks that this invocation already forwarded its
+	// background intent to a nested call: producing no task is then the
+	// normal outcome of a delegating command.
+	delegatedBackground bool
 }
 
 // Value returns the value stored under key in the invocation's scope chain.
@@ -60,6 +73,17 @@ func (inv *Invocation) Value(key any) (any, bool) {
 		return nil, false
 	}
 	return inv.scope.Value(key)
+}
+
+// lookupOperation resolves name through the invocation's scope chain.
+func (inv *Invocation) lookupOperation(name string) *Operation {
+	if inv.scope != nil {
+		return inv.scope.lookupOperation(name)
+	}
+	if inv.State != nil && inv.State.root != nil {
+		return inv.State.root.lookupOperation(name)
+	}
+	return nil
 }
 
 // Context returns the context governing this invocation: the state's base
@@ -92,6 +116,15 @@ const maxInvokeDepth = 100
 type Call struct {
 	// Name is the name the command is registered under.
 	Name string
+
+	// Background asks for the nested command to run in the background: the
+	// engine registers an operation owned by the invocation's scope instead
+	// of running the task inline.
+	Background bool
+
+	// OperationName names the operation started by a background call. A name
+	// held by an unfinished operation in the same scope is a collision.
+	OperationName string
 
 	// Args are the command's arguments, unexpanded.
 	Args []Arg
@@ -158,10 +191,12 @@ func (inv *Invocation) Invoke(call Call) Result {
 		return Result{Err: err}
 	}
 	st := &stmt{
-		file: inv.stmt.file,
-		line: inv.stmt.line,
-		name: call.Name,
-		args: call.Args,
+		file:       inv.stmt.file,
+		line:       inv.stmt.line,
+		name:       call.Name,
+		args:       call.Args,
+		background: call.Background,
+		opName:     call.OperationName,
 	}
 	res := inv.engine.dispatch(inv.State, st, f)
 	if call.CaptureOutput {
@@ -253,13 +288,15 @@ func (e *Engine) dispatch(s *State, st *stmt, f *frame) Result {
 	}
 
 	inv := &Invocation{
-		State:  s,
-		Raw:    cloneArgs(st.args),
-		engine: e,
-		stmt:   st,
-		ctx:    s.ctx,
-		sink:   f.sink,
-		scope:  s.root,
+		State:         s,
+		Raw:           cloneArgs(st.args),
+		engine:        e,
+		stmt:          st,
+		ctx:           s.ctx,
+		sink:          f.sink,
+		scope:         s.root,
+		Background:    st.background,
+		OperationName: st.opName,
 	}
 	if f != nil {
 		if f.ctx != nil {
@@ -279,7 +316,7 @@ func (e *Engine) dispatch(s *State, st *stmt, f *frame) Result {
 		}
 		inv.Args = expandArgs(s, st.args, regexpArgs)
 		if st.background {
-			return e.runBackground(inv, impl)
+			return e.runBackground(inv, impl, st)
 		}
 		return inv.run(impl)
 	}
@@ -334,39 +371,44 @@ func (inv *Invocation) run(impl Cmd) Result {
 }
 
 // runBackground starts a background command: the command's task runs in a
-// goroutine under its own context — derived from the invocation context and
-// canceled when the state is torn down — and its outcome is evaluated when
-// the operation is joined by wait or CloseAndWait. Initiation is synchronous
-// in the calling goroutine.
-func (e *Engine) runBackground(inv *Invocation, impl Cmd) Result {
+// goroutine under an operation context that outlives the initiating
+// invocation, and the engine registers an operation owned by the
+// invocation's scope. Initiation is synchronous in the calling goroutine.
+func (e *Engine) runBackground(inv *Invocation, impl Cmd, st *stmt) Result {
 	if !impl.Usage().Async {
 		return Result{Err: inv.fail(internal(errors.New("command cannot be run in background")))}
 	}
+	// The operation identity is claimed before the command runs: a name
+	// collision is reported before any handler side effect.
+	op, err := inv.scope.claimOperation(st.opName, inv)
+	if err != nil {
+		return Result{Err: inv.fail(err)}
+	}
+	// The operation context governs synchronous initiation: commands bind
+	// the processes and resources they start to it.
+	inv.ctx = op.ctx
+
 	task, runErr := impl.Run(inv)
 	if task == nil {
+		if runErr == nil && inv.delegatedBackground {
+			// A delegating command forwarded the background intent to a
+			// nested call, which registered its own operation.
+			op.release()
+			return Result{}
+		}
+		op.release()
 		if runErr == nil {
 			return Result{Err: inv.fail(internal(errors.New("internal error: async command returned no task")))}
 		}
 		return Result{Err: evaluate(inv, runErr)}
 	}
 	if runErr != nil {
+		op.release()
 		return Result{Err: inv.fail(internal(errors.New("internal error: command returned both a task and an error")))}
 	}
 
-	ctx, cancel := context.WithCancel(inv.Context())
-	bc := &backgroundCmd{
-		inv:    inv,
-		args:   append(make([]string, 0, len(inv.Args)), inv.Args...),
-		ctx:    ctx,
-		cancel: cancel,
-		task:   task,
-		done:   make(chan struct{}),
-	}
-	inv.State.background = append(inv.State.background, bc)
-	go func() {
-		bc.stdout, bc.stderr, bc.err = bc.task(bc.ctx)
-		close(bc.done)
-	}()
+	inv.scope.register(op)
+	op.start(task)
 	// Clear stdout and stderr, since they no longer correspond to the last
 	// command executed.
 	inv.State.stdout = ""

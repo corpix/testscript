@@ -27,9 +27,10 @@ var (
 // invalid arguments.
 var ErrUsage = errors.New("invalid usage")
 
-// Operation returns err classified as an operation failure: the command ran
-// and failed. Operation failures can satisfy a negative assertion.
-func Operation(err error) error {
+// OperationFailed returns err classified as an operation failure: the
+// command ran and failed. Operation failures can satisfy a negative
+// assertion.
+func OperationFailed(err error) error {
 	return classed(ErrOperation, err)
 }
 
@@ -103,14 +104,6 @@ func classify(err error) outcomeClass {
 	var stop stopError
 	if errors.As(err, &stop) {
 		return outcomeControl
-	}
-	var w waitError
-	if errors.As(err, &w) {
-		// waitError aggregates outcomes that were already evaluated against
-		// each background command's own expectation. As a whole it is a
-		// report rather than a failure of the wait command itself, so no
-		// expectation can absorb it.
-		return outcomeUnknown
 	}
 	if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
 		return outcomeCanceled

@@ -14,7 +14,7 @@ var errBoom = errors.New("boom")
 func TestFailureClassification(t *testing.T) {
 	// Wrappers preserve the error text and keep both the classification and
 	// the original error inspectable.
-	wrapped := Operation(io.ErrUnexpectedEOF)
+	wrapped := OperationFailed(io.ErrUnexpectedEOF)
 	if wrapped.Error() != io.ErrUnexpectedEOF.Error() {
 		t.Errorf("text = %q; want %q", wrapped.Error(), io.ErrUnexpectedEOF.Error())
 	}
@@ -34,28 +34,29 @@ func TestFailureClassification(t *testing.T) {
 		want outcomeClass
 	}{
 		{name: "unclassified", err: errBoom, want: outcomeUnknown},
-		{name: "operation", err: Operation(errBoom), want: outcomeOperation},
+		{name: "operation", err: OperationFailed(errBoom), want: outcomeOperation},
 		{name: "assertion", err: Assertion(errBoom), want: outcomeAssertion},
 		{name: "usage sentinel", err: ErrUsage, want: outcomeUsage},
 		{name: "usage wrapper", err: Usage(errBoom), want: outcomeUsage},
 		{name: "canceled", err: context.Canceled, want: outcomeCanceled},
 		{name: "deadline", err: context.DeadlineExceeded, want: outcomeCanceled},
-		{name: "wrapped cancellation", err: Operation(context.Canceled), want: outcomeCanceled},
+		{name: "wrapped cancellation", err: OperationFailed(context.Canceled), want: outcomeCanceled},
 		{name: "control", err: stopError{}, want: outcomeControl},
 		{name: "engine", err: internal(errBoom), want: outcomeInternal},
 		{
 			name: "engine error cannot be reclassified as an operation",
-			err:  Operation(internal(errBoom)),
+			err:  OperationFailed(internal(errBoom)),
 			want: outcomeInternal,
 		},
 		{
-			// A waitError wrapping a single classified failure must not leak
-			// that classification: the aggregate is a report, not a failure.
+			// An aggregate of joined operation outcomes is engine-classified:
+			// it is a report, not a failure of the waiting command itself, so
+			// no expectation can absorb it.
 			name: "wait aggregate",
-			err: waitError{errs: []*CommandError{{
-				File: "script.txt", Line: 1, Op: "exec", Err: Operation(errBoom),
-			}}},
-			want: outcomeUnknown,
+			err: internal(errors.Join(&CommandError{
+				File: "script.txt", Line: 1, Op: "exec", Err: OperationFailed(errBoom),
+			})),
+			want: outcomeInternal,
 		},
 	}
 	for _, tt := range tests {
@@ -66,12 +67,12 @@ func TestFailureClassification(t *testing.T) {
 }
 
 func TestEvaluate(t *testing.T) {
-	op := Operation(errBoom)
+	op := OperationFailed(errBoom)
 	assert := Assertion(errBoom)
 	usage := Usage(errBoom)
 	canceled := context.Canceled
 	stop := stopError{}
-	aggregate := waitError{errs: []*CommandError{{Op: "exec", Err: op}}}
+	aggregate := internal(errors.Join(&CommandError{Op: "exec", Err: op}))
 
 	mk := func(want expectedStatus) *Invocation {
 		return &Invocation{stmt: &stmt{want: want, name: "x"}}

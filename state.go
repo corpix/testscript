@@ -15,6 +15,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"strings"
+	"time"
 
 	"golang.org/x/tools/txtar"
 )
@@ -35,6 +36,12 @@ type State struct {
 	// and operations registered at the top level, disposed by CloseAndWait.
 	root *Scope
 
+	// ShutdownTimeout bounds the join phase of a scope teardown: how long
+	// owned operations have to stop after cancellation before teardown
+	// reports them stuck and refuses to dispose the scope's resources. Zero
+	// means the default of five seconds.
+	ShutdownTimeout time.Duration
+
 	workdir string            // initial working directory
 	pwd     string            // current working directory during execution
 	env     []string          // environment list (for os/exec)
@@ -42,24 +49,6 @@ type State struct {
 	stdout  string            // standard output from last 'go' command; for 'stdout' command
 	stderr  string            // standard error from last 'go' command; for 'stderr' command
 
-	background []*backgroundCmd
-}
-
-type backgroundCmd struct {
-	inv *Invocation
-	// args is a snapshot of the invocation's arguments taken when the
-	// command started, so diagnostics at join time cannot reflect handler
-	// mutations made between start and join.
-	args []string
-	ctx  context.Context
-
-	cancel context.CancelFunc
-	task   Task
-	done   chan struct{}
-
-	// completed by the operation goroutine when the task returns
-	stdout, stderr string
-	err            error
 }
 
 // NewState returns a new State permanently associated with ctx, with its
@@ -108,17 +97,20 @@ func NewState(ctx context.Context, workdir string, initialEnv []string) (*State,
 	return s, nil
 }
 
-// CloseAndWait cancels the State's Context and waits for any background commands to
-// finish. If any remaining background command ended in an unexpected state,
-// Close returns a non-nil error.
+// CloseAndWait tears the script execution down: it cancels the state's
+// context, finalizes the root scope — canceling and joining every background
+// operation, then running the cleanups registered at the top level — and
+// flushes the log. If any operation ended in an unexpected state, or an
+// operation did not stop in time, CloseAndWait returns a non-nil error and
+// the teardown stays retryable: calling it again resumes after stuck
+// operations terminate.
 func (s *State) CloseAndWait(log io.Writer) error {
 	s.cancel()
-	err := waitAll(s)
-	// The root scope covers the whole script execution: disposing it runs
-	// the cleanups registered at the top level, after every operation has
-	// been finalized. A failed teardown stays retryable: CloseAndWait may be
-	// called again after stuck operations terminate.
-	if cerr := s.root.dispose(); cerr != nil {
+	// The root scope's disposal finalizes every background operation: they
+	// are canceled, joined, and their outcomes evaluated under their own
+	// recorded expectations.
+	var err error
+	if cerr := s.root.finalize(s.shutdownBound()); cerr != nil {
 		err = joinErr(err, cerr)
 	}
 	if flushErr := s.flushLog(log); err == nil {

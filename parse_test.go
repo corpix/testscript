@@ -196,6 +196,9 @@ func FuzzQuoteParseRoundTrip(f *testing.F) {
 			case "&":
 				t.Skip("a trailing '&' argument would be consumed as the background marker")
 			}
+			if strings.HasPrefix(arg, "&") {
+				t.Skip("a trailing '&name' argument would be consumed as the background marker")
+			}
 			if strings.Contains(arg, "$") {
 				t.Skip("expansion is not idempotent")
 			}

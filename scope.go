@@ -9,6 +9,9 @@ import (
 	"errors"
 	"fmt"
 	"sort"
+	"strconv"
+	"strings"
+	"time"
 )
 
 // A Scope holds the command bindings and programmatic values of one explicit
@@ -45,7 +48,21 @@ type Scope struct {
 
 	cleanups []func(context.Context) error
 
+	// operations started in this scope, in start order; named operations are
+	// also registered in byName until they are collected
+	ops    []*Operation
+	byName map[string]*Operation
+
+	// closing marks that disposal has begun: new work is rejected. A scope
+	// whose operations did not stop in time stays closing until they
+	// terminate and disposal is retried.
+	closing  bool
 	disposed bool
+
+	// closingChildren are scopes opened inside this one whose disposal has
+	// begun but not completed: their parent drains them before its own
+	// cleanups.
+	closingChildren []*Scope
 }
 
 // InScope runs fn with a fresh child scope of the invocation's scope and
@@ -75,7 +92,7 @@ func (inv *Invocation) InScope(fn func(*Scope) error) (err error) {
 		// Cleanups run on every path. Their failures join the body outcome:
 		// a stop or skip next to a cleanup failure is not a pure control
 		// outcome, so the execution fails instead of stopping cleanly.
-		cleanupErr := s.dispose()
+		cleanupErr := s.finalize(s.state.shutdownBound())
 		if r := recover(); r != nil {
 			if cleanupErr != nil {
 				inv.State.Logf("[scope] %v\n", cleanupErr)
@@ -87,22 +104,86 @@ func (inv *Invocation) InScope(fn func(*Scope) error) (err error) {
 	return fn(s)
 }
 
-// dispose marks the scope dead and runs the registered cleanups in reverse
-// order. Each cleanup runs with a context that the execution context cannot
-// cancel — cancellation must not make disposal impossible — and is recovered
-// individually: a cleanup that returns an error or panics becomes an
-// engine-classified failure, and later cleanups still run.
-func (s *Scope) dispose() error {
-	s.disposed = true
-	if len(s.cleanups) == 0 {
-		return nil
+// finalize attempts to close the scope: it drains closing child scopes,
+// cancels and joins the operations owned by the scope under one join bound,
+// and then runs the cleanups in reverse order — on success, failure,
+// cancellation, and panic alike. Each cleanup runs with a context that the
+// execution context cannot cancel — cancellation must not make disposal
+// impossible — and is recovered individually: a cleanup that returns an
+// error or panics becomes an engine-classified failure, and later cleanups
+// still run.
+//
+// If an owned operation does not stop within the bound, the scope stays
+// closing: its cleanups are not run — the operation may still be using the
+// resources they would release — and finalize reports a terminal failure
+// naming the stuck operations. Teardown is retryable: it resumes once the
+// operations terminate, and completes only when every cleanup has run.
+func (s *Scope) finalize(bound time.Duration) error {
+	s.closing = true
+
+	for i := len(s.closingChildren) - 1; i >= 0; i-- {
+		child := s.closingChildren[i]
+		if err := child.finalize(bound); err != nil {
+			return fmt.Errorf("child scope did not close: %w", err)
+		}
+		s.closingChildren = append(s.closingChildren[:i], s.closingChildren[i+1:]...)
 	}
+
+	for _, op := range s.ops {
+		if op.cancelCause == nil {
+			op.cancel(errScopeClosing)
+		}
+	}
+	deadline := time.Now().Add(bound)
+	var stuck []string
+	for _, op := range s.ops {
+		if op.collected {
+			continue
+		}
+		select {
+		case <-op.done:
+		case <-time.After(time.Until(deadline)):
+			stuck = append(stuck, strconv.Quote(op.name))
+		}
+	}
+	if len(stuck) > 0 {
+		return internal(fmt.Errorf("operation(s) %s did not stop after %s; %d cleanup(s) were not run",
+			strings.Join(stuck, ", "), bound, len(s.cleanups)))
+	}
+
+	var opErr error
+	for _, op := range s.ops {
+		if op.collected {
+			continue
+		}
+		if _, _, evalErr := op.inv.collectOperation(op); evalErr != nil {
+			opErr = joinErr(opErr, evalErr)
+		}
+		op.collected = true
+	}
+
+	s.detach()
+
 	ctx := context.WithoutCancel(s.ctx)
-	var err error
+	var cleanupErr error
 	for i := len(s.cleanups) - 1; i >= 0; i-- {
-		err = joinErr(err, runCleanup(ctx, s.cleanups[i]))
+		cleanupErr = joinErr(cleanupErr, runCleanup(ctx, s.cleanups[i]))
 	}
-	return err
+	s.disposed = true
+	return joinErr(opErr, cleanupErr)
+}
+
+// detach removes the scope from its parent's closing list.
+func (s *Scope) detach() {
+	if s.parent == nil {
+		return
+	}
+	for i, child := range s.parent.closingChildren {
+		if child == s {
+			s.parent.closingChildren = append(s.parent.closingChildren[:i], s.parent.closingChildren[i+1:]...)
+			return
+		}
+	}
 }
 
 func runCleanup(ctx context.Context, fn func(context.Context) error) (err error) {
@@ -128,6 +209,9 @@ func joinErr(a, b error) error {
 }
 
 func (s *Scope) live() error {
+	if s.closing {
+		return errors.New("scope is closing")
+	}
 	if s.disposed {
 		return errors.New("scope is disposed")
 	}

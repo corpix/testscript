@@ -28,6 +28,7 @@ import (
 // commands.
 func DefaultCmds() map[string]Cmd {
 	return map[string]Cmd{
+		"cancel":  Cancel(),
 		"cat":     Cat(),
 		"cd":      Cd(),
 		"chmod":   Chmod(),
@@ -114,7 +115,7 @@ func Cat() Cmd {
 					b, err := os.ReadFile(p)
 					buf.Write(b)
 					if err != nil {
-						errc <- Operation(err)
+						errc <- OperationFailed(err)
 						return
 					}
 				}
@@ -140,7 +141,7 @@ func Cd() Cmd {
 			if len(args) != 1 {
 				return nil, ErrUsage
 			}
-			return nil, Operation(s.Chdir(args[0]))
+			return nil, OperationFailed(s.Chdir(args[0]))
 		})
 }
 
@@ -169,7 +170,7 @@ func Chmod() Cmd {
 			for _, arg := range args[1:] {
 				err := os.Chmod(s.Path(arg), fs.FileMode(perm))
 				if err != nil {
-					return nil, Operation(err)
+					return nil, OperationFailed(err)
 				}
 			}
 			return nil, nil
@@ -235,14 +236,14 @@ func doCompare(s *State, env bool, args ...string) error {
 	default:
 		data, err := os.ReadFile(s.Path(name1))
 		if err != nil {
-			return Operation(err)
+			return OperationFailed(err)
 		}
 		text1 = string(data)
 	}
 
 	data, err := os.ReadFile(s.Path(name2))
 	if err != nil {
-		return Operation(err)
+		return OperationFailed(err)
 	}
 	text2 = string(data)
 
@@ -303,12 +304,12 @@ func Cp() Cmd {
 					src = s.Path(arg)
 					info, err := os.Stat(src)
 					if err != nil {
-						return nil, Operation(err)
+						return nil, OperationFailed(err)
 					}
 					mode = info.Mode() & 0777
 					data, err = os.ReadFile(src)
 					if err != nil {
-						return nil, Operation(err)
+						return nil, OperationFailed(err)
 					}
 				}
 				targ := dst
@@ -317,7 +318,7 @@ func Cp() Cmd {
 				}
 				err := os.WriteFile(targ, data, mode)
 				if err != nil {
-					return nil, Operation(err)
+					return nil, OperationFailed(err)
 				}
 			}
 
@@ -483,7 +484,7 @@ func startCommand(inv *Invocation, p subprocess) (Task, error) {
 	}
 
 	return func(context.Context) (string, string, error) {
-		err := Operation(cmd.Wait())
+		err := OperationFailed(cmd.Wait())
 		return stdoutBuf.String(), stderrBuf.String(), err
 	}, nil
 }
@@ -686,7 +687,7 @@ func match(s *State, args []string, text, name string) error {
 		name = args[1] // for error messages
 		data, err := os.ReadFile(s.Path(args[1]))
 		if err != nil {
-			return Operation(err)
+			return OperationFailed(err)
 		}
 		text = string(data)
 	}
@@ -809,7 +810,7 @@ func Mkdir() Cmd {
 			}
 			for _, arg := range args {
 				if err := os.MkdirAll(s.Path(arg), 0777); err != nil {
-					return nil, Operation(err)
+					return nil, OperationFailed(err)
 				}
 			}
 			return nil, nil
@@ -831,7 +832,7 @@ func Mv() Cmd {
 			if len(args) != 2 {
 				return nil, ErrUsage
 			}
-			return nil, Operation(os.Rename(s.Path(args[0]), s.Path(args[1])))
+			return nil, OperationFailed(os.Rename(s.Path(args[0]), s.Path(args[1])))
 		})
 }
 
@@ -908,11 +909,11 @@ func Replace() Cmd {
 
 			data, err := os.ReadFile(file)
 			if err != nil {
-				return nil, Operation(err)
+				return nil, OperationFailed(err)
 			}
 			replaced := r.Replace(string(data))
 
-			return nil, Operation(os.WriteFile(file, []byte(replaced), 0666))
+			return nil, OperationFailed(os.WriteFile(file, []byte(replaced), 0666))
 		})
 }
 
@@ -936,7 +937,7 @@ func Rm() Cmd {
 			}
 			for _, arg := range args {
 				if err := removeAll(s.Path(arg)); err != nil {
-					return nil, Operation(err)
+					return nil, OperationFailed(err)
 				}
 			}
 			return nil, nil
@@ -1090,97 +1091,53 @@ func Symlink() Cmd {
 
 			// Note that the link target args[2] is not interpreted with s.Path:
 			// it will be interpreted relative to the directory file is in.
-			return nil, Operation(os.Symlink(filepath.FromSlash(args[2]), s.Path(args[0])))
+			return nil, OperationFailed(os.Symlink(filepath.FromSlash(args[2]), s.Path(args[0])))
 		})
 }
 
-// Wait waits for the completion of background commands.
+// Wait waits for background operations: with no arguments it joins every
+// operation started in the invocation's scope that has not been collected
+// yet, in start order, routing each operation's output to the state's
+// buffers and log; with names it collects exactly those operations,
+// resolved through the scope chain. Each operation's outcome is evaluated
+// under its own recorded expectation: a waiting command cannot conceal a
+// failed operation behind its own expectation.
 //
-// When Wait returns, the stdout and stderr buffers contain the concatenation of
-// the background commands' respective outputs in the order in which those
-// commands were started.
+// An operation canceled by an explicit cancel request is not a failure; any
+// other failure the operation reported is.
 func Wait() Cmd {
 	return Command(
 		CmdUsage{
-			Summary: "wait for completion of background commands",
-			Args:    "",
-			Detail: []string{
-				"Waits for all background commands to complete.",
-				"The output (and any error) from each command is printed to the log in the order in which the commands were started.",
-				"After the call to 'wait', the script's stdout and stderr buffers contain the concatenation of the background commands' outputs.",
-			},
+			Summary: "wait for background operations",
+			Args:    "[name...]",
 		},
 		func(inv *Invocation) (Task, error) {
-			if len(inv.Args) > 0 {
-				return nil, ErrUsage
+			if err := inv.waitOperations(inv.Args); err != nil {
+				return nil, internal(err)
 			}
-			return nil, waitAll(inv.State)
+			return nil, nil
 		})
 }
 
-// waitAll joins all background commands in start order, routes each command's
-// output into the log and the state's stdout and stderr buffers, and folds
-// each outcome through that command's own recorded expectation. It is the
-// shared implementation of the wait command and State.CloseAndWait.
-func waitAll(s *State) error {
-	var stdouts, stderrs []string
-	var errs []*CommandError
-	for _, bg := range s.background {
-		<-bg.done
-		// The operation's mutation window closed with its completion:
-		// diagnostics see the arguments as they were at start time.
-		bg.inv.Args = bg.args
-
-		beforeArgs := ""
-		if len(bg.args) > 0 {
-			beforeArgs = " "
-		}
-		s.Logf("[background] %s%s%s\n", bg.inv.stmt.name, beforeArgs, quoteArgs(bg.args))
-
-		if bg.stdout != "" {
-			s.Logf("[stdout]\n%s", bg.stdout)
-			stdouts = append(stdouts, bg.stdout)
-		}
-		if bg.stderr != "" {
-			s.Logf("[stderr]\n%s", bg.stderr)
-			stderrs = append(stderrs, bg.stderr)
-		}
-		if bg.err != nil {
-			s.Logf("[%v]\n", bg.err)
-		}
-		if cmdErr := evaluate(bg.inv, bg.err); cmdErr != nil {
-			errs = append(errs, cmdErr.(*CommandError))
-		}
-	}
-
-	s.stdout = strings.Join(stdouts, "")
-	s.stderr = strings.Join(stderrs, "")
-	s.background = nil
-	if len(errs) > 0 {
-		return waitError{errs: errs}
-	}
-	return nil
-}
-
-// A waitError wraps one or more errors returned by background commands.
-type waitError struct {
-	errs []*CommandError
-}
-
-func (w waitError) Error() string {
-	b := new(strings.Builder)
-	for i, err := range w.errs {
-		if i != 0 {
-			b.WriteString("\n")
-		}
-		b.WriteString(err.Error())
-	}
-	return b.String()
-}
-
-func (w waitError) Unwrap() error {
-	if len(w.errs) == 1 {
-		return w.errs[0]
-	}
-	return nil
+// Cancel asks a background operation to stop. Cancellation is a request:
+// the operation terminates by observing its context, and the wait command
+// reports how it ended. Canceling an operation that has already completed
+// does nothing.
+func Cancel() Cmd {
+	return Command(
+		CmdUsage{
+			Summary: "ask a background operation to stop",
+			Args:    "name",
+		},
+		func(inv *Invocation) (Task, error) {
+			if len(inv.Args) != 1 {
+				return nil, ErrUsage
+			}
+			op := inv.lookupOperation(inv.Args[0])
+			if op == nil {
+				return nil, internal(fmt.Errorf("unknown operation %q", inv.Args[0]))
+			}
+			op.Cancel()
+			return nil, nil
+		})
 }
