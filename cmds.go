@@ -1101,16 +1101,17 @@ func waitAll(s *State) error {
 	var stdouts, stderrs []string
 	var errs []*CommandError
 	for _, bg := range s.background {
-		// From here on, diagnostics see the arguments as they were at start
-		// time, not whatever the handler may have written since.
-		bg.inv.Args = bg.args
 		stdout, stderr, err := bg.wait(s)
+		// The WaitFunc's mutation window closed with its return: install the
+		// start-time snapshot so the log line and any failure frame render
+		// the arguments as they were when the command started.
+		bg.inv.Args = bg.args
 
 		beforeArgs := ""
-		if len(bg.inv.Args) > 0 {
+		if len(bg.args) > 0 {
 			beforeArgs = " "
 		}
-		s.Logf("[background] %s%s%s\n", bg.inv.stmt.name, beforeArgs, quoteArgs(bg.inv.Args))
+		s.Logf("[background] %s%s%s\n", bg.inv.stmt.name, beforeArgs, quoteArgs(bg.args))
 
 		if stdout != "" {
 			s.Logf("[stdout]\n%s", stdout)
