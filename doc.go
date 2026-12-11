@@ -111,9 +111,15 @@
 // can absorb them.
 //
 // A background command — a script statement with a trailing "&" marker,
-// optionally naming the operation ("&name") — registers an [Operation] owned
+// optionally naming the operation ("&name") — reserves an [Operation] owned
 // by the invocation's scope: the root scope at the top level, the innermost
-// open scope inside one. An operation outlives its initiating invocation and
+// open scope inside one. The reservation is immediate — the name is claimed
+// before the command runs, so a later claim of it collides before side
+// effects — and the operation is started when the command produces its task.
+// A background command that delegates (invokes a nested command with
+// [Call.Background]) continues the reserved operation instead of starting a
+// second one, and the forwarded call must keep the operation's name. An
+// operation outlives its initiating invocation and
 // is canceled when its owner scope is disposed, or when the state's base
 // context is canceled: every scope derives a cancellation lineage from its
 // parent — the root's from the state's context — and registered operations
@@ -149,4 +155,70 @@
 // script. A command's usage declares whether it takes a block; a block
 // supplied to a command that declares none is rejected before the command
 // runs.
+//
+// # Lifetimes and Teardown
+//
+// A [State] is one script execution environment: working directory,
+// environment, output buffers, and the root scope that owns top-level
+// resources and operations. [Engine.Execute] runs one script on it; while
+// it runs, the state is single-goroutine — handlers, tasks they start, and
+// waiters must coordinate around it. After Execute returns, the host tears
+// the execution down with [State.CloseAndWait]: scopes and operations are
+// disposed, joined, and reported, and the state's base context is canceled.
+// CloseAndWait is a host transition: it must not be called while an
+// execution is active (it is rejected), or from a handler, task, or
+// cleanup. Disposal failure — an operation that ignores cancellation — is
+// reported, the context is canceled regardless, and the teardown stays
+// retryable: a later CloseAndWait completes once the operations terminate.
+//
+// An [Invocation] exists for one command execution: it carries the expanded
+// arguments, the execution context, and the view of the scope chain. It
+// ends when the command's Run returns; operations it reserved outlive it.
+// A [Scope] lives from [Invocation.InScope] until its function returns; its
+// cleanups and the operations it owns are disposed then. An [Operation]
+// lives from its reservation — when its background statement starts — until
+// its task completes and its result is collected or the state is torn
+// down.
+//
+// # Extension Author Obligations
+//
+// Handlers run synchronously on the goroutine executing the script: a
+// handler that pins that goroutine (for namespace-style execution) covers
+// the whole synchronous body, including nested invocations. Tasks run in
+// their own goroutines and must not touch the interpreter state — they
+// capture what they need when created, honor their context, and report
+// their outcome by returning. Honor cancellation and deadlines through the
+// invocation context; classify every failure with [OperationFailed],
+// [Assertion] or [Usage]; report a block's outcome through Run rather than
+// a background task; forward [Invocation.Raw] fragments to preserve
+// quoting; and never call the cancel function returned by [Call.Derive].
+// Concurrent [Engine.Execute] calls on one engine with separate states are
+// supported — the registry is frozen at the first execution.
+//
+// # Composition Example
+//
+// Block commands compose the primitives above into test-harness semantics
+// without engine support. A scoped resource:
+//
+//	with db do
+//	    migrate
+//	end
+//
+// is a handler that opens a scope, binds and cleans up inside it, and
+// executes the block with [Scope.Invoke]. A deadline modifier:
+//
+//	timeout 10s do
+//	    slow-command
+//	end
+//
+// is a handler that invokes the block with [Call.Derive]. Retrying
+// supervision inspects the classified result and decides the policy:
+//
+//	eventually 5s do
+//	    flaky-command
+//	end
+//
+// its handler retries [OperationFailed] and [Assertion] outcomes, and
+// propagates everything else — the engine holds no retry policy. See the
+// composition tests for complete handlers built only from the public API.
 package script
