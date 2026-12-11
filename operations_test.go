@@ -1147,14 +1147,13 @@ func TestBlockHeaderPrefixesAndLocations(t *testing.T) {
 		t.Fatalf("error = %v; want the negation applied to the supervisor", err)
 	}
 
-	// An unexpected block is rejected before any body statement runs.
+	// An unexpected block is rejected before any body statement runs:
+	// nothing executed.
 	h = newH(t)
 	err = h.runErr(t, "note hi do\nboom\nend\n")
 	if !strings.Contains(err.Error(), "command does not accept a block") {
 		t.Fatalf("error = %v; want the unexpected block rejected", err)
 	}
-	// An unexpected block is rejected before any body statement runs:
-	// nothing executed.
 	if len(h.log) != 0 {
 		t.Errorf("log = %q; want no side effects before the rejection", h.log)
 	}
@@ -1251,9 +1250,20 @@ func TestBlockClaimTransferAndDepth(t *testing.T) {
 		t.Fatalf("error = %v; want the depth-two collision", err)
 	}
 
-	// A collected claim releases its name for reuse.
+	// A collected claim releases its name for reuse: the body reclaims it
+	// after the transferred registration was collected.
 	h = newH(t)
-	h.run(t, "worker &gone\ncancel gone\nwait gone\nmodifier worker &gone do\nend\ncancel gone\nwait gone\n")
+	mustRegister(t, h, "delegate", script.Command(
+		script.CmdUsage{Summary: "forward the intent, then run the block", Args: "<command>", Block: "<action...>"},
+		func(inv *script.Invocation) (script.Task, error) {
+			if err := inv.Invoke(script.Call{Name: inv.Args[0], Background: inv.Background, OperationName: inv.OperationName}).Err; err != nil {
+				return nil, err
+			}
+			return nil, inv.Invoke(script.Call{Block: inv.Block()}).Err
+		}))
+	// The body cancels and collects the transferred registration before
+	// reclaiming the name: the collected claim no longer takes it.
+	h.run(t, "delegate worker &a do\ncancel a\nwait a\nworker &a\ncancel a\nwait a\nend\n")
 }
 
 // TestCleanupTearingDownFailsWithoutRecursion pins that a cleanup calling

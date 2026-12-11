@@ -143,9 +143,10 @@
 // statement: scope-aware resolution, deferred expansion, output capture,
 // classified outcomes, and control flow behave identically inside a block,
 // and statements keep their source locations across repeated execution and
-// delegation. The body's outcome must be reported through the command's
-// Run: a control outcome carried out of Run by a task instead becomes an
-// ordinary operation failure, hiding the control flow from the script. A
-// command's usage declares whether it takes a block; a block supplied to a
-// command that declares none is rejected before the command runs.
+// delegation. The body's outcome reaches the script through the command's
+// Run: report it there. An outcome carried only by a background task that
+// is never waited on surfaces at the state's teardown instead of ending the
+// script. A command's usage declares whether it takes a block; a block
+// supplied to a command that declares none is rejected before the command
+// runs.
 package script

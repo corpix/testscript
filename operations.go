@@ -231,15 +231,16 @@ func (s *Scope) claimOperation(name string, inv *Invocation) (*Operation, error)
 	if name != "" {
 		// A background block header's claim travels with its body: claiming
 		// a claimed name collides, unless this invocation is itself a
-		// delegated forward, in which case the claim transfers — the nested
-		// registration replaces it. Collected operations no longer hold
-		// their names. A name held by an unfinished operation anywhere in
-		// the scope chain is a collision too.
+		// delegated forward of the innermost claim, in which case the claim
+		// transfers — the nested registration replaces it. Collected
+		// operations no longer hold their names. A name held by an
+		// unfinished operation anywhere in the scope chain is a collision
+		// too.
 		for i, claimed := range inv.claimed {
 			if claimed.collected || claimed.name != name {
 				continue
 			}
-			if inv.delegating == nil {
+			if inv.delegating == nil || i != len(inv.claimed)-1 {
 				return nil, internal(fmt.Errorf("operation name %q is already claimed by the enclosing block header", name))
 			}
 			inv.claimed = append(inv.claimed[:i], inv.claimed[i+1:]...)

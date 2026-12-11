@@ -174,10 +174,10 @@ type Call struct {
 	// Block, when non-nil, supplies a block to the command: the parsed
 	// statements a block-capable handler executes — zero, one, or many
 	// times — under whatever context, scope, and capture the call carries.
-	// With an empty Name the engine executes the statements directly, and
-	// the result's Stdout and Stderr are populated only under
-	// [Call.CaptureOutput]. Forward an invocation's own block with
-	// [Invocation.Block].
+	// With an empty Name the engine executes the statements directly; the
+	// result's Stdout and Stderr carry the body's output only under
+	// [Call.CaptureOutput] — a failing invocation may still carry partial
+	// output. Forward an invocation's own block with [Invocation.Block].
 	Block *Block
 
 	// Derive, when non-nil, derives the context the nested invocation runs
