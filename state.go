@@ -36,14 +36,6 @@ type State struct {
 	// handler invokes through a frame it retained from an earlier execution.
 	invokeDepth int
 
-	// forwardStarts counts background initiations made by delegated
-	// forwards during the current execution. runBackground reads it around
-	// its handler's Run to tell a forward that started an operation —
-	// including one that reserved fresh after the statement's reservation
-	// was discarded — from a forward that contributed nothing. The engine
-	// goroutine alone writes it.
-	forwardStarts int
-
 	// executing marks that an [Engine.Execute] is running on this state.
 	// Teardown is a host transition that happens after execution returns;
 	// CloseAndWait rejects a call made during it.

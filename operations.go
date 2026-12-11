@@ -94,6 +94,13 @@ type Operation struct {
 	// name released.
 	collected bool
 
+	// successor records the operation that replaced this one after its
+	// reservation was discarded: a delegated forward reserving fresh under
+	// the released name, carrying the statement's intent. The reserving
+	// statement and the delegation gates follow the chain to tell a
+	// satisfied intent from a stranded reservation. Guarded by mu.
+	successor *Operation
+
 	// stopWatch stops the scope-lineage watcher once the operation is
 	// complete.
 	stopWatch func() bool
@@ -317,6 +324,38 @@ func (op *Operation) started() bool {
 	op.mu.Lock()
 	defer op.mu.Unlock()
 	return !op.startedAt.IsZero()
+}
+
+// setSuccessor records next as this operation's replacement: the operation a
+// delegated forward reserved fresh after this reservation was discarded,
+// carrying the statement's intent.
+func (op *Operation) setSuccessor(next *Operation) {
+	op.mu.Lock()
+	op.successor = next
+	op.mu.Unlock()
+}
+
+// replacement returns the operation that replaced this one, if any.
+func (op *Operation) replacement() *Operation {
+	op.mu.Lock()
+	defer op.mu.Unlock()
+	return op.successor
+}
+
+// satisfied reports whether the background intent this operation carries has
+// been carried out: the operation started, or a successor that a delegated
+// forward reserved after this reservation was discarded did. The chain is
+// walked with a bound, mirroring the dispatcher's nesting bound.
+func (op *Operation) satisfied() bool {
+	if op.started() {
+		return true
+	}
+	for next, n := op.replacement(), 0; next != nil && n < maxInvokeDepth; next, n = next.replacement(), n+1 {
+		if next.started() {
+			return true
+		}
+	}
+	return false
 }
 
 // start initiates the reserved operation: the task runs under the operation

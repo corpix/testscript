@@ -1769,9 +1769,6 @@ func TestRefineRestoresAfterFailedForward(t *testing.T) {
 		testscript.CmdUsage{Summary: "run in the background until canceled", Async: true},
 		func(inv *testscript.Invocation) (testscript.Task, error) {
 			return func(ctx context.Context) (string, string, error) {
-				if ctx.Value(refinedKey{}) != nil {
-					return "", "", errors.New("the fallback inherited the failed forward's context")
-				}
 				<-ctx.Done()
 				return "", "", ctx.Err()
 			}, nil
@@ -1780,7 +1777,7 @@ func TestRefineRestoresAfterFailedForward(t *testing.T) {
 		testscript.CmdUsage{Summary: "require the derivation, then fail", Async: true},
 		func(inv *testscript.Invocation) (testscript.Task, error) {
 			if inv.Context().Value(refinedKey{}) == nil {
-				return nil, errors.New("the forward did not receive the derivation")
+				return nil, errors.New("forward missing derivation")
 			}
 			return nil, errors.New("no work")
 		}))
@@ -1795,10 +1792,13 @@ func TestRefineRestoresAfterFailedForward(t *testing.T) {
 					return context.WithValue(parent, refinedKey{}, "refined"), func() {}
 				},
 			})
-			if res.Err == nil {
-				return nil, res.Err
+			if res.Err == nil || !strings.Contains(res.Err.Error(), "no work") {
+				return nil, fmt.Errorf("the forward did not run under the derivation: %v", res.Err)
 			}
 			return func(ctx context.Context) (string, string, error) {
+				if ctx.Value(refinedKey{}) != nil {
+					return "", "", errors.New("the fallback inherited the failed forward's context")
+				}
 				<-ctx.Done()
 				return "", "", ctx.Err()
 			}, nil
@@ -1833,6 +1833,104 @@ func TestCanceledReservationAllowsFreshForward(t *testing.T) {
 	h.run(t, "restart &op\nprobe op\ncancel op\nwait op\nprobe op\n")
 	if want := []string{"running op", "unknown op"}; strings.Join(h.log, "|") != strings.Join(want, "|") {
 		t.Errorf("log = %q; want exactly one worker behind the fresh forward", h.log)
+	}
+}
+
+// TestReplacementScoping pins the boundaries of a fresh forward replacing a
+// discarded reservation: a renamed replacement is rejected, and once the
+// replacement started, the satisfied intent rejects any further forward.
+func TestReplacementScoping(t *testing.T) {
+	worker := testscript.Command(
+		testscript.CmdUsage{Summary: "run in the background until canceled", Async: true},
+		func(inv *testscript.Invocation) (testscript.Task, error) {
+			return func(ctx context.Context) (string, string, error) {
+				<-ctx.Done()
+				return "", "", ctx.Err()
+			}, nil
+		})
+
+	// A renamed replacement is rejected like a renamed forward.
+	h := newOperationHarness(t)
+	mustRegister(t, h, "worker", worker)
+	mustRegister(t, h, "renamereplace", testscript.Command(
+		testscript.CmdUsage{Summary: "discard the reservation, then forward renamed", Delegates: true},
+		func(inv *testscript.Invocation) (testscript.Task, error) {
+			if op, ok := inv.Operation(inv.OperationName); ok {
+				op.Cancel()
+			}
+			return nil, inv.Invoke(testscript.Call{Name: "worker", Background: inv.Background, OperationName: "other"}).Err
+		}))
+	err := h.runErr(t, "renamereplace &op\n")
+	if !strings.Contains(err.Error(), "must keep the operation name") {
+		t.Fatalf("error = %v; want the renamed replacement rejected", err)
+	}
+
+	// Once the replacement started, the intent is satisfied exactly once:
+	// another forward is rejected. The started replacement is a live
+	// operation: the failed statement leaves it to the disposal, which
+	// cancels and reports it.
+	h = newOperationHarness(t)
+	mustRegister(t, h, "worker", worker)
+	mustRegister(t, h, "twice", testscript.Command(
+		testscript.CmdUsage{Summary: "replace the reservation, then forward again", Delegates: true},
+		func(inv *testscript.Invocation) (testscript.Task, error) {
+			if op, ok := inv.Operation(inv.OperationName); ok {
+				op.Cancel()
+			}
+			if err := inv.Invoke(testscript.Call{Name: "worker", Background: inv.Background, OperationName: inv.OperationName}).Err; err != nil {
+				return nil, err
+			}
+			return nil, inv.Invoke(testscript.Call{Name: "worker", Background: inv.Background, OperationName: inv.OperationName}).Err
+		}))
+	var scriptLog bytes.Buffer
+	execErr := h.engine.Execute(h.state, "testscript.txt", bufio.NewReader(strings.NewReader("twice &op\n")), &scriptLog)
+	if execErr == nil || !strings.Contains(execErr.Error(), "more than once") {
+		t.Fatalf("execute = %v; want the second forward rejected", execErr)
+	}
+	closeErr := h.state.CloseAndWait(io.Discard)
+	if closeErr == nil || !strings.Contains(closeErr.Error(), "canceled by scope is closing") {
+		t.Fatalf("close = %v; want the live replacement reported by the disposal", closeErr)
+	}
+}
+
+// TestReplacementInheritsTheIntent pins that a replacement is evaluated
+// under the reserving statement's expectation: a `!` statement's
+// replacement may fail, and an unexpecting statement's replacement failing
+// surfaces at the teardown.
+func TestReplacementInheritsTheIntent(t *testing.T) {
+	failingWorker := func() testscript.Cmd {
+		return testscript.Command(
+			testscript.CmdUsage{Summary: "fail immediately in the background", Async: true},
+			func(*testscript.Invocation) (testscript.Task, error) {
+				return func(context.Context) (string, string, error) {
+					return "", "", testscript.OperationFailed(errors.New("boom"))
+				}, nil
+			})
+	}
+	restart := testscript.Command(
+		testscript.CmdUsage{Summary: "discard the reservation, then forward fresh", Delegates: true},
+		func(inv *testscript.Invocation) (testscript.Task, error) {
+			if op, ok := inv.Operation(inv.OperationName); ok {
+				op.Cancel()
+			}
+			return nil, inv.Invoke(testscript.Call{Name: "worker", Background: inv.Background, OperationName: inv.OperationName}).Err
+		})
+
+	h := newOperationHarness(t)
+	mustRegister(t, h, "worker", failingWorker())
+	mustRegister(t, h, "restart", restart)
+	h.run(t, "! restart &op\n")
+	if err := h.state.CloseAndWait(io.Discard); err != nil {
+		t.Fatalf("close: %v", err)
+	}
+
+	h = newOperationHarness(t)
+	mustRegister(t, h, "worker", failingWorker())
+	mustRegister(t, h, "restart", restart)
+	h.run(t, "restart &op\n")
+	err := h.state.CloseAndWait(io.Discard)
+	if err == nil || !strings.Contains(err.Error(), "boom") {
+		t.Fatalf("close = %v; want the replacement's unexpected failure", err)
 	}
 }
 

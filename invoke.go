@@ -254,10 +254,11 @@ func (inv *Invocation) Invoke(call Call) Result {
 	if call.Background {
 		inv.forwardedBackground = true
 	}
-	if call.Background && inv.operation != nil && inv.operation.started() {
-		// The statement's reserved operation has already been started by a
-		// forward: another background call would start a second one. A
-		// pending reservation is continued, and a discarded one may be
+	if call.Background && inv.operation != nil && inv.operation.satisfied() {
+		// The statement's reserved operation has already been started, or a
+		// forward has replaced it after its reservation was discarded:
+		// another background call would start a second one. A pending
+		// reservation is continued, and a discarded, unsatisfied one may be
 		// replaced by a retry forward reserving fresh under the released
 		// name.
 		if f.cancel != nil {
@@ -540,9 +541,24 @@ func (e *Engine) runBackground(inv *Invocation, impl Cmd, st *stmt) Result {
 		// A fresh reservation: no pending operation, or a released one
 		// (a retry after a failed forward is legitimate), or an
 		// independent operation under a different name.
-		reserved, err := inv.scope.reserve(st.opName, st.want, inv)
+		want := st.want
+		if inv.delegated && op != nil {
+			// A delegated forward replacing a discarded reservation carries
+			// the statement's intent: it keeps the reserved name and
+			// expectation, and the statement follows the replacement.
+			if st.opName != op.name {
+				return Result{Err: inv.fail(internal(fmt.Errorf("a delegated background call must keep the operation name %q", op.name)))}
+			}
+			want = op.want
+		}
+		reserved, err := inv.scope.reserve(st.opName, want, inv)
 		if err != nil {
 			return Result{Err: inv.fail(err)}
+		}
+		if inv.delegated && op != nil {
+			// The replacement carries the intent: link it so the reserving
+			// statement and the gates below see the intent as satisfied.
+			op.setSuccessor(reserved)
 		}
 		op = reserved
 		inv.operation = op
@@ -554,25 +570,32 @@ func (e *Engine) runBackground(inv *Invocation, impl Cmd, st *stmt) Result {
 		// not inherit the failed attempt's derivation, and the refinement's
 		// deadline timer is released. A started initiation keeps the
 		// refinement: the reservation context remains the delegating
-		// handler's execution context until its statement completes, and
-		// any deadline it carries releases itself when it fires.
+		// handler's execution context for the rest of its statement.
 		op.mu.Lock()
 		prevCtx, prevCancel := op.ctx, op.cancel
 		op.mu.Unlock()
 		if err := op.refine(inv.ctx); err != nil {
 			return Result{Err: st.locate(internal(err))}
 		}
-		op.mu.Lock()
-		refinedCancel := op.cancel
-		op.mu.Unlock()
 		defer func() {
 			op.mu.Lock()
-			defer op.mu.Unlock()
 			if op.state != opReserved {
+				// The refinement is live and carries the task: the
+				// reservation context stays the delegating handler's
+				// execution context. It cannot be released here — the
+				// handler may still be running, and an operation can even
+				// complete mid-handler through wait — but a deadline it
+				// carries releases itself when it fires, like every
+				// context deadline.
+				op.mu.Unlock()
 				return
 			}
+			// The forward failed: restore the reservation's context and
+			// release the refinement's timer.
+			refined := op.cancel
 			op.ctx, op.cancel = prevCtx, prevCancel
-			refinedCancel(context.Canceled)
+			op.mu.Unlock()
+			refined(context.Canceled)
 		}()
 	}
 	// The command binds the operation's context: scope disposal, lineage
@@ -599,18 +622,13 @@ func (e *Engine) runBackground(inv *Invocation, impl Cmd, st *stmt) Result {
 		}
 	}
 
-	// A delegated forward may satisfy the intent with a fresh reservation
-	// after the statement's own was discarded; the counter makes that
-	// initiation visible here without a second bookkeeping path.
-	forwardStarts := inv.State.forwardStarts
-
 	task, runErr := impl.Run(inv)
 	if task == nil {
 		if runErr != nil {
 			releaseIfOwned()
 			return Result{Err: evaluateLogged(inv, runErr)}
 		}
-		if op.started() || inv.State.forwardStarts > forwardStarts {
+		if op.satisfied() {
 			// The intent is satisfied by exactly one started operation: the
 			// one the forward continued, or the fresh one it reserved after
 			// the handler discarded the statement's reservation.
@@ -648,11 +666,6 @@ func (e *Engine) runBackground(inv *Invocation, impl Cmd, st *stmt) Result {
 	}
 	if err := op.start(task); err != nil {
 		return Result{Err: inv.fail(err)}
-	}
-	if inv.delegated {
-		// A delegated forward initiated this operation: the statement's
-		// runBackground counts it as satisfying the background intent.
-		inv.State.forwardStarts++
 	}
 	inv.State.Logf("[background %s started]\n", op.displayName())
 	// Clear stdout and stderr, since they no longer correspond to the last
