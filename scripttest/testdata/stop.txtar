@@ -1,0 +1,6 @@
+# stop halts the script with no error: the exec false guard below must stay
+# unreachable while stop is terminal.
+echo before
+stdout 'before'
+stop done
+exec false

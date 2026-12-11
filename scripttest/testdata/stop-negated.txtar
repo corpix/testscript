@@ -1,0 +1,4 @@
+# A '!' prefix does not swallow or negate a stop: the script halts cleanly
+# and the exec false guard stays unreachable.
+! stop done
+exec false

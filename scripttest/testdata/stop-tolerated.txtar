@@ -1,0 +1,4 @@
+# A '?' prefix does not tolerate a stop into a pass-through: the script
+# halts cleanly and the exec false guard stays unreachable.
+? stop done
+exec false

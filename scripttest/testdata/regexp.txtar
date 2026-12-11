@@ -1,0 +1,13 @@
+# Regexp arguments are quoted when they come from expansion and left alone
+# when written literally.
+env PAT=a.c
+grep -count=1 $PAT data.txt
+! grep -count=2 $PAT data.txt
+grep -count=2 a.c data.txt
+echo a.c
+stdout -count=1 $PAT
+grep -q $PAT data.txt
+
+-- data.txt --
+abc
+a.c

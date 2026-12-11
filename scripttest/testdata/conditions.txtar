@@ -9,3 +9,9 @@ stdout 'not-windows'
 
 # Suffix conditions match against the current platform.
 [GOOS:linux] echo on-linux
+
+# A suffix that does not match is an inactive condition, not an error:
+# the exec false guard must stay unreachable.
+[GOOS:linux:extra] exec false
+echo suffix-mismatch-passed
+stdout 'suffix-mismatch-passed'

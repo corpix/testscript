@@ -1,0 +1,12 @@
+# help writes its listing to the stdout buffer.
+help grep
+stdout 'grep \[-count=N\]'
+
+# A bracketed argument names a condition.
+help [exec]
+stdout '^\[exec'
+
+# A bare help lists the conditions and then the commands.
+help
+stdout '^conditions:$'
+stdout '^commands:$'
