@@ -607,7 +607,7 @@ func (e *Engine) runBackground(inv *Invocation, impl Cmd, st *stmt) Result {
 	// propagates, while a recovering handler may retry the forward or fall
 	// back to its own task.
 	defer func() {
-		if !continueReserved && op.pending() {
+		if !continueReserved && (op.pending() || op.discardedByLineage()) {
 			op.release()
 		}
 	}()
@@ -617,7 +617,7 @@ func (e *Engine) runBackground(inv *Invocation, impl Cmd, st *stmt) Result {
 	// releases it in the statement's own runBackground. Releasing here would
 	// break both retry and fallback.
 	releaseIfOwned := func() {
-		if !continueReserved {
+		if !continueReserved && (op.pending() || op.discardedByLineage()) {
 			op.release()
 		}
 	}
@@ -646,9 +646,10 @@ func (e *Engine) runBackground(inv *Invocation, impl Cmd, st *stmt) Result {
 		releaseIfOwned()
 		return Result{Err: evaluateLogged(inv, runErr)}
 	}
-	if op.started() {
-		// A delegated forward already started the operation: the delegating
-		// command must not start another. A discarded reservation falls
+	if op.satisfied() {
+		// A delegated forward already started the operation, or a replacement
+		// did after the reservation was discarded: the delegating command
+		// must not start another. A discarded, unsatisfied reservation falls
 		// through, and starting a task on it is rejected by start itself.
 		return Result{Err: inv.fail(internal(errors.New("delegating command started its own operation")))}
 	}

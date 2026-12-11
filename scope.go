@@ -500,9 +500,10 @@ func (s *Scope) reserve(name string, want expectedStatus, inv *Invocation) (*Ope
 				// The state was canceled while the operation was still
 				// reserved: wake anything blocked on the operation context
 				// and discard it as an already-consumed outcome — nothing to
-				// report at the disposal. The registry entry is dropped by
-				// the statement's own release (which runs on the executing
-				// goroutine).
+				// report at the disposal. The registry entry and this watch
+				// are dropped by the statement's own release, which runs on
+				// the executing goroutine and recognizes the discard.
+				op.discarded = true
 				op.cancel(context.Canceled)
 				op.state = opDone
 				op.err = context.Canceled

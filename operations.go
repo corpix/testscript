@@ -101,6 +101,12 @@ type Operation struct {
 	// satisfied intent from a stranded reservation. Guarded by mu.
 	successor *Operation
 
+	// discarded marks that the lineage watcher discarded this reservation:
+	// its outcome and completion channel are settled, and the statement's
+	// release on the engine goroutine still owes the registry entry and the
+	// lineage watch. Guarded by mu.
+	discarded bool
+
 	// stopWatch stops the scope-lineage watcher once the operation is
 	// complete.
 	stopWatch func() bool
@@ -268,9 +274,30 @@ func (op *Operation) release() {
 	op.releaseLocked()
 }
 
-// releaseLocked is release with mu held.
+// releaseLocked discards a reserved operation whose initiation failed or
+// whose intent was canceled: the name leaves the registry and the operation
+// completes as a benign cancellation. A started operation ignores release:
+// its name and outcome are managed by its scope and its task. A reservation
+// the lineage already discarded is released too: its outcome is settled,
+// but the registry entry and the lineage watch are still the statement's to
+// drop.
 func (op *Operation) releaseLocked() {
-	if op.state != opReserved {
+	if op.state != opReserved && !op.discarded {
+		return
+	}
+	if op.discarded {
+		// The lineage watcher settled the outcome and the completion
+		// channel: only the registry entry and the watch remain.
+		op.discarded = false
+		if op.stopWatch != nil {
+			op.stopWatch()
+			op.stopWatch = nil
+		}
+		if op.scope != nil && op.name != "" {
+			if cur, ok := op.scope.byName[op.name]; ok && cur == op {
+				delete(op.scope.byName, op.name)
+			}
+		}
 		return
 	}
 	// The reservation is discarded: the name leaves the registry, the
@@ -281,6 +308,10 @@ func (op *Operation) releaseLocked() {
 	op.collected = true
 	if op.cancel != nil {
 		op.cancel(context.Canceled)
+	}
+	if op.stopWatch != nil {
+		op.stopWatch()
+		op.stopWatch = nil
 	}
 	if op.scope != nil && op.name != "" {
 		if cur, ok := op.scope.byName[op.name]; ok && cur == op {
@@ -340,6 +371,15 @@ func (op *Operation) replacement() *Operation {
 	op.mu.Lock()
 	defer op.mu.Unlock()
 	return op.successor
+}
+
+// discardedByLineage reports whether the lineage watcher discarded this
+// reservation while it was still reserved: its outcome is settled and its
+// statement's release still owes the registry entry and the watch.
+func (op *Operation) discardedByLineage() bool {
+	op.mu.Lock()
+	defer op.mu.Unlock()
+	return op.discarded
 }
 
 // satisfied reports whether the background intent this operation carries has
