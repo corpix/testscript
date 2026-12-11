@@ -47,6 +47,7 @@ type scriptResult struct {
 	Workdir    string
 	State      *State
 	Err        error
+	Execution  // the summary ExecuteWith reports; zero through Execute
 }
 
 // Text renders the error with the work directory collapsed to "$WORK".
@@ -61,8 +62,9 @@ func (r *scriptResult) Text() string {
 // fresh directory seeded with files.
 //
 // runScript does not close the State: tests that start background commands
-// must call CloseAndWait themselves.
-func runScript(t *testing.T, ctx context.Context, e *Engine, env []string, files map[string]string, script string) *scriptResult {
+// must call CloseAndWait themselves. An optional final ExecuteOptions runs
+// the script through ExecuteWith with that log as its transcript writer.
+func runScript(t *testing.T, ctx context.Context, e *Engine, env []string, files map[string]string, script string, opts ...ExecuteOptions) *scriptResult {
 	t.Helper()
 	if env == nil {
 		env = []string{"PATH=" + os.Getenv("PATH")}
@@ -82,12 +84,21 @@ func runScript(t *testing.T, ctx context.Context, e *Engine, env []string, files
 		t.Fatal(err)
 	}
 	var log bytes.Buffer
-	err = e.Execute(s, "testscript.txt", bufio.NewReader(strings.NewReader(script)), &log)
+	var summary Execution
+	if len(opts) > 0 {
+		if opts[0].Log == nil {
+			opts[0].Log = &log
+		}
+		summary, err = e.ExecuteWith(s, "testscript.txt", bufio.NewReader(strings.NewReader(script)), opts[0])
+	} else {
+		err = e.Execute(s, "testscript.txt", bufio.NewReader(strings.NewReader(script)), &log)
+	}
 	return &scriptResult{
 		Transcript: strings.ReplaceAll(testElapsed.ReplaceAllString(log.String(), "(ELAPSED)"), dir, "$WORK"),
 		Workdir:    dir,
 		State:      s,
 		Err:        err,
+		Execution:  summary,
 	}
 }
 
@@ -160,6 +171,49 @@ func TestTranscriptWriteErrorPreservesAssertion(t *testing.T) {
 	)), ExecuteOptions{Log: closedLog{}})
 	if !errors.Is(err, io.ErrClosedPipe) || !errors.Is(err, ErrAssertion) {
 		t.Fatalf("expected transcript error and assertion failure, got %v", err)
+	}
+	if strings.Count(err.Error(), "closed pipe") != 1 {
+		t.Errorf("error = %v; want the write failure reported once", err)
+	}
+}
+
+func TestExecuteWithFailuresOnly(t *testing.T) {
+	for _, tt := range []struct {
+		name, script, want string
+	}{
+		{"headers", "# passing\n\necho ok\n# failing\n\nexec false\n", "# failing\n> exec false\n"},
+		{"no headers", "echo ok\nexec false\n", "> echo ok\n[stdout]\nok\n> exec false\n"},
+	} {
+		res := runScript(t, t.Context(), testEngine(), nil, nil, tt.script, ExecuteOptions{FailuresOnly: true})
+		if res.Err == nil {
+			t.Fatalf("%s: executed without error", tt.name)
+		}
+		if res.Transcript != tt.want {
+			t.Errorf("%s: transcript = %q; want %q", tt.name, res.Transcript, tt.want)
+		}
+	}
+}
+
+func TestExecutionSummary(t *testing.T) {
+	opts := ExecuteOptions{}
+	res := runScript(t, t.Context(), testEngine(), nil, nil, "# section\n\n[GOOS:plan9] echo never\n", opts)
+	if res.Err != nil || !res.Skipped || res.Stopped {
+		t.Errorf("all-skipped: %+v err=%v; want skipped", res, res.Err)
+	}
+
+	res = runScript(t, t.Context(), testEngine(), nil, nil, "[GOOS:plan9] echo never\necho always\n", opts)
+	if res.Err != nil || res.Skipped || res.Stopped {
+		t.Errorf("mixed: %+v err=%v; want not skipped", res, res.Err)
+	}
+
+	res = runScript(t, t.Context(), testEngine(), nil, nil, "stop 'finished early'\necho unreachable\n", opts)
+	if res.Err != nil || res.Skipped || !res.Stopped || res.Reason != "finished early" {
+		t.Errorf("stop: %+v err=%v; want stopped with the reason", res, res.Err)
+	}
+
+	res = runScript(t, t.Context(), testEngine(), nil, nil, "", opts)
+	if res.Err != nil || res.Skipped || res.Stopped {
+		t.Errorf("empty: %+v err=%v; want plain pass", res, res.Err)
 	}
 }
 

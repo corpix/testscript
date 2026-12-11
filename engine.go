@@ -273,9 +273,12 @@ func (e *Engine) ExecuteWith(s *State, file string, script *bufio.Reader, opts E
 	}
 	endSection := func(ok bool) error {
 		if s.logErr != nil {
-			// A transcript write failed: the writer must learn that the
-			// execution it followed did not render completely.
-			return s.logErr
+			// A transcript write failed: report it once, discard what could
+			// not be rendered, and stop writing for the rest of the run.
+			err := s.logErr
+			s.logErr = nil
+			s.log.Reset()
+			return err
 		}
 		if ok && (opts.FailuresOnly || opts.quietSections) {
 			s.log.Reset()
