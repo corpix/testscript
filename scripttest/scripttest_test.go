@@ -134,7 +134,7 @@ func TestAll(t *testing.T) {
 	engine := scripttest.NewEngine()
 	engine.Quiet = !testing.Verbose()
 	env := os.Environ()
-	scripttest.Test(t, ctx, engine, env, "testdata/*.txt")
+	scripttest.Test(t, ctx, engine, env, "testdata/*.txtar")
 }
 
 // TestNegatedSkipStopsTheScript pins that the skip outcome is terminal: under
