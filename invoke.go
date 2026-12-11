@@ -524,7 +524,7 @@ func (e *Engine) runBackground(inv *Invocation, impl Cmd, st *stmt) Result {
 		// independent operation under a different name.
 		reserved, err := inv.scope.reserve(st.opName, st.want, inv)
 		if err != nil {
-			return Result{Err: st.locate(internal(err))}
+			return Result{Err: inv.fail(err)}
 		}
 		op = reserved
 		inv.operation = op
