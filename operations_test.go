@@ -1632,6 +1632,130 @@ func TestPanickingBackgroundTaskIsReported(t *testing.T) {
 	}
 }
 
+// TestFailedForwardKeepsTheReservation pins that a forward whose nested
+// command fails does not release the reserving statement's operation: the
+// delegating command can retry the forward or fall back to its own task.
+func TestFailedForwardKeepsTheReservation(t *testing.T) {
+	h := newOperationHarness(t)
+	mustRegister(t, h, "worker", testscript.Command(
+		testscript.CmdUsage{Summary: "run in the background until canceled", Async: true},
+		func(inv *testscript.Invocation) (testscript.Task, error) {
+			return func(ctx context.Context) (string, string, error) {
+				<-ctx.Done()
+				return "", "", ctx.Err()
+			}, nil
+		}))
+	mustRegister(t, h, "failing", testscript.Command(
+		testscript.CmdUsage{Summary: "fail inside Run", Async: true},
+		func(*testscript.Invocation) (testscript.Task, error) {
+			return nil, errors.New("no work")
+		}))
+
+	// A retry after a failed forward is legitimate.
+	mustRegister(t, h, "retryforward", testscript.Command(
+		testscript.CmdUsage{Summary: "forward, then retry once", Delegates: true},
+		func(inv *testscript.Invocation) (testscript.Task, error) {
+			res := inv.Invoke(testscript.Call{Name: "failing", Background: inv.Background, OperationName: inv.OperationName})
+			if res.Err == nil {
+				return nil, res.Err
+			}
+			return nil, inv.Invoke(testscript.Call{Name: "worker", Background: inv.Background, OperationName: inv.OperationName}).Err
+		}))
+	h.run(t, "retryforward &op\nprobe op\ncancel op\nwait op\nprobe op\n")
+	if want := []string{"running op", "unknown op"}; strings.Join(h.log, "|") != strings.Join(want, "|") {
+		t.Errorf("retry log = %q; want the probe to see exactly one worker behind the retried forward", h.log)
+	}
+
+	// A handler declaring both capabilities falls back to its own task.
+	h = newOperationHarness(t)
+	mustRegister(t, h, "worker", testscript.Command(
+		testscript.CmdUsage{Summary: "run in the background until canceled", Async: true},
+		func(inv *testscript.Invocation) (testscript.Task, error) {
+			return func(ctx context.Context) (string, string, error) {
+				<-ctx.Done()
+				return "", "", ctx.Err()
+			}, nil
+		}))
+	mustRegister(t, h, "failing", testscript.Command(
+		testscript.CmdUsage{Summary: "fail inside Run", Async: true},
+		func(*testscript.Invocation) (testscript.Task, error) {
+			return nil, errors.New("no work")
+		}))
+	mustRegister(t, h, "fallbackforward", testscript.Command(
+		testscript.CmdUsage{Summary: "forward, then fall back to its own worker", Async: true, Delegates: true},
+		func(inv *testscript.Invocation) (testscript.Task, error) {
+			res := inv.Invoke(testscript.Call{Name: "failing", Background: inv.Background, OperationName: inv.OperationName})
+			if res.Err == nil {
+				return nil, res.Err
+			}
+			return func(ctx context.Context) (string, string, error) {
+				<-ctx.Done()
+				return "", "", ctx.Err()
+			}, nil
+		}))
+	h.run(t, "fallbackforward &op\nprobe op\ncancel op\nwait op\nprobe op\n")
+	if want := []string{"running op", "unknown op"}; strings.Join(h.log, "|") != strings.Join(want, "|") {
+		t.Errorf("fallback log = %q; want the probe to see the handler's own worker behind the reservation", h.log)
+	}
+}
+
+// TestDelegationContractMatrix pins what the declared capabilities permit:
+// forwarding requires Delegates, starting a task in the background requires
+// Async, and a Delegates command may do nothing in the foreground.
+func TestDelegationContractMatrix(t *testing.T) {
+	worker := testscript.Command(
+		testscript.CmdUsage{Summary: "run in the background until canceled", Async: true},
+		func(inv *testscript.Invocation) (testscript.Task, error) {
+			return func(ctx context.Context) (string, string, error) {
+				<-ctx.Done()
+				return "", "", ctx.Err()
+			}, nil
+		})
+	failing := testscript.Command(
+		testscript.CmdUsage{Summary: "fail inside Run", Async: true},
+		func(*testscript.Invocation) (testscript.Task, error) {
+			return nil, errors.New("no work")
+		})
+	ownTask := func(ctx context.Context) (string, string, error) { return "", "", ctx.Err() }
+
+	// Async without Delegates: a background forward is rejected.
+	h := newOperationHarness(t)
+	mustRegister(t, h, "worker", worker)
+	mustRegister(t, h, "asyncforward", testscript.Command(
+		testscript.CmdUsage{Summary: "forward without declaring it", Async: true},
+		func(inv *testscript.Invocation) (testscript.Task, error) {
+			return nil, inv.Invoke(testscript.Call{Name: "worker", Background: inv.Background, OperationName: inv.OperationName}).Err
+		}))
+	err := h.runErr(t, "asyncforward &op\n")
+	if !strings.Contains(err.Error(), "does not declare background delegation") {
+		t.Fatalf("error = %v; want the undeclared forward rejected", err)
+	}
+
+	// Delegates without Async: a background task of its own is rejected.
+	h = newOperationHarness(t)
+	mustRegister(t, h, "failing", failing)
+	mustRegister(t, h, "delegatesown", testscript.Command(
+		testscript.CmdUsage{Summary: "forward, then start its own task", Delegates: true},
+		func(inv *testscript.Invocation) (testscript.Task, error) {
+			res := inv.Invoke(testscript.Call{Name: "failing", Background: inv.Background, OperationName: inv.OperationName})
+			if res.Err == nil {
+				return nil, res.Err
+			}
+			return ownTask, nil
+		}))
+	err = h.runErr(t, "delegatesown &op\n")
+	if !strings.Contains(err.Error(), "command cannot be run in background") {
+		t.Fatalf("error = %v; want the undeclared own task rejected", err)
+	}
+
+	// A pure modifier may do nothing in the foreground: it is silent.
+	h = newOperationHarness(t)
+	mustRegister(t, h, "noop", testscript.Command(
+		testscript.CmdUsage{Summary: "do nothing in the foreground", Delegates: true},
+		func(*testscript.Invocation) (testscript.Task, error) { return nil, nil }))
+	h.run(t, "noop\nprobe nothing\n")
+}
+
 // TestReservedOperationLifecycle pins the reservation lifecycle: a renamed
 // forward is rejected, a reserved operation fails waits instead of
 // deadlocking, canceling a reserved operation frees the name, and a

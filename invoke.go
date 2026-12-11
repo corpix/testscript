@@ -553,18 +553,31 @@ func (e *Engine) runBackground(inv *Invocation, impl Cmd, st *stmt) Result {
 	// The command binds the operation's context: scope disposal, lineage
 	// cancellation, cancel requests, and the effective deadline reach it.
 	inv.ctx = op.ctx
-	// A panic through Run unwinds without reaching the decision below:
-	// release the reservation on the way out, then let the panic continue.
+	// A panic through Run unwinds without reaching the decision below. A
+	// forwarded reservation is not released here: it belongs to the
+	// reserving statement, whose runBackground releases it if the outcome
+	// propagates, while a recovering handler may retry the forward or fall
+	// back to its own task.
 	defer func() {
-		if op.pending() {
+		if !continueReserved && op.pending() {
 			op.release()
 		}
 	}()
 
+	// A failed forward keeps the reserving statement's reservation: the
+	// delegating command may retry, fall back, or propagate — propagation
+	// releases it in the statement's own runBackground. Releasing here would
+	// break both retry and fallback.
+	releaseIfOwned := func() {
+		if !continueReserved {
+			op.release()
+		}
+	}
+
 	task, runErr := impl.Run(inv)
 	if task == nil {
 		if runErr != nil {
-			op.release()
+			releaseIfOwned()
 			return Result{Err: evaluateLogged(inv, runErr)}
 		}
 		if !op.startedAt.IsZero() {
@@ -572,7 +585,7 @@ func (e *Engine) runBackground(inv *Invocation, impl Cmd, st *stmt) Result {
 			// satisfied by exactly that one operation.
 			return Result{}
 		}
-		op.release()
+		releaseIfOwned()
 		if inv.forwardedBackground {
 			// The nested call failed and the command hid the failure: the
 			// background intent would silently do nothing.
@@ -581,7 +594,7 @@ func (e *Engine) runBackground(inv *Invocation, impl Cmd, st *stmt) Result {
 		return Result{Err: inv.fail(internal(errors.New("internal error: async command returned no task")))}
 	}
 	if runErr != nil {
-		op.release()
+		releaseIfOwned()
 		return Result{Err: evaluateLogged(inv, runErr)}
 	}
 	if !op.pending() {
@@ -590,7 +603,7 @@ func (e *Engine) runBackground(inv *Invocation, impl Cmd, st *stmt) Result {
 		return Result{Err: inv.fail(internal(errors.New("delegating command started its own operation")))}
 	}
 	if !impl.Usage().Async {
-		op.release()
+		releaseIfOwned()
 		return Result{Err: inv.fail(internal(errors.New("command cannot be run in background")))}
 	}
 
@@ -598,7 +611,7 @@ func (e *Engine) runBackground(inv *Invocation, impl Cmd, st *stmt) Result {
 	// down during Run must not leave behind an operation the disposal would
 	// neither cancel nor report.
 	if err := inv.scope.live(); err != nil {
-		op.release()
+		releaseIfOwned()
 		return Result{Err: inv.fail(internal(err))}
 	}
 	if err := op.start(task); err != nil {
