@@ -373,7 +373,7 @@ func (e *Engine) dispatch(s *State, st *stmt, f *frame) Result {
 	}
 	switch {
 	case st.text != "":
-		s.Logf("> %s\n", st.text)
+		s.Logf("> %s\n", strings.TrimLeft(st.text, " \t"))
 	case st.name != "":
 		s.Logf("> %s\n", strings.TrimSpace(st.name+" "+quoteArgs(argTexts(st.args))))
 	}

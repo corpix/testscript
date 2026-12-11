@@ -272,7 +272,12 @@ func (e *Engine) ExecuteWith(s *State, file string, script *bufio.Reader, opts E
 		s.logWriter = log
 	}
 	endSection := func(ok bool) error {
-		if ok && (opts.FailuresOnly || opts.quietSections || s.logWriter != nil) {
+		if s.logErr != nil {
+			// A transcript write failed: the writer must learn that the
+			// execution it followed did not render completely.
+			return s.logErr
+		}
+		if ok && (opts.FailuresOnly || opts.quietSections) {
 			s.log.Reset()
 			return nil
 		}
@@ -296,9 +301,7 @@ func (e *Engine) ExecuteWith(s *State, file string, script *bufio.Reader, opts E
 		}
 	}()
 	if s.logWriter != nil {
-		if err := s.flushLog(log); err != nil {
-			return out, lineErr(err)
-		}
+		s.logErr = s.flushLog(log)
 	}
 
 	for {
@@ -387,9 +390,6 @@ func (e *Engine) ExecuteWith(s *State, file string, script *bufio.Reader, opts E
 				break
 			}
 			return out, err
-		}
-		if s.logErr != nil {
-			return out, nil // the deferred flush reports the writer error
 		}
 	}
 

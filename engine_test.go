@@ -145,6 +145,24 @@ func TestTranscriptEmptySection(t *testing.T) {
 	}
 }
 
+type closedLog struct{}
+
+func (closedLog) Write([]byte) (int, error) { return 0, io.ErrClosedPipe }
+
+func TestTranscriptWriteErrorPreservesAssertion(t *testing.T) {
+	state, err := NewState(t.Context(), t.TempDir(), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer state.CloseAndWait(io.Discard)
+	_, err = testEngine().ExecuteWith(state, "script", bufio.NewReader(strings.NewReader(
+		"echo ok\nstdout '^different$'\n",
+	)), ExecuteOptions{Log: closedLog{}})
+	if !errors.Is(err, io.ErrClosedPipe) || !errors.Is(err, ErrAssertion) {
+		t.Fatalf("expected transcript error and assertion failure, got %v", err)
+	}
+}
+
 func TestConditionGuards(t *testing.T) {
 	script := "[GOOS:plan9] echo never\n[!GOOS:plan9] echo always\n"
 	want := "> [GOOS:plan9] echo never\n[condition not met]\n> [!GOOS:plan9] echo always\n[stdout]\nalways\n"

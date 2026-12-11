@@ -80,7 +80,16 @@ func TestBlockRunsZeroOneManyTimes(t *testing.T) {
 	mustRegister(t, h, "once", &blockRecorder{h: h, times: 1})
 	mustRegister(t, h, "thrice", &blockRecorder{h: h, times: 3})
 
-	h.run(t, "zero do\nact\nend\nonce do\nact\nend\nthrice do\nact\nend\n")
+	transcript := h.run(t, "zero do\n    act\nend\nonce do\n    act\nend\nthrice do\n    act\nend\n")
+	var indented int
+	for line := range strings.SplitSeq(transcript, "\n") {
+		if line == "  > act" {
+			indented++
+		}
+	}
+	if indented != 4 {
+		t.Errorf("want four statements indented by dispatch depth:\n%s", transcript)
+	}
 	want := []string{
 		"blocky  empty=false", // zero: the block is supplied but never executed
 		"blocky  empty=false", "act",
