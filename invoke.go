@@ -248,7 +248,7 @@ func (inv *Invocation) Invoke(call Call) Result {
 	if call.Background {
 		inv.forwardedBackground = true
 	}
-	if call.Background && inv.operation != nil && inv.operation.state != opReserved {
+	if call.Background && inv.operation != nil && !inv.operation.pending() {
 		// The statement's reserved operation is already running: another
 		// background call would start a second one.
 		if f.cancel != nil {
@@ -502,19 +502,6 @@ func (inv *Invocation) run(impl Cmd) Result {
 //     and a delegating command that hid the failure is rejected.
 //
 // Initiation is synchronous in the calling goroutine.
-// runBackground starts a background command. The statement's operation was
-// reserved before the command ran — its name is already claimed in the
-// scope — and one of three things happens here, all decided after the
-// command's Run returns:
-//
-//   - the command produced a task: the reserved operation is started with
-//     it, under a context derived from the initiating invocation;
-//   - a delegated forward already started it: the delegating command must
-//     not contribute work of its own, and the reservation is satisfied;
-//   - the command failed or produced nothing: the reservation is released,
-//     and a delegating command that hid the failure is rejected.
-//
-// Initiation is synchronous in the calling goroutine.
 func (e *Engine) runBackground(inv *Invocation, impl Cmd, st *stmt) Result {
 	op := inv.operation
 	continueReserved := false
@@ -524,11 +511,11 @@ func (e *Engine) runBackground(inv *Invocation, impl Cmd, st *stmt) Result {
 		// collides, and a renamed forward is rejected.
 		if inv.delegated {
 			if st.opName != "" && st.opName != op.name {
-				return Result{Err: st.locate(internal(fmt.Errorf("a delegated background call must keep the operation name %q", op.name)))}
+				return Result{Err: inv.fail(internal(fmt.Errorf("a delegated background call must keep the operation name %q", op.name)))}
 			}
 			continueReserved = true
 		} else if st.opName == op.name {
-			return Result{Err: st.locate(internal(fmt.Errorf("operation name %q is already reserved by the enclosing background statement", st.opName)))}
+			return Result{Err: inv.fail(internal(fmt.Errorf("operation name %q is already reserved by the enclosing background statement", st.opName)))}
 		}
 	}
 	if !continueReserved {
@@ -551,6 +538,13 @@ func (e *Engine) runBackground(inv *Invocation, impl Cmd, st *stmt) Result {
 	// The command binds the operation's context: scope disposal, lineage
 	// cancellation, cancel requests, and the effective deadline reach it.
 	inv.ctx = op.ctx
+	// A panic through Run unwinds without reaching the decision below:
+	// release the reservation on the way out, then let the panic continue.
+	defer func() {
+		if op.pending() {
+			op.release()
+		}
+	}()
 
 	task, runErr := impl.Run(inv)
 	if task == nil {

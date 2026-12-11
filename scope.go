@@ -64,6 +64,11 @@ type Scope struct {
 
 	cleanups []func(context.Context) error
 
+	// cleanupsRun marks that the registered cleanups have run: a failed
+	// disposal does not run them, and later teardown attempts do not
+	// repeat them.
+	cleanupsRun bool
+
 	// operations started in this scope, in start order; named operations are
 	// also registered in byName until they are collected
 	ops    []*Operation
@@ -75,9 +80,9 @@ type Scope struct {
 	closing  bool
 	disposed bool
 
-	// closingChildren are scopes opened inside this one, in creation order.
-	// Each detaches itself when its disposal completes; the drain visits
-	// only those whose disposal has begun, and reports the rest.
+	// closingChildren are child scopes whose disposal failed and that stay
+	// registered for the retry; each detaches itself when its disposal
+	// completes.
 	closingChildren []*Scope
 }
 
@@ -140,12 +145,11 @@ func (inv *Invocation) InScope(fn func(*Scope) error) (err error) {
 // still run.
 //
 // If an owned operation does not stop within the bound, or a child scope is
-// still closing after the drain — or its disposal has not begun, its body
-// still running — the scope stays closing: its cleanups are not run — a live
-// operation may still be using the resources they would release — and
-// finalize reports a terminal failure naming what is stuck or still open.
-// Teardown is retryable: it resumes once the operations terminate and open
-// scopes dispose themselves, and completes only when every cleanup has run.
+// still closing after the drain, the scope stays closing: its cleanups are
+// not run — a live operation may still be using the resources they would
+// release — and finalize reports a terminal failure naming what is stuck.
+// Teardown is retryable: it resumes once the operations terminate, and
+// completes only when every cleanup has run.
 func (s *Scope) finalize(deadline time.Time) error {
 	s.closing = true
 
@@ -225,11 +229,18 @@ func (s *Scope) finalize(deadline time.Time) error {
 	// The parent's drain loop splices this scope out of its closing list on
 	// success; on a stuck failure the scope stays registered for the retry.
 
+	// Cleanups run exactly once across the teardown's attempts: a failed
+	// disposal (stuck operations) does not run them, and a later attempt
+	// does not repeat ones that already ran.
+	if s.cleanupsRun {
+		return joinErr(opErr, childErr)
+	}
 	ctx := context.WithoutCancel(s.ctx)
 	var cleanupErr error
 	for i := len(s.cleanups) - 1; i >= 0; i-- {
 		cleanupErr = joinErr(cleanupErr, runCleanup(ctx, s.cleanups[i]))
 	}
+	s.cleanupsRun = true
 	// Completed disposal releases the lineage watchers and detaches this
 	// scope from its parent's closing list. The watchers are already gated
 	// on the disposal: the cause they would record belongs to the walk.
@@ -410,8 +421,15 @@ func (s *Scope) Invoke(call Call) Result {
 	// The opening statement's pending operation travels with nested
 	// invocations: a background call made inside the scope continues it
 	// and marks the opening invocation as having participated in
-	// background initiation.
+	// background initiation. A forward whose operation was already
+	// started would begin a second one: rejected before anything runs.
 	if s.origin != nil {
+		if call.Background && s.origin.operation != nil && !s.origin.operation.pending() {
+			if f.cancel != nil {
+				f.cancel()
+			}
+			return Result{Err: internal(errors.New("the background intent has already been satisfied"))}
+		}
 		f.operation = s.origin.operation
 		f.delegated = call.Background
 		if call.Background {
@@ -477,10 +495,13 @@ func (s *Scope) reserve(name string, want expectedStatus, inv *Invocation) (*Ope
 			switch op.state {
 			case opReserved:
 				// The state was canceled while the operation was still
-				// reserved: discard it. The registry entry is dropped by
-				// the statement's own release.
+				// reserved: discard it as an already-consumed outcome —
+				// nothing to report at the disposal. The registry entry is
+				// dropped by the statement's own release (which runs on the
+				// executing goroutine).
 				op.state = opDone
 				op.err = context.Canceled
+				op.collected = true
 				close(op.done)
 			default:
 				op.cancel(context.Cause(lineage))

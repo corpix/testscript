@@ -478,6 +478,11 @@ func (inv *Invocation) waitOperations(names []string) error {
 
 	if len(names) == 0 {
 		for _, op := range scope.pendingOps() {
+			if op.pending() {
+				// Reserved: not started, so there is no outcome to join; its
+				// statement still owns the initiation.
+				continue
+			}
 			join(op)
 		}
 	} else {
@@ -485,6 +490,10 @@ func (inv *Invocation) waitOperations(names []string) error {
 			op := scope.lookupOperation(name)
 			if op == nil {
 				evalErrs = joinErr(evalErrs, internal(fmt.Errorf("unknown operation %q", name)))
+				continue
+			}
+			if op.pending() {
+				evalErrs = joinErr(evalErrs, internal(fmt.Errorf("wait for operation %s: it has not been started", strconv.Quote(op.displayName()))))
 				continue
 			}
 			join(op)

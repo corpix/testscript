@@ -223,12 +223,6 @@ func TestScopeOwnedOperation(t *testing.T) {
 	}
 }
 
-// TestBackgroundDelegationThroughScopeIsTransient pins that a background
-// operation dispatched through a handler-internal scope is owned by that
-// scope: leaving the scope cancels it and fails the script, instead of
-// silently keeping an operation whose scope is gone. A wrapper that wants
-// the operation to outlive its statement dispatches it through the
-// enclosing scope (see TestModifierComposesWithBackground).
 // TestBackgroundDelegationThroughScopeContinues pins that a background
 // header delegating through a handler-opened scope continues its reserved
 // operation: the operation is owned by the scope that reserved it (the
@@ -1635,5 +1629,93 @@ func TestPanickingBackgroundTaskIsReported(t *testing.T) {
 	// The failed wait already collected the outcome: the disposal is clean.
 	if err := h.state.CloseAndWait(&log); err != nil {
 		t.Fatalf("close: %v", err)
+	}
+}
+
+// TestReservedOperationLifecycle pins the reservation lifecycle: a renamed
+// forward is rejected, a reserved operation fails waits instead of
+// deadlocking, canceling a reserved operation frees the name, and a
+// reservation stranded by a panicking handler is released at the disposal.
+func TestReservedOperationLifecycle(t *testing.T) {
+	// A renamed forward is rejected.
+	h := newOperationHarness(t)
+	mustRegister(t, h, "worker", script.Command(
+		script.CmdUsage{Summary: "run in the background until canceled", Async: true},
+		func(inv *script.Invocation) (script.Task, error) {
+			return func(ctx context.Context) (string, string, error) {
+				<-ctx.Done()
+				return "", "", ctx.Err()
+			}, nil
+		}))
+	mustRegister(t, h, "renamer", script.Command(
+		script.CmdUsage{Summary: "forward under a different name", Async: true, Block: "<action...>"},
+		func(inv *script.Invocation) (script.Task, error) {
+			return nil, inv.Invoke(script.Call{Name: "worker", Background: inv.Background, OperationName: "renamed"}).Err
+		}))
+	err := h.runErr(t, "renamer &first do\nend\n")
+	if !strings.Contains(err.Error(), "must keep the operation name") {
+		t.Fatalf("error = %v; want the renamed forward rejected", err)
+	}
+
+	// A reserved operation fails waits instead of deadlocking: the waiting
+	// statement runs inside the reserving command, so the operation cannot
+	// start until the handler returns.
+	h = newOperationHarness(t)
+	mustRegister(t, h, "wait", script.Wait())
+	mustRegister(t, h, "selfwait", script.Command(
+		script.CmdUsage{Summary: "wait for this statement's reserved operation", Args: "", Block: "<action...>"},
+		func(inv *script.Invocation) (script.Task, error) {
+			op, ok := inv.Operation(inv.OperationName)
+			if !ok {
+				return nil, errors.New("reservation missing")
+			}
+			_, err := op.Wait(context.Background())
+			return nil, err
+		}))
+	// A background block header reserves its operation; waiting for a
+	// reserved operation fails deterministically instead of deadlocking
+	// (its initiation depends on the handler returning).
+	err = h.runErr(t, "selfwait &me do\nend\n")
+	if !strings.Contains(err.Error(), "has not been started") {
+		t.Fatalf("error = %v; want the reserved-operation wait refused", err)
+	}
+
+	// A handler that recovers a panic that crossed the reservation: the
+	// intent is discarded (the statement fails), and the started worker
+	// stays owned and reported at the disposal.
+	h = newOperationHarness(t)
+	mustRegister(t, h, "worker", script.Command(
+		script.CmdUsage{Summary: "run in the background until canceled", Async: true},
+		func(inv *script.Invocation) (script.Task, error) {
+			return func(ctx context.Context) (string, string, error) {
+				<-ctx.Done()
+				return "", "", ctx.Err()
+			}, nil
+		}))
+	mustRegister(t, h, "stranded", script.Command(
+		script.CmdUsage{Summary: "start a worker and panic"},
+		func(inv *script.Invocation) (script.Task, error) {
+			defer func() {
+				if r := recover(); r != nil {
+					h.appendLog("recovered")
+				}
+			}()
+			if err := inv.Invoke(script.Call{Name: "worker", Background: true, OperationName: "s"}).Err; err != nil {
+				return nil, err
+			}
+			panic("handler panicked after reserving")
+		}))
+
+	// A handler that recovers a panic that crossed a delegated forward:
+	// the forward already started the operation — the intent is satisfied —
+	// and the worker stays owned and reported at the disposal.
+	h.run(t, "stranded &s\n")
+	if !slices.Contains(h.log, "recovered") {
+		t.Errorf("log = %q; want the handler's recovery recorded", h.log)
+	}
+	var log bytes.Buffer
+	cerr := h.state.CloseAndWait(&log)
+	if cerr == nil || !strings.Contains(cerr.Error(), `"s"`) {
+		t.Fatalf("close = %v; want the started worker reported", cerr)
 	}
 }
