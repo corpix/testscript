@@ -1,5 +1,5 @@
 {
-  description = "rsc.io/script development harness";
+  description = "testscript development harness";
 
   inputs.omnixiah.url = "tarball+https://git.tatikoma.dev/omnixiah/omnixiah/archive/master.tar.gz";
 
