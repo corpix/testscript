@@ -124,4 +124,17 @@
 //
 // A nested invocation that forwards background intent ([Call.Background])
 // registers exactly one operation: the one its nested command starts.
+//
+// A block command takes a parsed body: a script statement whose final
+// unquoted argument is `do` opens one, closed by a matching `end`. The
+// handler finds the body through [Invocation.Block] and executes it — zero,
+// one, or many times, under whatever context it derives and inside whatever
+// scope it opens — by invoking [Call.Body] through [Invocation.Invoke] or
+// [Scope.Invoke]. Block execution goes through the same dispatcher as every
+// statement: scope-aware resolution, deferred expansion, output capture,
+// classified outcomes, and control flow behave identically inside a block,
+// and statements keep their source locations across repeated execution and
+// delegation. A command's usage declares whether it takes a block; a block
+// supplied to a command that declares none is rejected before the command
+// runs.
 package script
