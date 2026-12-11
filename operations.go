@@ -347,10 +347,13 @@ func deriveContext(parent context.Context) (context.Context, func(error)) {
 	}
 	exec, cancel := context.WithCancelCause(ctx)
 	cause := func(cause error) {
+		// Cancel before releasing the deadline: the other way around the
+		// deadline layer cancels first and the cause degrades to
+		// context.Canceled.
+		cancel(cause)
 		if releaseDeadline != nil {
 			releaseDeadline()
 		}
-		cancel(cause)
 	}
 	return exec, cause
 }
