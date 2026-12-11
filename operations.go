@@ -309,6 +309,16 @@ func (op *Operation) pending() bool {
 	return op.state == opReserved
 }
 
+// started reports whether the operation's task has been initiated. A
+// reservation that was discarded — released, canceled, or dropped by its
+// lineage — reports false, so a delegated forward can tell a started
+// operation from a reservation that is no longer outstanding.
+func (op *Operation) started() bool {
+	op.mu.Lock()
+	defer op.mu.Unlock()
+	return !op.startedAt.IsZero()
+}
+
 // start initiates the reserved operation: the task runs under the operation
 // context — refined by the delegated forward that continued it, or derived
 // from the reserving invocation — bounded by the scope lineage.

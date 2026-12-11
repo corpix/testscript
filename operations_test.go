@@ -29,6 +29,10 @@ type workerCmd struct {
 	h *harness
 }
 
+// refinedKey marks a forward's derivation, so a fallback task can prove it
+// does not run under the failed attempt's context.
+type refinedKey struct{}
+
 func (m *workerCmd) Usage() *testscript.CmdUsage {
 	return &testscript.CmdUsage{Summary: "start a background worker", Async: true}
 }
@@ -1754,6 +1758,82 @@ func TestDelegationContractMatrix(t *testing.T) {
 		testscript.CmdUsage{Summary: "do nothing in the foreground", Delegates: true},
 		func(*testscript.Invocation) (testscript.Task, error) { return nil, nil }))
 	h.run(t, "noop\nprobe nothing\n")
+}
+
+// TestRefineRestoresAfterFailedForward pins that a failed forward's
+// derivation does not contaminate the fallback task: the fallback runs under
+// the reservation's own context, and the refinement is released.
+func TestRefineRestoresAfterFailedForward(t *testing.T) {
+	h := newOperationHarness(t)
+	mustRegister(t, h, "worker", testscript.Command(
+		testscript.CmdUsage{Summary: "run in the background until canceled", Async: true},
+		func(inv *testscript.Invocation) (testscript.Task, error) {
+			return func(ctx context.Context) (string, string, error) {
+				if ctx.Value(refinedKey{}) != nil {
+					return "", "", errors.New("the fallback inherited the failed forward's context")
+				}
+				<-ctx.Done()
+				return "", "", ctx.Err()
+			}, nil
+		}))
+	mustRegister(t, h, "failing", testscript.Command(
+		testscript.CmdUsage{Summary: "require the derivation, then fail", Async: true},
+		func(inv *testscript.Invocation) (testscript.Task, error) {
+			if inv.Context().Value(refinedKey{}) == nil {
+				return nil, errors.New("the forward did not receive the derivation")
+			}
+			return nil, errors.New("no work")
+		}))
+	mustRegister(t, h, "fallbackforward", testscript.Command(
+		testscript.CmdUsage{Summary: "forward under a derivation, then fall back", Async: true, Delegates: true},
+		func(inv *testscript.Invocation) (testscript.Task, error) {
+			res := inv.Invoke(testscript.Call{
+				Name:          "failing",
+				Background:    inv.Background,
+				OperationName: inv.OperationName,
+				Derive: func(parent context.Context) (context.Context, context.CancelFunc) {
+					return context.WithValue(parent, refinedKey{}, "refined"), func() {}
+				},
+			})
+			if res.Err == nil {
+				return nil, res.Err
+			}
+			return func(ctx context.Context) (string, string, error) {
+				<-ctx.Done()
+				return "", "", ctx.Err()
+			}, nil
+		}))
+	h.run(t, "fallbackforward &op\nprobe op\ncancel op\nwait op\nprobe op\n")
+	if want := []string{"running op", "unknown op"}; strings.Join(h.log, "|") != strings.Join(want, "|") {
+		t.Errorf("log = %q; want the fallback worker behind the reservation", h.log)
+	}
+}
+
+// TestCanceledReservationAllowsFreshForward pins that a handler may discard
+// its reservation with an explicit cancel and satisfy the intent with a
+// fresh forward: a discarded reservation is not a started operation.
+func TestCanceledReservationAllowsFreshForward(t *testing.T) {
+	h := newOperationHarness(t)
+	mustRegister(t, h, "worker", testscript.Command(
+		testscript.CmdUsage{Summary: "run in the background until canceled", Async: true},
+		func(inv *testscript.Invocation) (testscript.Task, error) {
+			return func(ctx context.Context) (string, string, error) {
+				<-ctx.Done()
+				return "", "", ctx.Err()
+			}, nil
+		}))
+	mustRegister(t, h, "restart", testscript.Command(
+		testscript.CmdUsage{Summary: "discard the reservation, then forward fresh", Delegates: true},
+		func(inv *testscript.Invocation) (testscript.Task, error) {
+			if op, ok := inv.Operation(inv.OperationName); ok {
+				op.Cancel()
+			}
+			return nil, inv.Invoke(testscript.Call{Name: "worker", Background: inv.Background, OperationName: inv.OperationName}).Err
+		}))
+	h.run(t, "restart &op\nprobe op\ncancel op\nwait op\nprobe op\n")
+	if want := []string{"running op", "unknown op"}; strings.Join(h.log, "|") != strings.Join(want, "|") {
+		t.Errorf("log = %q; want exactly one worker behind the fresh forward", h.log)
+	}
 }
 
 // TestReservedOperationLifecycle pins the reservation lifecycle: a renamed

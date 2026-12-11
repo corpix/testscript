@@ -427,7 +427,7 @@ func (s *Scope) Invoke(call Call) Result {
 	// background initiation. A forward whose operation was already
 	// started would begin a second one: rejected before anything runs.
 	if s.origin != nil {
-		if call.Background && s.origin.operation != nil && !s.origin.operation.pending() {
+		if call.Background && s.origin.operation != nil && s.origin.operation.started() {
 			if f.cancel != nil {
 				f.cancel()
 			}

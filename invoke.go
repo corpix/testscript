@@ -254,9 +254,12 @@ func (inv *Invocation) Invoke(call Call) Result {
 	if call.Background {
 		inv.forwardedBackground = true
 	}
-	if call.Background && inv.operation != nil && !inv.operation.pending() {
-		// The statement's reserved operation is already running: another
-		// background call would start a second one.
+	if call.Background && inv.operation != nil && inv.operation.started() {
+		// The statement's reserved operation has already been started by a
+		// forward: another background call would start a second one. A
+		// pending reservation is continued, and a discarded one may be
+		// replaced by a retry forward reserving fresh under the released
+		// name.
 		if f.cancel != nil {
 			f.cancel()
 		}
@@ -545,10 +548,32 @@ func (e *Engine) runBackground(inv *Invocation, impl Cmd, st *stmt) Result {
 		inv.operation = op
 	} else {
 		// Re-derive the execution context for this initiation: nested
-		// derivations — a modifier's, for example — remain effective.
+		// derivations — a modifier's, for example — remain effective. The
+		// reservation's own context is restored when this initiation ends
+		// without starting the operation, so a retry or a fallback task does
+		// not inherit the failed attempt's derivation, and the refinement's
+		// deadline timer is released. A started initiation keeps the
+		// refinement: the reservation context remains the delegating
+		// handler's execution context until its statement completes, and
+		// any deadline it carries releases itself when it fires.
+		op.mu.Lock()
+		prevCtx, prevCancel := op.ctx, op.cancel
+		op.mu.Unlock()
 		if err := op.refine(inv.ctx); err != nil {
 			return Result{Err: st.locate(internal(err))}
 		}
+		op.mu.Lock()
+		refinedCancel := op.cancel
+		op.mu.Unlock()
+		defer func() {
+			op.mu.Lock()
+			defer op.mu.Unlock()
+			if op.state != opReserved {
+				return
+			}
+			op.ctx, op.cancel = prevCtx, prevCancel
+			refinedCancel(context.Canceled)
+		}()
 	}
 	// The command binds the operation's context: scope disposal, lineage
 	// cancellation, cancel requests, and the effective deadline reach it.
@@ -574,15 +599,21 @@ func (e *Engine) runBackground(inv *Invocation, impl Cmd, st *stmt) Result {
 		}
 	}
 
+	// A delegated forward may satisfy the intent with a fresh reservation
+	// after the statement's own was discarded; the counter makes that
+	// initiation visible here without a second bookkeeping path.
+	forwardStarts := inv.State.forwardStarts
+
 	task, runErr := impl.Run(inv)
 	if task == nil {
 		if runErr != nil {
 			releaseIfOwned()
 			return Result{Err: evaluateLogged(inv, runErr)}
 		}
-		if !op.startedAt.IsZero() {
-			// A delegated forward started the operation: the intent is
-			// satisfied by exactly that one operation.
+		if op.started() || inv.State.forwardStarts > forwardStarts {
+			// The intent is satisfied by exactly one started operation: the
+			// one the forward continued, or the fresh one it reserved after
+			// the handler discarded the statement's reservation.
 			return Result{}
 		}
 		releaseIfOwned()
@@ -597,9 +628,10 @@ func (e *Engine) runBackground(inv *Invocation, impl Cmd, st *stmt) Result {
 		releaseIfOwned()
 		return Result{Err: evaluateLogged(inv, runErr)}
 	}
-	if !op.pending() {
+	if op.started() {
 		// A delegated forward already started the operation: the delegating
-		// command must not start another.
+		// command must not start another. A discarded reservation falls
+		// through, and starting a task on it is rejected by start itself.
 		return Result{Err: inv.fail(internal(errors.New("delegating command started its own operation")))}
 	}
 	if !impl.Usage().Async {
@@ -616,6 +648,11 @@ func (e *Engine) runBackground(inv *Invocation, impl Cmd, st *stmt) Result {
 	}
 	if err := op.start(task); err != nil {
 		return Result{Err: inv.fail(err)}
+	}
+	if inv.delegated {
+		// A delegated forward initiated this operation: the statement's
+		// runBackground counts it as satisfying the background intent.
+		inv.State.forwardStarts++
 	}
 	inv.State.Logf("[background %s started]\n", op.displayName())
 	// Clear stdout and stderr, since they no longer correspond to the last
