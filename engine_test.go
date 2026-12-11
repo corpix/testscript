@@ -672,6 +672,7 @@ func TestBackgroundStartClearsBuffers(t *testing.T) {
 	// outcome is reported.
 	closeErr := res.State.CloseAndWait(io.Discard)
 	if closeErr == nil || !strings.Contains(closeErr.Error(), "sleep 60s: context canceled") {
+		t.Logf("DEBUG close = %#v / %v\ntranscript:\n%s", closeErr, closeErr, res.Text())
 		t.Fatalf("close: %v; want sleep 60s: context canceled", closeErr)
 	}
 }
