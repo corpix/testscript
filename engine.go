@@ -233,6 +233,10 @@ func (e *Engine) Execute(s *State, file string, script *bufio.Reader, log io.Wri
 	e.started = true
 	e.mu.Unlock()
 	s.root.engine = e
+	// Teardown is a host transition that happens after Execute returns;
+	// mark the execution active so a premature CloseAndWait is rejected.
+	s.executing = true
+	defer func() { s.executing = false }()
 
 	var sectionStart time.Time
 	// endSection flushes the logs for the current section from s.log to log.

@@ -81,6 +81,10 @@ type Operation struct {
 	// name released.
 	collected bool
 
+	// stopWatch stops the scope-lineage watcher once the operation is
+	// complete.
+	stopWatch func() bool
+
 	// want is the expectation the outcome is evaluated under: the one that
 	// accompanied the background intent, which a delegating chain carries
 	// from the statement that requested the work.
@@ -210,6 +214,9 @@ func (op *Operation) start(task Task) {
 				op.stdout, op.stderr, op.err = "", "", internal(fmt.Errorf("operation panicked: %v\n%s", r, debug.Stack()))
 			}
 			op.cancel(context.Canceled)
+			if op.stopWatch != nil {
+				op.stopWatch()
+			}
 			close(op.done)
 		}()
 		op.stdout, op.stderr, op.err = task(op.ctx)
@@ -289,11 +296,14 @@ func (s *Scope) claimOperation(name string, inv *Invocation) (*Operation, error)
 func (s *Scope) register(op *Operation) {
 	s.ops = append(s.ops, op)
 	if s.lineage != nil {
-		context.AfterFunc(s.lineage, func() {
-			if !s.disposal.Load() && !s.state.root.disposal.Load() {
-				op.cancel(context.Cause(s.lineage))
-			}
+		// Watch the scope's cancellation lineage: cancellation of the
+		// state's base context or of an enclosing scope reaches the running
+		// operation with its cause. The watcher stops when the operation
+		// completes, so live operations bound the cost.
+		stop := context.AfterFunc(s.lineage, func() {
+			op.cancel(context.Cause(s.lineage))
 		})
+		op.stopWatch = stop
 	}
 	if op.name != "" {
 		if s.byName == nil {

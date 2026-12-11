@@ -878,32 +878,33 @@ func TestDisposalInsideLiveCaptureKeepsSinkRouting(t *testing.T) {
 	}
 }
 
-// TestRegisterAfterTeardownIsRejected pins that a handler tearing the
-// execution down during Run cannot leave behind an operation: registering
-// the returned task into the disposed scope is rejected.
-func TestRegisterAfterTeardownIsRejected(t *testing.T) {
+// TestCloseAndWaitDuringExecutionIsRejected pins the host-boundary teardown
+// contract: a handler calling CloseAndWait during active execution is
+// rejected without touching the state, and the real teardown still works.
+func TestCloseAndWaitDuringExecutionIsRejected(t *testing.T) {
 	h := newOperationHarness(t)
-	mustRegister(t, h, "suicidal", script.Command(
-		script.CmdUsage{Summary: "tear the execution down and return a task", Async: true},
+	mustRegister(t, h, "premature", script.Command(
+		script.CmdUsage{Summary: "call CloseAndWait from a handler"},
 		func(inv *script.Invocation) (script.Task, error) {
-			if err := inv.State.CloseAndWait(io.Discard); err != nil {
-				return nil, err
+			if err := inv.State.CloseAndWait(io.Discard); err == nil ||
+				!strings.Contains(err.Error(), "during active execution") {
+				return nil, fmt.Errorf("CloseAndWait = %v; want the active-execution rejection", err)
 			}
+			h.appendLog("rejected")
+			return nil, nil
+		}))
+	mustRegister(t, h, "worker", script.Command(
+		script.CmdUsage{Summary: "run in the background until canceled", Async: true},
+		func(inv *script.Invocation) (script.Task, error) {
 			return func(ctx context.Context) (string, string, error) {
 				<-ctx.Done()
 				return "", "", ctx.Err()
 			}, nil
 		}))
 
-	var log bytes.Buffer
-	err := h.engine.Execute(h.state, "script.txt", bufio.NewReader(strings.NewReader("suicidal &s\n")), &log)
-	if err == nil || !(!strings.Contains(err.Error(), "did not stop") &&
-		(strings.Contains(err.Error(), "scope is closing") || strings.Contains(err.Error(), "scope is disposed"))) {
-		t.Fatalf("execute error = %v; want the registration rejected, not a stuck operation", err)
-	}
-	// The rejection released the claim: the disposal is clean.
-	if err := h.state.CloseAndWait(&log); err != nil {
-		t.Fatalf("close: %v", err)
+	h.run(t, "worker &first\npremature\ncancel first\nwait first\n")
+	if !slices.Contains(h.log, "rejected") {
+		t.Errorf("log = %q; want the rejection recorded", h.log)
 	}
 }
 
@@ -1048,59 +1049,6 @@ func TestStaleInvocationCannotRegisterOperations(t *testing.T) {
 	var log bytes.Buffer
 	if err := h.state.CloseAndWait(&log); err != nil {
 		t.Fatalf("close: %v", err)
-	}
-}
-
-// TestCloseAndWaitInsideOpenScope pins that a disposal begun while a scope's
-// body is still running skips that scope: its cleanups run exactly once, at
-// its own disposal after the body returns — not under live work and again
-// at the deferred disposal.
-func TestCloseAndWaitInsideOpenScope(t *testing.T) {
-	h := newOperationHarness(t)
-	bodyLive := false
-	mustRegister(t, h, "emitter", script.Command(
-		script.CmdUsage{Summary: "run in the background until canceled", Async: true},
-		func(inv *script.Invocation) (script.Task, error) {
-			return func(ctx context.Context) (string, string, error) {
-				<-ctx.Done()
-				return "", "", ctx.Err()
-			}, nil
-		}))
-	mustRegister(t, h, "teardown", script.Command(
-		script.CmdUsage{Summary: "tear the execution down inside an open scope"},
-		func(inv *script.Invocation) (script.Task, error) {
-			return nil, inv.InScope(func(s *script.Scope) error {
-				bodyLive = true
-				defer func() { bodyLive = false }()
-				if err := s.OnCleanup(func(context.Context) error {
-					h.appendLog(fmt.Sprintf("cleanup bodyLive=%v", bodyLive))
-					return nil
-				}); err != nil {
-					return err
-				}
-				if err := s.Invoke(script.Call{Name: "emitter", Background: true, OperationName: "w"}).Err; err != nil {
-					return err
-				}
-				return inv.State.CloseAndWait(io.Discard)
-			})
-		}))
-
-	var log bytes.Buffer
-	// Tearing the execution down inside the script reports the incomplete
-	// disposal: the open scope is named, its operation is canceled by the
-	// scope's own disposal, and the deferred disposal completes cleanly.
-	err := h.engine.Execute(h.state, "script.txt", bufio.NewReader(strings.NewReader("teardown\n")), &log)
-	if err == nil || !strings.Contains(err.Error(), "child scope") || !strings.Contains(err.Error(), "still running") {
-		t.Fatalf("execute error = %v; want the open scope named", err)
-	}
-	if !strings.Contains(err.Error(), "scope is closing") {
-		t.Errorf("execute error = %v; want the operation's disposal cause", err)
-	}
-	if err := h.state.CloseAndWait(&log); err != nil {
-		t.Fatalf("close: %v", err)
-	}
-	if want := "cleanup bodyLive=false"; !slices.Contains(h.log, want) || len(h.log) != 1 {
-		t.Errorf("log = %q; want exactly one cleanup, run after the body returned", h.log)
 	}
 }
 
@@ -1264,35 +1212,6 @@ func TestBlockClaimTransferAndDepth(t *testing.T) {
 	// The body cancels and collects the transferred registration before
 	// reclaiming the name: the collected claim no longer takes it.
 	h.run(t, "delegate worker &a do\ncancel a\nwait a\nworker &a\ncancel a\nwait a\nend\n")
-}
-
-// TestCleanupTearingDownFailsWithoutRecursion pins that a cleanup calling
-// CloseAndWait does not re-enter the disposal: the re-entrant call fails,
-// the cleanup's failure is reported, and the process survives with a clean
-// retry.
-func TestCleanupTearingDownFailsWithoutRecursion(t *testing.T) {
-	h := newOperationHarness(t)
-	mustRegister(t, h, "recur", script.Command(
-		script.CmdUsage{Summary: "scope a cleanup that tears the execution down"},
-		func(inv *script.Invocation) (script.Task, error) {
-			return nil, inv.InScope(func(s *script.Scope) error {
-				return s.OnCleanup(func(context.Context) error {
-					return inv.State.CloseAndWait(io.Discard)
-				})
-			})
-		}))
-
-	var log bytes.Buffer
-	// The cleanup's re-entrant disposal fails, and the failure surfaces at
-	// the statement: the scope still disposes (cleanups ran), reporting the
-	// engine-classified failure.
-	err := h.engine.Execute(h.state, "script.txt", bufio.NewReader(strings.NewReader("recur\n")), &log)
-	if err == nil || !strings.Contains(err.Error(), "already in progress") {
-		t.Fatalf("execute error = %v; want the re-entrant disposal rejected", err)
-	}
-	if err := h.state.CloseAndWait(&log); err != nil {
-		t.Fatalf("close: %v", err)
-	}
 }
 
 // TestCaptureClosedOnPanic pins that a capture closes even when the captured

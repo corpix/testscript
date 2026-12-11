@@ -7,6 +7,7 @@ package script
 import (
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"io/fs"
@@ -31,6 +32,11 @@ type State struct {
 	// state rather than on invocation frames so the bound holds even when a
 	// handler invokes through a frame it retained from an earlier execution.
 	invokeDepth int
+
+	// executing marks that an [Engine.Execute] is running on this state.
+	// Teardown is a host transition that happens after execution returns;
+	// CloseAndWait rejects a call made during it.
+	executing bool
 
 	// root is the root scope of the script execution: the owner of resources
 	// and operations registered at the top level, disposed by CloseAndWait.
@@ -100,27 +106,32 @@ func NewState(ctx context.Context, workdir string, initialEnv []string) (*State,
 	return s, nil
 }
 
-// CloseAndWait tears the script execution down: it cancels the state's
-// context, finalizes the root scope — canceling and joining every background
-// operation, then running the cleanups registered at the top level — and
-// flushes the log. If any operation ended in an unexpected state, or an
-// operation did not stop in time, or a nested scope's disposal has not
-// begun (its body is still running), CloseAndWait returns a non-nil error
-// and the teardown stays retryable: calling it again resumes after stuck
-// operations terminate and open scopes dispose themselves.
+// CloseAndWait tears the script execution down after [Engine.Execute] has
+// returned: it finalizes the root scope — canceling and joining every
+// background operation, then running the cleanups registered at the top
+// level — cancels the state's context, and flushes the log. It must not be
+// called while an execution is active, or from a handler, task, or cleanup:
+// teardown is a host transition, and a scope or operation outlives such a
+// call only through a contract violation.
+//
+// If any operation ended in an unexpected state, or an operation did not
+// stop in time, CloseAndWait returns a non-nil error, cancels the state's
+// context regardless, and the teardown stays retryable: calling it again
+// resumes after stuck operations terminate.
 func (s *State) CloseAndWait(log io.Writer) error {
-	// Mark the disposal begun before canceling: the lineage watchers then
-	// leave the cancellation cause to the disposal walk, which reports the
-	// scope's own closing.
-	s.root.disposal.Store(true)
-	s.cancel()
+	if s.executing {
+		return errors.New("CloseAndWait during active execution")
+	}
 	// The root scope's disposal finalizes every background operation: they
-	// are canceled, joined, and their outcomes evaluated under their own
-	// recorded expectations.
+	// are canceled — with the disposal's own cause, so the report is
+	// deterministic — joined, and their outcomes evaluated under their own
+	// recorded expectations. The state's context is canceled afterwards:
+	// the execution is over either way.
 	var err error
 	if cerr := s.root.finalize(s.shutdownDeadline()); cerr != nil {
 		err = joinErr(err, cerr)
 	}
+	s.cancel()
 	if flushErr := s.flushLog(log); err == nil {
 		err = flushErr
 	}

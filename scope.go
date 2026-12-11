@@ -11,7 +11,6 @@ import (
 	"sort"
 	"strconv"
 	"strings"
-	"sync/atomic"
 	"time"
 )
 
@@ -57,16 +56,6 @@ type Scope struct {
 	// the opening invocation's context: operations deliberately outlive it.
 	lineage       context.Context
 	cancelLineage context.CancelFunc
-
-	// disposal marks that a teardown has been attempted for this scope:
-	// the lineage watchers leave the cancellation cause to the disposal
-	// walk once it has begun, so a disposal reports its own scope closing.
-	disposal atomic.Bool
-
-	// finalizing marks that this scope's finalize is on the stack, so a
-	// re-entrant finalize — a cleanup tearing the execution down — fails
-	// instead of recursing.
-	finalizing atomic.Bool
 
 	// origin is the invocation that opened the scope. It is used only to
 	// account background intent delegated through [Scope.Invoke]: the
@@ -158,14 +147,6 @@ func (inv *Invocation) InScope(fn func(*Scope) error) (err error) {
 // Teardown is retryable: it resumes once the operations terminate and open
 // scopes dispose themselves, and completes only when every cleanup has run.
 func (s *Scope) finalize(deadline time.Time) error {
-	// finalize is non-reentrant: a cleanup that tears the execution down
-	// would otherwise re-enter this disposal and recurse. The re-entrant
-	// call fails, and the cleanup records the failure like any other.
-	if !s.finalizing.CompareAndSwap(false, true) {
-		return internal(errors.New("scope disposal is already in progress"))
-	}
-	defer s.finalizing.Store(false)
-	s.disposal.Store(true)
 	s.closing = true
 
 	// The scope's own operations are the closest resources: they are
@@ -218,30 +199,20 @@ func (s *Scope) finalize(deadline time.Time) error {
 			strings.Join(stuck, ", "), time.Since(deadline), len(s.cleanups))))
 	}
 
-	// Children detach themselves from this list when their disposal
-	// completes; a stuck child stays registered for the retry. A child
-	// whose disposal has not begun is skipped — its body may still be
-	// running, and finalizing it here would run its cleanups under live
-	// work and again at its own disposal — but it is reported: the caller's
-	// disposal did not complete. A closing child's failure does not stop
-	// the drain: this scope's own operations have already been asked to
-	// stop and joined.
+	// Every child in this list has begun its own disposal — scopes whose
+	// bodies are still running were disposed by their own InScope before
+	// Execute returned. A stuck child stays registered for the retry, and
+	// its failure does not stop the drain: this scope's own operations have
+	// already been asked to stop and joined.
 	var childErr error
 	for i := len(s.closingChildren) - 1; i >= 0; i-- {
-		child := s.closingChildren[i]
-		if !child.closing {
-			childErr = joinErr(childErr, internal(fmt.Errorf("child scope (opened at %s:%d) is still running",
-				child.file, child.line)))
-			continue
-		}
-		if err := child.finalize(deadline); err != nil {
+		if err := s.closingChildren[i].finalize(deadline); err != nil {
 			childErr = joinErr(childErr, err)
 		}
 	}
 	if len(s.closingChildren) > 0 {
-		// A child is still stuck, or its disposal has not begun (its body
-		// is still running): its operation may be using the resources this
-		// scope's cleanups would release. Stay closing — the disposal
+		// A child is still stuck: its operation may be using the resources
+		// this scope's cleanups would release. Stay closing — the disposal
 		// completes on a later attempt, after the child's own.
 		return joinErr(opErr, childErr)
 	}
