@@ -1,0 +1,33 @@
+{
+  "$schema": "https://tree-sitter.github.io/tree-sitter/assets/schemas/config.schema.json",
+  "metadata": {
+    "version": "0.1.0",
+    "license": "MIT",
+    "description": "Tree-sitter grammar for the testscript scripting language",
+    "links": {
+      "repository": "https://git.tatikoma.dev/corpix/testscript"
+    }
+  },
+  "grammars": [
+    {
+      "name": "testscript",
+      "scope": "source.testscript",
+      "file-types": [
+        "txtar"
+      ],
+      "highlights": "queries/highlights.scm",
+      "injection-regex": "^testscript$"
+    }
+  ],
+  "bindings": {
+    "c": false,
+    "go": false,
+    "java": false,
+    "kotlin": false,
+    "node": false,
+    "python": false,
+    "rust": false,
+    "swift": false,
+    "zig": false
+  }
+}

@@ -18,6 +18,9 @@
           packages = with pkgs; [
             go
             just
+            tree-sitter
+            nodejs
+            stdenv.cc
           ];
 
           # never fetch a toolchain: the compiler must come from nixpkgs
