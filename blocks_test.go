@@ -117,9 +117,23 @@ func TestBlockDirectInvocationCannotBeBackground(t *testing.T) {
 			return nil, nil
 		}))
 
-	h.run(t, "bg do\nend\n")
-	if !slices.Contains(h.log, "rejected") {
-		t.Errorf("log = %q; want the rejection recorded", h.log)
+	// The same rejection on the Scope.Invoke path.
+	mustRegister(t, h, "bgscoped", script.Command(
+		script.CmdUsage{Summary: "invoke the block directly in the background through a scope", Block: "<action...>"},
+		func(inv *script.Invocation) (script.Task, error) {
+			return nil, inv.InScope(func(s *script.Scope) error {
+				res := s.Invoke(script.Call{Block: inv.Block(), Background: true})
+				if res.Err == nil {
+					return errors.New("want the background block rejected")
+				}
+				h.appendLog("rejected")
+				return nil
+			})
+		}))
+
+	h.run(t, "bg do\nend\nbgscoped do\nend\n")
+	if want := []string{"rejected", "rejected"}; !slices.Contains(h.log, want[0]) || !slices.Contains(h.log, want[1]) {
+		t.Errorf("log = %q; want both rejections recorded", h.log)
 	}
 }
 
