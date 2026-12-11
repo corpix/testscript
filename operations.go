@@ -87,6 +87,8 @@ type Operation struct {
 
 	// completed by the operation goroutine when the task returns
 	stdout, stderr string
+	startedAt      time.Time
+	elapsed        time.Duration
 
 	// collected marks that the operation's result has been consumed and its
 	// name released.
@@ -317,13 +319,18 @@ func (op *Operation) start(task Task) error {
 		return internal(fmt.Errorf("operation %s was already started or discarded", op.displayName()))
 	}
 	op.state = opStarted
+	op.startedAt = time.Now()
 	go func() {
+		returned := false
 		defer func() {
 			if r := recover(); r != nil {
 				op.mu.Lock()
 				op.stdout, op.stderr, op.err = "", "", internal(fmt.Errorf("operation panicked: %v\n%s", r, debug.Stack()))
 				op.mu.Unlock()
+			} else if !returned {
+				op.err = internal(errors.New("operation exited without returning"))
 			}
+			op.elapsed = time.Since(op.startedAt)
 			op.cancel(context.Canceled)
 			if op.stopWatch != nil {
 				op.stopWatch()
@@ -331,6 +338,7 @@ func (op *Operation) start(task Task) error {
 			close(op.done)
 		}()
 		op.stdout, op.stderr, op.err = task(op.ctx)
+		returned = true
 	}()
 	return nil
 }
@@ -522,17 +530,26 @@ func (inv *Invocation) waitOperations(names []string) error {
 func (inv *Invocation) collectOperation(op *Operation, waitCtx context.Context) (stdout, stderr string, evalErr error) {
 	res, collectErr := op.collect(waitCtx)
 	s := inv.State
-	beforeArgs := ""
-	if len(op.inv.Args) > 0 {
-		beforeArgs = " "
-	}
-	// The operation header is engine diagnostics: it stays in the log even
-	// when the surrounding execution captures command output.
-	s.Logf("[background] %s%s%s\n", op.inv.stmt.name, beforeArgs, quoteArgs(op.inv.Args))
 	if collectErr != nil {
 		// The wait was interrupted: the operation is neither collected nor
 		// released; the error reports the wait itself.
 		return "", "", collectErr
+	}
+	evalErr = evaluateWant(op.want, op.inv, res.Err)
+	outcome := "pass"
+	switch {
+	case evalErr != nil:
+		outcome = "fail"
+	case op.Canceled():
+		outcome = "canceled"
+	case res.Err != nil && op.want == failure:
+		outcome = "expected failure"
+	case res.Err != nil:
+		outcome = "tolerated failure"
+	}
+	s.Logf("[background %s completed] %s (%s)\n", op.displayName(), outcome, op.elapsed.Round(time.Millisecond))
+	if res.Err != nil {
+		s.Logf("[%v]\n", res.Err)
 	}
 	if inv.sink != nil && !inv.sink.closed {
 		// A capture opened by an enclosing invocation holds the operation's
@@ -541,24 +558,17 @@ func (inv *Invocation) collectOperation(op *Operation, waitCtx context.Context) 
 		// dead and the output routes to the state instead.
 		inv.sink.stdout.WriteString(res.Stdout)
 		inv.sink.stderr.WriteString(res.Stderr)
-		return "", "", evaluateWant(op.want, op.inv, res.Err)
+		return "", "", evalErr
 	}
 	if res.Stdout != "" {
-		s.Logf("[stdout]\n%s", res.Stdout)
+		s.logOutput("stdout", res.Stdout)
 		stdout = res.Stdout
 	}
 	if res.Stderr != "" {
-		s.Logf("[stderr]\n%s", res.Stderr)
+		s.logOutput("stderr", res.Stderr)
 		stderr = res.Stderr
 	}
-	if res.Err != nil {
-		s.Logf("[%v]\n", res.Err)
-	}
-	if op.Canceled() && res.Err == nil {
-		// the cancellation the script asked for happened: visible, benign
-		s.Logf("[%v]\n", context.Cause(op.ctx))
-	}
-	return stdout, stderr, evaluateWant(op.want, op.inv, res.Err)
+	return stdout, stderr, evalErr
 }
 
 // shutdownDeadline returns the deadline bounding one teardown cascade: the

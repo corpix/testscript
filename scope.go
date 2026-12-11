@@ -408,6 +408,9 @@ func (s *Scope) Invoke(call Call) Result {
 	if err := s.live(); err != nil {
 		return Result{Err: internal(err)}
 	}
+	if call.Background && s.origin != nil && s.origin.operation != nil && !s.origin.delegates {
+		return Result{Err: internal(errors.New("command does not declare background delegation"))}
+	}
 	f, err := newFrame(call, s.ctx, s, s.sink)
 	if err != nil {
 		return Result{Err: err}

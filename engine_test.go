@@ -25,7 +25,7 @@ import (
 	"time"
 )
 
-var testElapsed = regexp.MustCompile(`\(\d+\.\d+s\)`)
+var testElapsed = regexp.MustCompile(`\(\d+(?:m\d+)?(?:ms|s)\)`)
 
 func testEngine() *Engine {
 	e := NewEngine()
@@ -104,11 +104,11 @@ echo hi
 # second section
 stdout 'hi'
 `
-	want := `# first section (ELAPSED)
+	want := `# first section
 > echo hi
 [stdout]
 hi
-# second section (ELAPSED)
+# second section
 > stdout 'hi'
 matched: hi
 `
@@ -124,8 +124,8 @@ matched: hi
 func TestTranscriptQuietDiscardsSuccessfulSections(t *testing.T) {
 	e := testEngine()
 	e.Quiet = true
-	script := "# only section\necho hi\n"
-	want := "# only section (ELAPSED)\n"
+	script := "echo before\n# only section\necho hi\n# final section\nstop done\n"
+	want := "# only section\n# final section\n"
 	res := runScript(t, context.Background(), e, nil, nil, script)
 	if res.Err != nil {
 		t.Fatalf("execute: %v", res.Err)
@@ -136,8 +136,6 @@ func TestTranscriptQuietDiscardsSuccessfulSections(t *testing.T) {
 }
 
 func TestTranscriptEmptySection(t *testing.T) {
-	// A section header with no commands is closed by a bare newline instead
-	// of an elapsed time.
 	res := runScript(t, context.Background(), testEngine(), nil, nil, "# empty section\n")
 	if res.Err != nil {
 		t.Fatalf("execute: %v", res.Err)
@@ -568,7 +566,7 @@ func TestCancellationBeforeFirstCommand(t *testing.T) {
 
 func TestBackgroundCommandsAreJoinedByWait(t *testing.T) {
 	script := "sleep 0.05s &\necho foreground\nwait\n"
-	want := "> sleep 0.05s &\n> echo foreground\n[stdout]\nforeground\n> wait\n[background] sleep 0.05s\n"
+	want := "> sleep 0.05s &\n[background <anonymous> started]\n> echo foreground\n[stdout]\nforeground\n> wait\n[background <anonymous> completed] pass (ELAPSED)\n"
 	res := runScript(t, context.Background(), testEngine(), nil, nil, script)
 	if res.Err != nil {
 		t.Fatalf("execute: %v", res.Err)
@@ -593,7 +591,7 @@ func TestBackgroundJoinCollectsOutputInStartOrder(t *testing.T) {
 	if want := "one\ntwo\n"; res.State.Stdout() != want {
 		t.Errorf("stdout buffer = %q; want %q", res.State.Stdout(), want)
 	}
-	want := "[background] exec sh -c 'echo one'\n[stdout]\none\n[background] exec sh -c 'echo two'\n[stdout]\ntwo\n"
+	want := "[background <anonymous> completed] pass (ELAPSED)\n[stdout]\none\n[background <anonymous> completed] pass (ELAPSED)\n[stdout]\ntwo\n"
 	if !strings.Contains(res.Transcript, want) {
 		t.Errorf("transcript:\n%s\nwant it to contain:\n%s", res.Transcript, want)
 	}
@@ -695,7 +693,7 @@ func TestCloseAndWaitReapsPendingBackgroundCommands(t *testing.T) {
 	if closeErr == nil || closeErr.Error() != want {
 		t.Fatalf("CloseAndWait: %v; want %q", closeErr, want)
 	}
-	if want := "[background] sleep 60s\n[context canceled]\n"; closeLog.String() != want {
+	if want := "[background <anonymous> completed] fail (ELAPSED)\n[context canceled]\n"; testElapsed.ReplaceAllString(closeLog.String(), "(ELAPSED)") != want {
 		t.Errorf("close log = %q; want %q", closeLog.String(), want)
 	}
 	if !strings.Contains(res.Transcript, "> sleep 60s &") {

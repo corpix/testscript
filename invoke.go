@@ -78,6 +78,7 @@ type Invocation struct {
 	// background call: it participated in background initiation, which
 	// keeps the Async usage declaration optional for a fallback task.
 	forwardedBackground bool
+	delegates           bool
 }
 
 // Block returns the block supplied to the command, or nil when the command
@@ -203,6 +204,8 @@ type Result struct {
 	// script statement would have produced it, framed with the nested
 	// statement's location.
 	Err error
+
+	skipped bool
 }
 
 // Invoke runs the command named in call as a nested invocation in the same
@@ -228,6 +231,9 @@ type Result struct {
 func (inv *Invocation) Invoke(call Call) Result {
 	if inv.engine == nil {
 		return Result{Err: internal(errors.New("no engine configured"))}
+	}
+	if call.Background && inv.operation != nil && !inv.delegates {
+		return Result{Err: internal(errors.New("command does not declare background delegation"))}
 	}
 	f, err := newFrame(call, inv.Context(), inv.scope, inv.sink)
 	if err != nil {
@@ -348,7 +354,12 @@ func (e *Engine) dispatch(s *State, st *stmt, f *frame) Result {
 	// earlier execution. The frame is released on every path, including the
 	// refusal, so a derived context is never left uncanceled.
 	s.invokeDepth++
+	depth := s.logDepth
+	if st.name != "" && s.invokeDepth > 1 {
+		s.logDepth++
+	}
 	defer func() {
+		s.logDepth = depth
 		s.invokeDepth--
 		if f != nil && f.cancel != nil {
 			// The derived context governs exactly this invocation: the
@@ -360,6 +371,12 @@ func (e *Engine) dispatch(s *State, st *stmt, f *frame) Result {
 	if s.invokeDepth > maxInvokeDepth {
 		return Result{Err: st.locate(internal(errors.New("command invocation nested too deeply")))}
 	}
+	switch {
+	case st.text != "":
+		s.Logf("> %s\n", st.text)
+	case st.name != "":
+		s.Logf("> %s\n", strings.TrimSpace(st.name+" "+quoteArgs(argTexts(st.args))))
+	}
 
 	ok, err := e.conditionsActive(s, st.conds)
 	if err != nil {
@@ -367,7 +384,7 @@ func (e *Engine) dispatch(s *State, st *stmt, f *frame) Result {
 	}
 	if !ok {
 		s.Logf("[condition not met]\n")
-		return Result{}
+		return Result{skipped: true}
 	}
 
 	inv := &Invocation{
@@ -404,6 +421,8 @@ func (e *Engine) dispatch(s *State, st *stmt, f *frame) Result {
 	}
 
 	if impl := e.resolve(st.name, inv.scope); impl != nil {
+		usage := impl.Usage()
+		inv.delegates = usage.Delegates
 		if st.body != nil && impl.Usage().Block == "" {
 			// The command's declared usage does not cover a block.
 			return Result{Err: st.locate(internal(errors.New("command does not accept a block")))}
@@ -416,6 +435,9 @@ func (e *Engine) dispatch(s *State, st *stmt, f *frame) Result {
 		}
 		inv.Args = expandArgs(s, st.args, regexpArgs)
 		if st.background {
+			if !usage.Async && !usage.Delegates {
+				return Result{Err: inv.fail(internal(errors.New("command cannot be run in background")))}
+			}
 			return e.runBackground(inv, impl, st)
 		}
 		return inv.run(impl)
@@ -435,9 +457,6 @@ func (e *Engine) dispatch(s *State, st *stmt, f *frame) Result {
 // handles it.
 func (e *Engine) runBlock(inv *Invocation, body *Block) Result {
 	for _, st := range body.stmts {
-		if st.text != "" {
-			inv.State.Logf("> %s\n", st.text)
-		}
 		frame := &frame{ctx: inv.ctx, scope: inv.scope, sink: inv.sink, operation: inv.operation}
 		if res := e.dispatch(inv.State, st, frame); res.Err != nil {
 			return res
@@ -452,10 +471,10 @@ func (e *Engine) runBlock(inv *Invocation, body *Block) Result {
 func (inv *Invocation) run(impl Cmd) Result {
 	task, runErr := impl.Run(inv)
 	if task == nil {
-		if impl.Usage().Async && runErr == nil {
+		if impl.Usage().Async && !impl.Usage().Delegates && runErr == nil {
 			return Result{Err: inv.fail(internal(errors.New("internal error: async command returned no task")))}
 		}
-		return Result{Err: evaluate(inv, runErr)}
+		return Result{Err: evaluateLogged(inv, runErr)}
 	}
 	if runErr != nil {
 		return Result{Err: inv.fail(internal(errors.New("internal error: command returned both a task and an error")))}
@@ -473,18 +492,14 @@ func (inv *Invocation) run(impl Cmd) Result {
 		s.stdout = stdout
 		s.stderr = stderr
 		if stdout != "" {
-			s.Logf("[stdout]\n%s", stdout)
+			s.logOutput("stdout", stdout)
 		}
 		if stderr != "" {
-			s.Logf("[stderr]\n%s", stderr)
+			s.logOutput("stderr", stderr)
 		}
 	}
-	if cmdErr := evaluate(inv, waitErr); cmdErr != nil {
+	if cmdErr := evaluateLogged(inv, waitErr); cmdErr != nil {
 		return Result{Stdout: stdout, Stderr: stderr, Err: cmdErr}
-	}
-	if waitErr != nil {
-		// waitErr was expected (by st.want), so log it instead of returning it.
-		s.Logf("[%v]\n", waitErr)
 	}
 	return Result{Stdout: stdout, Stderr: stderr}
 }
@@ -550,9 +565,9 @@ func (e *Engine) runBackground(inv *Invocation, impl Cmd, st *stmt) Result {
 	if task == nil {
 		if runErr != nil {
 			op.release()
-			return Result{Err: evaluate(inv, runErr)}
+			return Result{Err: evaluateLogged(inv, runErr)}
 		}
-		if !op.pending() {
+		if !op.startedAt.IsZero() {
 			// A delegated forward started the operation: the intent is
 			// satisfied by exactly that one operation.
 			return Result{}
@@ -567,18 +582,14 @@ func (e *Engine) runBackground(inv *Invocation, impl Cmd, st *stmt) Result {
 	}
 	if runErr != nil {
 		op.release()
-		return Result{Err: evaluate(inv, runErr)}
+		return Result{Err: evaluateLogged(inv, runErr)}
 	}
 	if !op.pending() {
 		// A delegated forward already started the operation: the delegating
 		// command must not start another.
 		return Result{Err: inv.fail(internal(errors.New("delegating command started its own operation")))}
 	}
-	if !impl.Usage().Async && !inv.forwardedBackground {
-		// The command contributed work of its own but never declared itself
-		// meaningful in the background — a command that forwarded a
-		// background call is exempt: it fell back to its own operation
-		// after the forward failed.
+	if !impl.Usage().Async {
 		op.release()
 		return Result{Err: inv.fail(internal(errors.New("command cannot be run in background")))}
 	}
@@ -593,6 +604,7 @@ func (e *Engine) runBackground(inv *Invocation, impl Cmd, st *stmt) Result {
 	if err := op.start(task); err != nil {
 		return Result{Err: inv.fail(err)}
 	}
+	inv.State.Logf("[background %s started]\n", op.displayName())
 	// Clear stdout and stderr, since they no longer correspond to the last
 	// command executed.
 	inv.State.stdout = ""

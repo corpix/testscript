@@ -510,7 +510,7 @@ func TestCaptureHoldsThroughNestedInvocations(t *testing.T) {
 	if h.state.Stdout() != "" {
 		t.Errorf("state stdout buffer = %q; want empty", h.state.Stdout())
 	}
-	if strings.Contains(transcript, "deep") {
+	if strings.Contains(transcript, "[stdout]") {
 		t.Errorf("captured output leaked into the log: %q", transcript)
 	}
 }

@@ -139,8 +139,8 @@
 //	fetch &data
 //	sleep 1s &
 //
-// A background command that delegates (invokes a nested command with
-// [Call.Background]) continues the reserved operation instead of starting a
+// A background command that declares [CmdUsage.Delegates] and invokes a nested
+// command with [Call.Background] continues the reserved operation instead of starting a
 // second one, and the forwarded call must keep the operation's name. An
 // operation outlives its initiating invocation and
 // is canceled when its owner scope is disposed, or when the state's base

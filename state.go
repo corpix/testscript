@@ -24,9 +24,12 @@ import (
 // A State encapsulates the current state of a running script engine,
 // including the script environment and any running background commands.
 type State struct {
-	ctx    context.Context
-	cancel context.CancelFunc
-	log    bytes.Buffer
+	ctx       context.Context
+	cancel    context.CancelFunc
+	log       bytes.Buffer
+	logWriter io.Writer
+	logErr    error
+	logDepth  int
 
 	// invokeDepth is the dispatcher's current nesting depth. It lives on the
 	// state rather than on invocation frames so the bound holds even when a
@@ -118,7 +121,7 @@ func NewState(ctx context.Context, workdir string, initialEnv []string) (*State,
 // stop in time, CloseAndWait returns a non-nil error, cancels the state's
 // context regardless, and the teardown stays retryable: calling it again
 // resumes after stuck operations terminate.
-func (s *State) CloseAndWait(log io.Writer) error {
+func (s *State) CloseAndWait(log io.Writer) (err error) {
 	if s.executing {
 		return errors.New("CloseAndWait during active execution")
 	}
@@ -127,15 +130,16 @@ func (s *State) CloseAndWait(log io.Writer) error {
 	// deterministic — joined, and their outcomes evaluated under their own
 	// recorded expectations. The state's context is canceled afterwards:
 	// the execution is over either way.
-	var err error
-	if cerr := s.root.finalize(s.shutdownDeadline()); cerr != nil {
-		err = joinErr(err, cerr)
+	if log == nil {
+		log = io.Discard
 	}
-	s.cancel()
-	if flushErr := s.flushLog(log); err == nil {
-		err = flushErr
-	}
-	return err
+	defer func() {
+		s.cancel()
+		if flushErr := s.flushLog(log); err == nil {
+			err = flushErr
+		}
+	}()
+	return s.root.finalize(s.shutdownDeadline())
 }
 
 // Chdir changes the State's working directory to the given path.
@@ -212,11 +216,34 @@ func (s *State) Getwd() string { return s.pwd }
 // Logf writes output to the script's log without updating its stdout or stderr
 // buffers. (The output log functions as a kind of meta-stderr.)
 func (s *State) Logf(format string, args ...any) {
-	fmt.Fprintf(&s.log, format, args...)
+	if s.logErr != nil {
+		return
+	}
+	text := fmt.Sprintf(format, args...)
+	if s.logDepth > 0 && text != "" {
+		indent := strings.Repeat("  ", s.logDepth)
+		body := strings.TrimSuffix(text, "\n")
+		text = indent + strings.ReplaceAll(body, "\n", "\n"+indent) + text[len(body):]
+	}
+	if s.logWriter == nil {
+		s.log.WriteString(text)
+		return
+	}
+	_, s.logErr = io.WriteString(s.logWriter, text)
+}
+
+func (s *State) logOutput(stream, text string) {
+	if !strings.HasSuffix(text, "\n") {
+		text += "\n"
+	}
+	s.Logf("[%s]\n%s", stream, text)
 }
 
 // flushLog writes the contents of the script's log to w and clears the log.
 func (s *State) flushLog(w io.Writer) error {
+	if s.logErr != nil || s.log.Len() == 0 {
+		return s.logErr
+	}
 	_, err := w.Write(s.log.Bytes())
 	s.log.Reset()
 	return err

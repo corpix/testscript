@@ -13,7 +13,6 @@ import (
 	"sort"
 	"strings"
 	"sync"
-	"time"
 )
 
 // An Engine stores the configuration for executing a set of scripts.
@@ -172,9 +171,13 @@ type CmdUsage struct {
 	Args    string   // a brief synopsis of the command's arguments (only)
 	Detail  []string // zero or more sentences in the style of the Description section of a Unix 'man' page
 
-	// If Async is true, the Cmd is meaningful to run in the background, and its
-	// Run method must return either a non-nil Task or a non-nil error.
+	// Async permits the command to start its own background task.
 	Async bool
+
+	// Delegates permits forwarding the command's background reservation.
+	// In the foreground a modifier can invoke commands or blocks any number
+	// of times and need not return a task.
+	Delegates bool
 
 	// RegexpArgs reports which arguments, if any, should be treated as regular
 	// expressions. It takes as input the raw, unexpanded arguments and returns
@@ -228,7 +231,30 @@ type CondUsage struct {
 // Execute does not stop background commands started by the script
 // before returning. To stop those, use [State.CloseAndWait] or the
 // [Wait] command.
-func (e *Engine) Execute(s *State, file string, script *bufio.Reader, log io.Writer) (err error) {
+func (e *Engine) Execute(s *State, file string, script *bufio.Reader, log io.Writer) error {
+	_, err := e.ExecuteWith(s, file, script, ExecuteOptions{Log: log, quietSections: e.Quiet})
+	return err
+}
+
+// ExecuteOptions controls transcript delivery for one execution.
+type ExecuteOptions struct {
+	// Log receives the transcript, or nil to discard it.
+	Log io.Writer
+
+	// FailuresOnly suppresses the transcript of successful sections.
+	FailuresOnly  bool
+	quietSections bool
+}
+
+// Execution describes a successful script's control outcome.
+type Execution struct {
+	Skipped bool
+	Stopped bool
+	Reason  string
+}
+
+// ExecuteWith executes a script with per-execution transcript settings.
+func (e *Engine) ExecuteWith(s *State, file string, script *bufio.Reader, opts ExecuteOptions) (out Execution, err error) {
 	e.mu.Lock()
 	e.started = true
 	e.mu.Unlock()
@@ -238,34 +264,21 @@ func (e *Engine) Execute(s *State, file string, script *bufio.Reader, log io.Wri
 	s.executing = true
 	defer func() { s.executing = false }()
 
-	var sectionStart time.Time
-	// endSection flushes the logs for the current section from s.log to log.
-	// ok indicates whether all commands in the section succeeded.
-	endSection := func(ok bool) error {
-		var err error
-		if sectionStart.IsZero() {
-			// We didn't write a section header or record a timestamp, so just dump the
-			// whole log without those.
-			if s.log.Len() > 0 {
-				err = s.flushLog(log)
-			}
-		} else if s.log.Len() == 0 {
-			// Adding elapsed time for doing nothing is meaningless, so don't.
-			_, err = io.WriteString(log, "\n")
-		} else {
-			// Insert elapsed time for section at the end of the section's comment.
-			_, err = fmt.Fprintf(log, " (%.3fs)\n", time.Since(sectionStart).Seconds())
-
-			if err == nil && (!ok || !e.Quiet) {
-				err = s.flushLog(log)
-			} else {
-				s.log.Reset()
-			}
-		}
-
-		sectionStart = time.Time{}
-		return err
+	log := opts.Log
+	if log == nil {
+		log = io.Discard
 	}
+	if !opts.FailuresOnly && !opts.quietSections {
+		s.logWriter = log
+	}
+	endSection := func(ok bool) error {
+		if ok && (opts.FailuresOnly || opts.quietSections || s.logWriter != nil) {
+			s.log.Reset()
+			return nil
+		}
+		return s.flushLog(log)
+	}
+	var sawStatement, ranStatement bool
 
 	var lineno int
 	lineErr := func(err error) error {
@@ -277,16 +290,22 @@ func (e *Engine) Execute(s *State, file string, script *bufio.Reader, log io.Wri
 
 	// In case of failure or panic, flush any pending logs for the section.
 	defer func() {
-		if sErr := endSection(false); sErr != nil && err == nil {
-			err = lineErr(sErr)
+		defer func() { s.logWriter, s.logErr = nil, nil }()
+		if sErr := endSection(false); sErr != nil {
+			err = joinErr(err, lineErr(sErr))
 		}
 	}()
+	if s.logWriter != nil {
+		if err := s.flushLog(log); err != nil {
+			return out, lineErr(err)
+		}
+	}
 
 	for {
 		if err := s.ctx.Err(); err != nil {
 			// This error wasn't produced by any particular command,
 			// so don't wrap it in a CommandError.
-			return lineErr(err)
+			return out, lineErr(err)
 		}
 
 		line, err := script.ReadString('\n')
@@ -296,7 +315,7 @@ func (e *Engine) Execute(s *State, file string, script *bufio.Reader, log io.Wri
 			}
 			// If the script doesn't end in a newline, interpret the final line.
 		} else if err != nil {
-			return lineErr(err)
+			return out, lineErr(err)
 		}
 		line = strings.TrimSuffix(line, "\n")
 		lineno++
@@ -311,15 +330,15 @@ func (e *Engine) Execute(s *State, file string, script *bufio.Reader, log io.Wri
 			// from commands executed on the State outside of the engine in order to
 			// set it up; flush those logs too.
 			if err := endSection(true); err != nil {
-				return lineErr(err)
+				return out, lineErr(err)
 			}
 
-			// Log the section start without a newline so that we can add
-			// a timestamp for the section when it ends.
-			_, err = fmt.Fprintf(log, "%s", line)
-			sectionStart = time.Now()
-			if err != nil {
-				return lineErr(err)
+			if opts.quietSections {
+				if _, err := fmt.Fprintln(log, line); err != nil {
+					return out, lineErr(err)
+				}
+			} else {
+				s.Logf("%s\n", line)
 			}
 			continue
 		}
@@ -327,14 +346,14 @@ func (e *Engine) Execute(s *State, file string, script *bufio.Reader, log io.Wri
 		cmd, err := parseStmt(file, lineno, line)
 		if err == errEndBlock {
 			// A bare `end` with no open block: report the line.
-			return lineErr(err)
+			return out, lineErr(err)
 		}
 		if cmd == nil && err == nil {
 			continue // Ignore blank lines.
 		}
-		s.Logf("> %s\n", line)
 		if err != nil {
-			return lineErr(err)
+			s.Logf("> %s\n", line)
+			return out, lineErr(err)
 		}
 
 		// A block header reads ahead through its matching `end`; the
@@ -345,13 +364,17 @@ func (e *Engine) Execute(s *State, file string, script *bufio.Reader, log io.Wri
 			err := p.parseHeader(cmd)
 			lineno = p.lineno
 			if err != nil {
-				return lineErr(err)
+				s.Logf("> %s\n", line)
+				return out, lineErr(err)
 			}
 		}
 
 		// Run the command. Errors returned by dispatch are already
 		// positioned, so they are not wrapped again here.
-		if res := e.dispatch(s, cmd, &frame{}); res.Err != nil {
+		res := e.dispatch(s, cmd, &frame{})
+		sawStatement = true
+		ranStatement = ranStatement || !res.skipped
+		if res.Err != nil {
 			err := res.Err
 			var stop stopError
 			if errors.As(err, &stop) && isControlStop(err) {
@@ -359,21 +382,22 @@ func (e *Engine) Execute(s *State, file string, script *bufio.Reader, log io.Wri
 				// a stop together with any other failure — a cleanup failure,
 				// for one — is not pure and fails the script with both
 				// outcomes preserved.
-				err = endSection(true)
 				s.Logf("%v\n", stop)
-				if err == nil {
-					return nil
-				}
-				return lineErr(err)
+				out.Stopped, out.Reason = true, stop.msg
+				break
 			}
-			return err
+			return out, err
+		}
+		if s.logErr != nil {
+			return out, nil // the deferred flush reports the writer error
 		}
 	}
 
 	if err := endSection(true); err != nil {
-		return lineErr(err)
+		return out, lineErr(err)
 	}
-	return nil
+	out.Skipped = sawStatement && !ranStatement
+	return out, nil
 }
 
 func (e *Engine) conditionsActive(s *State, conds []condition) (bool, error) {
@@ -435,7 +459,7 @@ func (e *Engine) listCmds(w io.Writer, verbose bool, lookup func(string) Cmd, na
 		usage := cmd.Usage()
 
 		suffix := ""
-		if usage.Async {
+		if usage.Async || usage.Delegates {
 			suffix = " [&]"
 		}
 		if usage.Block != "" {

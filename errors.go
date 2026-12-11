@@ -172,6 +172,18 @@ func evaluate(inv *Invocation, err error) error {
 	return evaluateWant(inv.stmt.want, inv, err)
 }
 
+func evaluateLogged(inv *Invocation, err error) error {
+	result := evaluate(inv, err)
+	if result == nil && err != nil {
+		label := "expected failure"
+		if inv.stmt.want != failure {
+			label = "tolerated failure"
+		}
+		inv.State.Logf("[%s] %v\n", label, err)
+	}
+	return result
+}
+
 func evaluateWant(want expectedStatus, inv *Invocation, err error) error {
 	if err == nil {
 		if want == failure {
@@ -238,7 +250,7 @@ type UsageError struct {
 func (e *UsageError) Error() string {
 	usage := e.Command.Usage()
 	suffix := ""
-	if usage.Async {
+	if usage.Async || usage.Delegates {
 		suffix = " [&]"
 	}
 	return fmt.Sprintf("usage: %s %s%s", e.Name, usage.Args, suffix)

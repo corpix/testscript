@@ -32,9 +32,10 @@ type blockRecorder struct {
 
 func (b *blockRecorder) Usage() *testscript.CmdUsage {
 	return &testscript.CmdUsage{
-		Summary: "execute the block a fixed number of times",
-		Args:    "[name]",
-		Block:   "<action...>",
+		Summary:   "execute the block a fixed number of times",
+		Args:      "[name]",
+		Block:     "<action...>",
+		Delegates: true,
 	}
 }
 

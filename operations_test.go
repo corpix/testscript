@@ -157,7 +157,7 @@ func TestOperationOutputCollectedByWait(t *testing.T) {
 func TestModifierComposesWithBackground(t *testing.T) {
 	h := newOperationHarness(t)
 	mustRegister(t, h, "modifier", testscript.Command(
-		testscript.CmdUsage{Summary: "invoke the named command", Args: "<ignored> <command> [arg...]"},
+		testscript.CmdUsage{Summary: "invoke the named command", Args: "<ignored> <command> [arg...]", Delegates: true},
 		func(inv *testscript.Invocation) (testscript.Task, error) {
 			if len(inv.Args) < 2 {
 				return nil, testscript.ErrUsage
@@ -230,7 +230,7 @@ func TestScopeOwnedOperation(t *testing.T) {
 func TestBackgroundDelegationThroughScopeContinues(t *testing.T) {
 	h := newOperationHarness(t)
 	mustRegister(t, h, "wrapS", testscript.Command(
-		testscript.CmdUsage{Summary: "dispatch a background worker through an internal scope"},
+		testscript.CmdUsage{Summary: "dispatch a background worker through an internal scope", Delegates: true},
 		func(inv *testscript.Invocation) (testscript.Task, error) {
 			return nil, inv.InScope(func(s *testscript.Scope) error {
 				return s.Invoke(testscript.Call{Name: "worker", Background: true, OperationName: "w"}).Err
@@ -252,7 +252,7 @@ func TestDelegationAccounting(t *testing.T) {
 	h := newOperationHarness(t)
 
 	mustRegister(t, h, "fallback", testscript.Command(
-		testscript.CmdUsage{Summary: "delegate, then fall back to its own worker"},
+		testscript.CmdUsage{Summary: "delegate, then fall back to its own worker", Async: true, Delegates: true},
 		func(inv *testscript.Invocation) (testscript.Task, error) {
 			if err := inv.Invoke(testscript.Call{Name: "nosuch", Background: true}).Err; err == nil {
 				return nil, errors.New("want the nested call to fail")
@@ -263,13 +263,13 @@ func TestDelegationAccounting(t *testing.T) {
 			}, nil
 		}))
 	mustRegister(t, h, "swallow", testscript.Command(
-		testscript.CmdUsage{Summary: "delegate and hide the nested failure"},
+		testscript.CmdUsage{Summary: "delegate and hide the nested failure", Delegates: true},
 		func(inv *testscript.Invocation) (testscript.Task, error) {
 			_ = inv.Invoke(testscript.Call{Name: "nosuch", Background: true}).Err
 			return nil, nil
 		}))
 	mustRegister(t, h, "twice", testscript.Command(
-		testscript.CmdUsage{Summary: "forward the background intent twice"},
+		testscript.CmdUsage{Summary: "forward the background intent twice", Delegates: true},
 		func(inv *testscript.Invocation) (testscript.Task, error) {
 			if err := inv.Invoke(testscript.Call{Name: "worker", Background: true}).Err; err != nil {
 				return nil, err
@@ -309,7 +309,7 @@ func TestDelegationAccounting(t *testing.T) {
 func TestBackgroundDelegationThroughScopeCollectsInside(t *testing.T) {
 	h := newOperationHarness(t)
 	mustRegister(t, h, "wrapcollect", testscript.Command(
-		testscript.CmdUsage{Summary: "delegate through an internal scope and collect"},
+		testscript.CmdUsage{Summary: "delegate through an internal scope and collect", Delegates: true},
 		func(inv *testscript.Invocation) (testscript.Task, error) {
 			return nil, inv.InScope(func(s *testscript.Scope) error {
 				if err := s.Invoke(testscript.Call{Name: "worker", Background: true, OperationName: "w"}).Err; err != nil {
@@ -515,7 +515,7 @@ func TestForegroundLaunchesMultipleBackgroundOperations(t *testing.T) {
 			})
 		}))
 	mustRegister(t, h, "retryforwards", testscript.Command(
-		testscript.CmdUsage{Summary: "forward until a nested call registers"},
+		testscript.CmdUsage{Summary: "forward until a nested call registers", Delegates: true},
 		func(inv *testscript.Invocation) (testscript.Task, error) {
 			if err := inv.Invoke(testscript.Call{Name: "nosuch", Background: true}).Err; err == nil {
 				return nil, errors.New("want the first forward to fail")
@@ -562,7 +562,7 @@ func TestBackgroundExpectationFollowsTheIntent(t *testing.T) {
 	newH := func(t *testing.T) *harness {
 		h := newOperationHarness(t)
 		mustRegister(t, h, "modifier", testscript.Command(
-			testscript.CmdUsage{Summary: "invoke the named command", Args: "<ignored> <command> [arg...]"},
+			testscript.CmdUsage{Summary: "invoke the named command", Args: "<ignored> <command> [arg...]", Delegates: true},
 			func(inv *testscript.Invocation) (testscript.Task, error) {
 				if len(inv.Args) < 2 {
 					return nil, testscript.ErrUsage
@@ -732,7 +732,7 @@ func TestCollectedOperationUnderInheritedCapture(t *testing.T) {
 	if cerr != nil {
 		t.Fatalf("close: %v", cerr)
 	}
-	if !strings.Contains(log.String(), "[background] emitter") {
+	if !strings.Contains(log.String(), "[background c completed]") {
 		t.Errorf("log = %q; want the engine's background header", log.String())
 	}
 }
@@ -1164,7 +1164,7 @@ func TestBlockClaimTransferAndDepth(t *testing.T) {
 				return nil, nil
 			}))
 		mustRegister(t, h, "nested", testscript.Command(
-			testscript.CmdUsage{Summary: "run the block in a nested scope", Block: "<action...>"},
+			testscript.CmdUsage{Summary: "run the block in a nested scope", Block: "<action...>", Delegates: true},
 			func(inv *testscript.Invocation) (testscript.Task, error) {
 				return nil, inv.InScope(func(s *testscript.Scope) error {
 					return s.Invoke(testscript.Call{Block: inv.Block()}).Err
@@ -1173,7 +1173,7 @@ func TestBlockClaimTransferAndDepth(t *testing.T) {
 		// A forwarding modifier that carries the block and the background
 		// intent, overriding the harness default.
 		mustRegister(t, h, "modifier", testscript.Command(
-			testscript.CmdUsage{Summary: "invoke the named command", Args: "<command> [arg...]", Block: "<action...>"},
+			testscript.CmdUsage{Summary: "invoke the named command", Args: "<command> [arg...]", Block: "<action...>", Delegates: true},
 			func(inv *testscript.Invocation) (testscript.Task, error) {
 				return nil, inv.Invoke(testscript.Call{
 					Name:          inv.Args[0],
@@ -1203,7 +1203,7 @@ func TestBlockClaimTransferAndDepth(t *testing.T) {
 	// after the transferred registration was collected.
 	h = newH(t)
 	mustRegister(t, h, "delegate", testscript.Command(
-		testscript.CmdUsage{Summary: "forward the intent, then run the block", Args: "<command>", Block: "<action...>"},
+		testscript.CmdUsage{Summary: "forward the intent, then run the block", Args: "<command>", Block: "<action...>", Delegates: true},
 		func(inv *testscript.Invocation) (testscript.Task, error) {
 			if err := inv.Invoke(testscript.Call{Name: inv.Args[0], Background: inv.Background, OperationName: inv.OperationName}).Err; err != nil {
 				return nil, err
@@ -1648,7 +1648,7 @@ func TestReservedOperationLifecycle(t *testing.T) {
 			}, nil
 		}))
 	mustRegister(t, h, "renamer", testscript.Command(
-		testscript.CmdUsage{Summary: "forward under a different name", Async: true, Block: "<action...>"},
+		testscript.CmdUsage{Summary: "forward under a different name", Delegates: true, Block: "<action...>"},
 		func(inv *testscript.Invocation) (testscript.Task, error) {
 			return nil, inv.Invoke(testscript.Call{Name: "worker", Background: inv.Background, OperationName: "renamed"}).Err
 		}))
@@ -1663,7 +1663,7 @@ func TestReservedOperationLifecycle(t *testing.T) {
 	h = newOperationHarness(t)
 	mustRegister(t, h, "wait", testscript.Wait())
 	mustRegister(t, h, "selfwait", testscript.Command(
-		testscript.CmdUsage{Summary: "wait for this statement's reserved operation", Args: "", Block: "<action...>"},
+		testscript.CmdUsage{Summary: "wait for this statement's reserved operation", Block: "<action...>", Delegates: true},
 		func(inv *testscript.Invocation) (testscript.Task, error) {
 			op, ok := inv.Operation(inv.OperationName)
 			if !ok {
@@ -1693,7 +1693,7 @@ func TestReservedOperationLifecycle(t *testing.T) {
 			}, nil
 		}))
 	mustRegister(t, h, "stranded", testscript.Command(
-		testscript.CmdUsage{Summary: "start a worker and panic"},
+		testscript.CmdUsage{Summary: "start a worker and panic", Delegates: true},
 		func(inv *testscript.Invocation) (testscript.Task, error) {
 			defer func() {
 				if r := recover(); r != nil {
