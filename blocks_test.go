@@ -397,7 +397,7 @@ func TestConcurrentBlockExecutions(t *testing.T) {
 	mustRegisterShared(t, e, "thrice", testscript.Command(
 		testscript.CmdUsage{Summary: "execute the block three times", Block: "<action...>"},
 		func(inv *testscript.Invocation) (testscript.Task, error) {
-			for i := 0; i < 3; i++ {
+			for range 3 {
 				if err := inv.Invoke(testscript.Call{Block: inv.Block()}).Err; err != nil {
 					return nil, err
 				}
@@ -407,10 +407,8 @@ func TestConcurrentBlockExecutions(t *testing.T) {
 
 	const runs = 4
 	var wg sync.WaitGroup
-	for i := 0; i < runs; i++ {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
+	for range runs {
+		wg.Go(func() {
 			s, err := testscript.NewState(context.Background(), t.TempDir(), nil)
 			if err != nil {
 				t.Error(err)
@@ -423,7 +421,7 @@ func TestConcurrentBlockExecutions(t *testing.T) {
 			if err := s.CloseAndWait(io.Discard); err != nil {
 				t.Error(err)
 			}
-		}()
+		})
 	}
 	wg.Wait()
 }
