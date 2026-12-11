@@ -8,8 +8,18 @@ line — commits, comments, files, reports.**
 - Batches are approved one at a time by the human. Implement only the current
   batch's assignment; do not pull later batches forward.
 - One commit per phase of an approved batch. Subjects follow history:
-  `script: <what changed>` / `harness: <what changed>`. Rationale belongs in
-  the body, not in comments.
+  `<subsystem>: <what changed>`. Rationale belongs in the body, not in
+  comments.
+- The subsystem prefix names the area the change is in, not the package or
+  language: `parse:` for the statement/block parser, `engine:` for
+  dispatch and execution, `operations:` for the operation lifecycle,
+  `scope:` for bindings/values/cleanups, `invocation:` for Call/Invoke,
+  `commands:` for built-in commands, `wait:`/`background:` for background
+  initiation and collection, `scripttest:` for the scripttest package,
+  `doc:` for package documentation, `tests:` for pure test changes, and
+  `guidelines:` for this file. A change spanning several areas uses the
+  dominant one. Never write `script:` or `testscript:` — the package name
+  carries no information.
 - Stage explicit paths only; never `git add -A` or `git add .`.
 - Analysis and implementation reports stay untracked: never add or commit
   one, no `.gitignore` entry, no commit that mentions it.
