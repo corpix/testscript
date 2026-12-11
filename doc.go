@@ -216,8 +216,8 @@
 // the whole synchronous body, including nested invocations. Background
 // tasks run in their own goroutines and must capture what they need during
 // Run and leave interpreter state access to the script goroutine. All tasks
-// honor their context and report their outcome by returning. Honor cancellation and deadlines through the
-// invocation context; classify every failure with [OperationFailed],
+// honor the invocation context and report their outcome by returning.
+// Classify every failure with [OperationFailed],
 // [Assertion] or [Usage]; report a block's outcome through Run rather than
 // a background task; forward [Invocation.Raw] fragments to preserve
 // quoting; and never call the cancel function returned by [Call.Derive].

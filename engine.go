@@ -145,7 +145,7 @@ type Cmd interface {
 	// Run may inspect and modify the invocation's State. A returned Task
 	// that may run in the background must capture everything it needs in
 	// Run and must not access the interpreter state.
-
+	//
 	// Run may retain and access the invocation's arguments until the Task
 	// has returned; it must not modify them.
 	Run(inv *Invocation) (Task, error)
