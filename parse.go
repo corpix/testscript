@@ -4,7 +4,12 @@
 
 package script
 
-import "strings"
+import (
+	"bufio"
+	"fmt"
+	"io"
+	"strings"
+)
 
 // A Fragment is one piece of an [Arg]: a run of text that was either written
 // quoted (and is therefore never expanded) or unquoted.
@@ -65,12 +70,15 @@ func cloneArgs(args []Arg) []Arg {
 type stmt struct {
 	file       string
 	line       int
+	text       string // the source line, as written
 	want       expectedStatus
 	conds      []condition // all must be satisfied
 	name       string      // the name of the command; must be non-empty
 	args       []Arg       // arguments following name, unexpanded
 	background bool        // command should run in background (ends with a trailing &)
 	opName     string      // operation name from a trailing &name marker; empty for anonymous
+	opensBlock bool        // the header of a block: the body follows through `end`
+	body       *Block      // the block body, when the header opens one
 }
 
 // An expectedStatus describes the expected outcome of a command.
@@ -99,7 +107,7 @@ const argSepChars = " \t\r\n#"
 //
 // parseStmt does not resolve the command name and never mutates its result.
 func parseStmt(filename string, lineno int, line string) (st *stmt, err error) {
-	st = &stmt{file: filename, line: lineno}
+	st = &stmt{file: filename, line: lineno, text: line}
 	var (
 		rawArg []Fragment // text fragments of current arg so far (need to add line[start:i])
 		start  = -1       // if >= 0, position where current arg text chunk starts
@@ -210,21 +218,46 @@ func parseStmt(filename string, lineno int, line string) (st *stmt, err error) {
 		return nil, nil
 	}
 
-	if n := len(st.args); n > 0 {
+	// Trailing markers strip from the end, at most one of each, in either
+	// order (`worker &first do`): a `do` that becomes trailing after the
+	// background marker still opens the block.
+	sawDo, sawBackground := false, false
+	for n := len(st.args); n > 0; n = len(st.args) {
 		last := st.args[n-1]
-		if len(last) == 1 && !last[0].Quoted && strings.HasPrefix(last[0].Text, "&") {
-			// Only `&` (anonymous) or `&` plus a valid operation name is the
-			// background marker: any other trailing &-token, such as
+		if !sawDo && len(last) == 1 && !last[0].Quoted && last[0].Text == "do" {
+			// A trailing unquoted `do` opens a block: the body follows
+			// through the matching `end`. A quoted 'do' stays an ordinary
+			// argument, and a `do` that is not trailing does too.
+			sawDo = true
+			st.opensBlock = true
+			st.args = st.args[:n-1]
+			continue
+		}
+		if !sawBackground && len(last) == 1 && !last[0].Quoted && strings.HasPrefix(last[0].Text, "&") {
+			// Only `&` (anonymous) or `&` plus a valid operation name is
+			// the background marker: any other trailing &-token, such as
 			// `echo a &&` or `echo a &1x`, stays an ordinary argument.
 			name := last[0].Text[1:]
 			if name == "" || validOperationName(name) {
+				sawBackground = true
 				st.background = true
 				if name != "" {
 					st.opName = name
 				}
 				st.args = st.args[:n-1]
+				continue
 			}
 		}
+		break
+	}
+
+	if st.name == "end" {
+		// A bare `end` closes the innermost open block; anything else
+		// around `end` is malformed.
+		if len(st.args) > 0 || st.want != "" || len(st.conds) > 0 || st.background || st.opensBlock {
+			return nil, errStr("unexpected tokens around 'end'")
+		}
+		return nil, errEndBlock
 	}
 	return st, nil
 }
@@ -236,11 +269,94 @@ var (
 	errEmptyCommand      = errStr("empty command")
 	errUnterminatedQuote = errStr("unterminated quoted argument")
 	errMissingCommand    = errStr("missing command")
+	errEndBlock          = errStr("unexpected end")
 )
 
 type errStr string
 
 func (e errStr) Error() string { return string(e) }
+
+// A Block is the parsed body of a block command: an immutable sequence of
+// statements with source locations. It can be executed any number of times —
+// each execution resolves commands and expands arguments anew, against what
+// is current at that time — and forwarded to other commands through
+// [Call.Body]. Blocks are created by parsing; there is no way to build one
+// programmatically.
+type Block struct {
+	stmts []*stmt
+	file  string
+	line  int
+}
+
+// Empty reports whether the block holds no statements. A nil Block is empty;
+// it is distinct from a supplied but empty block, which a handler observes
+// as a non-nil Block that reports Empty.
+func (b *Block) Empty() bool {
+	return b == nil || len(b.stmts) == 0
+}
+
+// maxBlockDepth bounds how deeply block headers may nest when parsing. It
+// matches the execution-time invocation depth bound: a block nested deeper
+// than that could not execute anyway.
+const maxBlockDepth = maxInvokeDepth
+
+// A blockParser reads a block body from the script. Lines are read in order
+// and parsed exactly once; nested blocks recurse through parseBody, bounded
+// by maxBlockDepth.
+type blockParser struct {
+	file       string
+	script     *bufio.Reader
+	lineno     int
+	headerLine int // the line of the block header whose body is being read
+}
+
+// parseHeader reads the body of a block header through its matching `end`
+// and attaches it to the header.
+func (p *blockParser) parseHeader(header *stmt) error {
+	stmts, err := p.parseBody(0)
+	if err != nil {
+		return err
+	}
+	header.body = &Block{stmts: stmts, file: header.file, line: header.line}
+	return nil
+}
+
+// parseBody parses statements through the body's matching `end`.
+func (p *blockParser) parseBody(depth int) ([]*stmt, error) {
+	var body []*stmt
+	for {
+		line, err := p.script.ReadString('\n')
+		if err == io.EOF && line == "" {
+			return nil, errStr(fmt.Sprintf("missing end for block opened at %s:%d", p.file, p.headerLine))
+		}
+		if err != nil && err != io.EOF {
+			return nil, err
+		}
+		line = strings.TrimSuffix(line, "\n")
+		p.lineno++
+		st, perr := parseStmt(p.file, p.lineno, line)
+		if perr == errEndBlock {
+			return body, nil
+		}
+		if perr != nil {
+			return nil, perr
+		}
+		if st == nil {
+			continue // blank line or comment
+		}
+		if st.opensBlock {
+			if depth >= maxBlockDepth {
+				return nil, errStr("blocks nested too deeply")
+			}
+			nested, err := p.parseBody(depth + 1)
+			if err != nil {
+				return nil, err
+			}
+			st.body = &Block{stmts: nested, file: st.file, line: st.line}
+		}
+		body = append(body, st)
+	}
+}
 
 // expandArgs expands the shell variables in args and joins their fragments to
 // form the final arguments to pass to a command.

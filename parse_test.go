@@ -6,6 +6,7 @@
 package script
 
 import (
+	"bufio"
 	"context"
 	"reflect"
 	"strings"
@@ -89,6 +90,7 @@ func TestParse(t *testing.T) {
 		}
 		tt.want.file = "script.txt"
 		tt.want.line = 1
+		tt.want.text = tt.line
 		if !reflect.DeepEqual(cmd, tt.want) {
 			t.Errorf("parseStmt(%q):\n got %+v\nwant %+v", tt.line, cmd, tt.want)
 		}
@@ -216,5 +218,165 @@ func FuzzQuoteParseRoundTrip(f *testing.F) {
 		if !reflect.DeepEqual(got, args) {
 			t.Fatalf("round-trip of %q: parseStmt(%q) yielded %q", args, line, got)
 		}
+	})
+}
+
+// parseBlockLines parses lines as the body of a block header, mirroring the
+// engine's read-ahead.
+func parseBlockLines(t *testing.T, file string, headerLine int, lines []string) ([]*stmt, error) {
+	t.Helper()
+	p := &blockParser{file: file, script: bufio.NewReader(strings.NewReader(strings.Join(lines, "\n") + "\n")), lineno: headerLine, headerLine: headerLine}
+	return p.parseBody(0)
+}
+
+// TestParseBlock pins the block syntax: the trailing unquoted `do` opens a
+// block, the matching bare `end` closes it, nesting recurses, quoting
+// protects `do` and `end`, and errors name the offending line.
+func TestParseBlock(t *testing.T) {
+	t.Run("simple", func(t *testing.T) {
+		stmts, err := parseBlockLines(t, "script.txt", 1, []string{"inspect", "verify", "end"})
+		if err != nil {
+			t.Fatalf("parse: %v", err)
+		}
+		if len(stmts) != 2 || stmts[0].name != "inspect" || stmts[1].name != "verify" {
+			t.Fatalf("stmts = %v", stmts)
+		}
+	})
+
+	t.Run("nested", func(t *testing.T) {
+		stmts, err := parseBlockLines(t, "script.txt", 1, []string{"inner do", "act", "end", "after", "end"})
+		if err != nil {
+			t.Fatalf("parse: %v", err)
+		}
+		if len(stmts) != 2 {
+			t.Fatalf("stmts = %d; want the nested block plus the statement after the end", len(stmts))
+		}
+		inner := stmts[0]
+		if !inner.opensBlock || inner.body == nil || len(inner.body.stmts) != 1 || inner.body.stmts[0].name != "act" {
+			t.Fatalf("inner = %v; want one body statement", inner)
+		}
+		if inner.body.line != 2 || inner.body.stmts[0].line != 3 {
+			t.Errorf("locations = %d,%d; want the header and body lines", inner.body.line, inner.body.stmts[0].line)
+		}
+		if stmts[1].name != "after" || stmts[1].line != 5 {
+			t.Errorf("after = %v; want it on line 5, after the consumed end", stmts[1])
+		}
+	})
+
+	t.Run("empty", func(t *testing.T) {
+		stmts, err := parseBlockLines(t, "script.txt", 1, []string{"end"})
+		if err != nil {
+			t.Fatalf("parse: %v", err)
+		}
+		if len(stmts) != 0 {
+			t.Fatalf("stmts = %d; want an empty body", len(stmts))
+		}
+	})
+
+	t.Run("header markers before do", func(t *testing.T) {
+		st, err := parseStmt("script.txt", 1, "worker &first do")
+		if err != nil {
+			t.Fatalf("parse: %v", err)
+		}
+		if !st.background || st.opName != "first" || !st.opensBlock {
+			t.Fatalf("st = %v; want the background marker and the block header", st)
+		}
+	})
+
+	t.Run("quoting protects the delimiters", func(t *testing.T) {
+		stmts, err := parseBlockLines(t, "script.txt", 1, []string{"echo 'end'", "echo 'do'", "end"})
+		if err != nil {
+			t.Fatalf("parse: %v", err)
+		}
+		if len(stmts) != 2 {
+			t.Fatalf("stmts = %d; want both lines as ordinary statements", len(stmts))
+		}
+	})
+
+	t.Run("mid-line do stays an argument", func(t *testing.T) {
+		stmts, err := parseBlockLines(t, "script.txt", 1, []string{"echo do bar", "end"})
+		if err != nil {
+			t.Fatalf("parse: %v", err)
+		}
+		if len(stmts) != 1 || stmts[0].opensBlock {
+			t.Fatalf("stmts = %v; want an ordinary statement", stmts)
+		}
+	})
+
+	t.Run("missing end", func(t *testing.T) {
+		_, err := parseBlockLines(t, "script.txt", 1, []string{"act"})
+		if err == nil || !strings.Contains(err.Error(), "missing end for block opened at script.txt:1") {
+			t.Fatalf("err = %v; want the missing end named", err)
+		}
+	})
+
+	t.Run("unexpected end in a nested body", func(t *testing.T) {
+		// A bare end closes the innermost block; the outer one then misses
+		// its own.
+		_, err := parseBlockLines(t, "script.txt", 1, []string{"inner do", "end"})
+		if err == nil || !strings.Contains(err.Error(), "missing end") {
+			t.Fatalf("err = %v; want the outer block's missing end", err)
+		}
+	})
+
+	t.Run("tokens around end", func(t *testing.T) {
+		for _, line := range []string{"end extra", "! end", "end do"} {
+			if _, err := parseBlockLines(t, "script.txt", 1, []string{line}); err == nil {
+				t.Errorf("parseBlockLines(%q) = nil; want the malformed end rejected", line)
+			}
+		}
+	})
+
+	t.Run("blank lines and comments are skipped", func(t *testing.T) {
+		stmts, err := parseBlockLines(t, "script.txt", 1, []string{"", "# a comment", "act", "", "end"})
+		if err != nil {
+			t.Fatalf("parse: %v", err)
+		}
+		if len(stmts) != 1 || stmts[0].name != "act" || stmts[0].line != 4 {
+			t.Fatalf("stmts = %v; want act on line 4", stmts)
+		}
+	})
+
+	t.Run("nesting is bounded", func(t *testing.T) {
+		var lines []string
+		for i := 0; i <= maxBlockDepth; i++ {
+			lines = append(lines, "noop do")
+		}
+		for i := 0; i <= maxBlockDepth; i++ {
+			lines = append(lines, "end")
+		}
+		if _, err := parseBlockLines(t, "script.txt", 1, lines); err == nil {
+			t.Fatal("parse = nil; want the nesting bound reported")
+		}
+	})
+}
+
+// TestParseStmtEnd pins the top-level end forms: a bare end is the block
+// closer (an unexpected statement outside a block), anything around it is
+// malformed.
+func TestParseStmtEnd(t *testing.T) {
+	if _, err := parseStmt("script.txt", 1, "end"); err != errEndBlock {
+		t.Errorf("parseStmt(end) = %v; want errEndBlock", err)
+	}
+	if _, err := parseStmt("script.txt", 1, "end extra"); err == nil || err == errEndBlock {
+		t.Errorf("parseStmt(end extra) = %v; want a malformed-end error", err)
+	}
+	if st, err := parseStmt("script.txt", 1, "noop do"); err != nil || !st.opensBlock || st.text != "noop do" {
+		t.Errorf("parseStmt(noop do) = %v, %v; want an opensBlock header carrying its text", st, err)
+	}
+}
+
+// FuzzParseBlock pins that block parsing terminates without panicking on any
+// input: recursion is bounded by maxBlockDepth and every line is parsed once.
+func FuzzParseBlock(f *testing.F) {
+	f.Add("noop do\nact\nend")
+	f.Add("outer do\ninner do\nact\nend\nend")
+	f.Add("noop do")
+	f.Add("end")
+	f.Add("noop do\nend\nend")
+	f.Add("! [ok] worker &first do\nact\nend extra")
+	f.Fuzz(func(t *testing.T, script string) {
+		p := &blockParser{file: "fuzz.txt", script: bufio.NewReader(strings.NewReader(script + "\n")), lineno: 0, headerLine: 0}
+		_, _ = p.parseBody(0)
 	})
 }

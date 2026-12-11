@@ -184,6 +184,13 @@ type CmdUsage struct {
 	// If RegexpArgs is nil, all arguments are assumed not to be regular
 	// expressions.
 	RegexpArgs func(rawArgs ...string) []int
+
+	// Block, when non-empty, is a brief synopsis of the block the command
+	// takes — in the style of the Args section, omitting the delimiters. A
+	// command invoked with a block whose usage declares none is rejected
+	// before Run. Whether a declared block is required is the handler's to
+	// decide: optional blocks are legitimate.
+	Block string
 }
 
 // A Cond is a condition deciding whether a command should be run.
@@ -314,12 +321,27 @@ func (e *Engine) Execute(s *State, file string, script *bufio.Reader, log io.Wri
 		}
 
 		cmd, err := parseStmt(file, lineno, line)
+		if err == errEndBlock {
+			// A bare `end` with no open block: report the line.
+			return lineErr(err)
+		}
 		if cmd == nil && err == nil {
 			continue // Ignore blank lines.
 		}
 		s.Logf("> %s\n", line)
 		if err != nil {
 			return lineErr(err)
+		}
+
+		// A block header reads ahead through its matching `end`; the
+		// statements in between are the command's body, parsed once and
+		// executed by the command's handler.
+		if cmd.opensBlock {
+			p := &blockParser{file: file, script: script, lineno: lineno, headerLine: lineno}
+			if err := p.parseHeader(cmd); err != nil {
+				return lineErr(err)
+			}
+			lineno = p.lineno
 		}
 
 		// Run the command. Errors returned by dispatch are already
