@@ -74,9 +74,9 @@ type Invocation struct {
 	// its own background call continues the forwarded operation.
 	delegated bool
 
-	// forwardedBackground marks that this invocation made a nested
-	// background call: it participated in background initiation, which
-	// keeps the Async usage declaration optional for a fallback task.
+	// forwardedBackground marks that this invocation forwarded a background
+	// call: runBackground uses it to reject a delegating command that hid a
+	// failed forward by doing nothing.
 	forwardedBackground bool
 	delegates           bool
 }

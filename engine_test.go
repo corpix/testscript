@@ -25,7 +25,7 @@ import (
 	"time"
 )
 
-var testElapsed = regexp.MustCompile(`\(\d+(?:m\d+)?(?:ms|s)\)`)
+var testElapsed = regexp.MustCompile(`\((?:\d+m)?\d+(?:\.\d+)?(?:ms|s)\)`)
 
 func testEngine() *Engine {
 	e := NewEngine()
