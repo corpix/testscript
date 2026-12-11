@@ -229,7 +229,11 @@ func TestScopeOwnedOperation(t *testing.T) {
 // silently keeping an operation whose scope is gone. A wrapper that wants
 // the operation to outlive its statement dispatches it through the
 // enclosing scope (see TestModifierComposesWithBackground).
-func TestBackgroundDelegationThroughScopeIsTransient(t *testing.T) {
+// TestBackgroundDelegationThroughScopeContinues pins that a background
+// header delegating through a handler-opened scope continues its reserved
+// operation: the operation is owned by the scope that reserved it (the
+// header's), survives the statement, and is reported at the teardown.
+func TestBackgroundDelegationThroughScopeContinues(t *testing.T) {
 	h := newOperationHarness(t)
 	mustRegister(t, h, "wrapS", script.Command(
 		script.CmdUsage{Summary: "dispatch a background worker through an internal scope"},
@@ -239,18 +243,17 @@ func TestBackgroundDelegationThroughScopeIsTransient(t *testing.T) {
 			})
 		}))
 
-	err := h.runErr(t, "wrapS &w\n")
-	if !strings.Contains(err.Error(), `"w"`) || !strings.Contains(err.Error(), "scope is closing") {
-		t.Fatalf("error = %v; want the scope-transient operation reported", err)
+	h.run(t, "wrapS &w\nprobe w\n")
+	if want := []string{"start w", "running w"}; strings.Join(h.log, "|") != strings.Join(want, "|") {
+		t.Errorf("log = %q; want the operation started and running", h.log)
+	}
+	// The teardown joins the operation and reports it.
+	var log bytes.Buffer
+	err := h.state.CloseAndWait(&log)
+	if err == nil || !strings.Contains(err.Error(), `"w"`) {
+		t.Fatalf("close = %v; want the operation reported", err)
 	}
 }
-
-// TestDelegationAccounting pins the exactly-one-operation accounting for
-// delegating commands: a nested call that registered the operation satisfies
-// the statement's intent; a nested call that failed must not let the command
-// silently drop the intent; a fallback task after a failed delegation
-// produces exactly one operation; and a second forwarded intent is an engine
-// error.
 func TestDelegationAccounting(t *testing.T) {
 	h := newOperationHarness(t)
 
@@ -287,7 +290,7 @@ func TestDelegationAccounting(t *testing.T) {
 
 	var log bytes.Buffer
 	err := h.engine.Execute(h.state, "script.txt", bufio.NewReader(strings.NewReader("swallow &s\n")), &log)
-	if err == nil || !strings.Contains(err.Error(), "discarded a failed nested call") {
+	if err == nil || !strings.Contains(err.Error(), "discarded the background intent") {
 		t.Fatalf("execute error = %v; want the hidden failure rejected", err)
 	}
 
@@ -325,7 +328,7 @@ func TestBackgroundDelegationThroughScopeCollectsInside(t *testing.T) {
 				// The operation lives only within the scope: stop it and
 				// collect it before the disposal.
 				op.Cancel()
-				op.Collect()
+				op.Collect(context.Background())
 				return nil
 			})
 		}))
@@ -523,11 +526,13 @@ func TestForegroundLaunchesMultipleBackgroundOperations(t *testing.T) {
 			if err := inv.Invoke(script.Call{Name: "nosuch", Background: true}).Err; err == nil {
 				return nil, errors.New("want the first forward to fail")
 			}
-			return nil, inv.Invoke(script.Call{Name: "worker", Background: true, OperationName: "retry"}).Err
+			// The retry keeps the statement's operation name: the forward
+			// continues the reservation.
+			return nil, inv.Invoke(script.Call{Name: "worker", Background: true, OperationName: inv.OperationName}).Err
 		}))
 
 	h.run(t, "pair\ncancel first\nwait first\ncancel second\nwait second\n"+
-		"retryforwards &r\ncancel retry\nwait retry\n")
+		"retryforwards &retry\ncancel retry\nwait retry\n")
 	// The cause is logged by the worker goroutine, so the entries arrive
 	// unordered: compare as sets.
 	want := []string{
@@ -936,9 +941,11 @@ func TestCollectEvaluatesTheExpectation(t *testing.T) {
 				if !ok {
 					return nil, script.ErrUsage
 				}
-				res := op.Collect()
+				res, collectErr := op.Collect(context.Background())
 				var verdict string
-				if res.Err == nil {
+				if collectErr != nil {
+					verdict = "collect failed: " + collectErr.Error()
+				} else if res.Err == nil {
 					verdict = "absorbed"
 				} else {
 					verdict = "violated: " + res.Err.Error()
@@ -1129,7 +1136,7 @@ func TestBlockHeaderClaimCollision(t *testing.T) {
 		}))
 
 	err := h.runErr(t, "withclaim &op do\nworker &op\nend\n")
-	if !strings.Contains(err.Error(), "already claimed by the enclosing block header") {
+	if !strings.Contains(err.Error(), "already used by an unfinished operation") {
 		t.Fatalf("error = %v; want the header's claim taken", err)
 	}
 	// The failed body claim released cleanly: the disposal sees nothing.
@@ -1194,7 +1201,7 @@ func TestBlockClaimTransferAndDepth(t *testing.T) {
 	// from the nested body.
 	h = newH(t)
 	err := h.runErr(t, "nested &op do\nnested do\nworker &op\nend\nend")
-	if !strings.Contains(err.Error(), "already claimed by the enclosing block header") {
+	if !strings.Contains(err.Error(), "already used by an unfinished operation") {
 		t.Fatalf("error = %v; want the depth-two collision", err)
 	}
 
@@ -1464,7 +1471,7 @@ func TestOperationInheritsInvocationDeadline(t *testing.T) {
 			if !ok {
 				return nil, errors.New("operation dl missing")
 			}
-			res := op.Collect()
+			res, _ := op.Collect(context.Background())
 			return nil, res.Err
 		}))
 	mustRegister(t, h, "deadlinecheck", script.Command(

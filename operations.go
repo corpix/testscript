@@ -11,6 +11,7 @@ import (
 	"runtime/debug"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -65,17 +66,27 @@ func validOperationName(name string) bool {
 // An Operation must be used on the goroutine that is executing the script.
 type Operation struct {
 	name  string
-	inv   *Invocation
-	scope *Scope
+	inv   *Invocation // the statement that reserved the operation
+	scope *Scope      // the owning scope
 
+	// mu guards the lifecycle state and outcome: the engine goroutine
+	// drives transitions, while scope-lineage watchers and waiters observe
+	// them from other goroutines.
+	mu    sync.Mutex
+	state opState
+
+	// ctx and cancel exist once the operation is started: the context is
+	// derived from the initiating invocation — its values and effective
+	// deadline — cut from its cancellation.
 	ctx    context.Context
-	cancel context.CancelCauseFunc
+	cancel func(error)
 
-	done chan struct{}
+	err error
+
+	done chan struct{} // closed when the operation completes
 
 	// completed by the operation goroutine when the task returns
 	stdout, stderr string
-	err            error
 
 	// collected marks that the operation's result has been consumed and its
 	// name released.
@@ -86,32 +97,54 @@ type Operation struct {
 	stopWatch func() bool
 
 	// want is the expectation the outcome is evaluated under: the one that
-	// accompanied the background intent, which a delegating chain carries
-	// from the statement that requested the work.
+	// accompanied the background intent, fixed by the statement that
+	// reserved the operation.
 	want expectedStatus
 }
+
+// The operation lifecycle: a background statement reserves the operation —
+// the name is claimed in its scope before the command runs — a delegated
+// forward or the command itself starts it, and it completes when its task
+// returns or its reservation is discarded. Transitions happen under mu.
+type opState int
+
+const (
+	opReserved opState = iota
+	opStarted
+	opDone
+)
 
 // Name returns the operation's name, or the empty string for an anonymous
 // operation.
 func (op *Operation) Name() string { return op.name }
 
-// Context returns the context governing the operation: it is canceled by an
-// explicit cancel request, by the disposal of the operation's owning scope,
-// by cancellation of the state's base context (the owner scope's lineage),
-// by its deadline, and when the operation completes. It carries the values
-// and the effective deadline of the invocation that started the operation.
-func (op *Operation) Context() context.Context { return op.ctx }
+// Context returns the context governing the operation once it is started:
+// it is canceled by an explicit cancel request, by the disposal of the
+// operation's owning scope, by cancellation of the state's base context
+// (the owner scope's lineage), by its deadline, and when the operation
+// completes. It carries the values and the effective deadline of the
+// invocation that started the task. Context returns nil while the operation
+// is still reserved — its background statement has not produced the task
+// that fixes the execution context.
+func (op *Operation) Context() context.Context {
+	op.mu.Lock()
+	defer op.mu.Unlock()
+	return op.ctx
+}
 
 // Cancel asks the operation to stop. Cancel is idempotent: the first call
-// records the cause and cancels the operation context; later calls, and
-// calls on a completed operation, do nothing and never change an outcome the
-// operation has already recorded.
+// records the cause and cancels the operation; later calls, and calls on a
+// completed operation, do nothing and never change an outcome the operation
+// has already recorded. Canceling a reserved operation discards the
+// reservation and releases the name.
 func (op *Operation) Cancel() {
-	select {
-	case <-op.done:
-		// A completed outcome is never reclassified after the fact.
+	op.mu.Lock()
+	defer op.mu.Unlock()
+	if op.state == opReserved {
+		op.releaseLocked()
 		return
-	default:
+	}
+	if op.cancel != nil {
 		op.cancel(errCanceledByRequest)
 	}
 }
@@ -121,45 +154,205 @@ func (op *Operation) Done() <-chan struct{} { return op.done }
 
 // Canceled reports whether the operation was canceled by an explicit cancel
 // request. A cancellation by scope disposal or by a deadline is not a
-// cancellation by request; the cause is read from the operation context, so
-// later calls can never reclassify a completed operation.
+// cancellation by request; the cause is read when the outcome is recorded,
+// so later calls can never reclassify a completed operation.
 func (op *Operation) Canceled() bool {
+	op.mu.Lock()
+	defer op.mu.Unlock()
+	if op.cancel == nil {
+		return false
+	}
 	return context.Cause(op.ctx) == errCanceledByRequest
 }
 
-// Wait blocks until the operation completes and returns its result. Wait is
-// repeatable and has no side effects: it does not route output and does not
-// release the operation's name. The result's error is nil for an operation
-// canceled by an explicit request, and carries any other failure the
-// operation reported.
-func (op *Operation) Wait() Result {
-	<-op.done
-	return Result{Stdout: op.stdout, Stderr: op.stderr, Err: op.resultErr()}
+// Wait blocks until the operation completes or ctx is done, and returns its
+// raw result. Wait is repeatable and has no side effects: it does not route
+// output and does not release the operation's name. The result's error is
+// nil for an operation canceled by an explicit request, and carries any
+// other failure the operation reported. The returned error reports the wait
+// itself — an interrupted context, or a reserved operation whose initiation
+// has not happened — and never the operation's outcome.
+func (op *Operation) Wait(ctx context.Context) (Result, error) {
+	op.mu.Lock()
+	if op.state == opReserved {
+		// The operation's initiation depends on the waiting handler
+		// returning; blocking here would deadlock.
+		name := op.displayName()
+		op.mu.Unlock()
+		return Result{}, fmt.Errorf("wait for operation %s: it has not been started", name)
+	}
+	done := op.done
+	op.mu.Unlock()
+
+	// Completion wins over interruption: when done and ctx are both ready,
+	// the select may pick either branch, so the context branch re-checks
+	// for completion.
+	select {
+	case <-done:
+	case <-ctx.Done():
+		select {
+		case <-done:
+		default:
+			return Result{}, ctx.Err()
+		}
+	}
+	return Result{Stdout: op.stdout, Stderr: op.stderr, Err: op.resultErr()}, nil
 }
 
-// collect waits for the operation to complete and releases its name: the
-// one-time collection the engine's collection paths share.
-func (op *Operation) collect() Result {
-	res := op.Wait()
+// collect waits for the operation to complete — bounded by ctx — and
+// releases its name: the one-time collection the engine's collection paths
+// share.
+func (op *Operation) collect(ctx context.Context) (Result, error) {
+	res, err := op.Wait(ctx)
+	if err != nil {
+		return res, err
+	}
+	op.mu.Lock()
 	op.collected = true
 	if op.scope != nil && op.name != "" {
 		if cur, ok := op.scope.byName[op.name]; ok && cur == op {
 			delete(op.scope.byName, op.name)
 		}
 	}
-	return res
+	op.mu.Unlock()
+	return res, nil
 }
 
-// Collect waits for the operation to complete, releases its name, and
-// returns the outcome evaluated under the operation's recorded expectation:
-// nil when the expectation absorbed it, the framed failure otherwise. A
-// handler that discards that error conceals the check, as with any command
-// error. Collection is one-time: a later wait command reports the operation
-// as unknown.
-func (op *Operation) Collect() Result {
-	res := op.collect()
+// Collect waits — bounded by ctx — for the operation to complete, releases
+// its name, and returns the outcome evaluated under the operation's
+// recorded expectation: nil when the expectation absorbed it, the framed
+// failure otherwise. A handler that discards that error conceals the check,
+// as with any command error. The returned error reports the wait or
+// collection itself; it never carries the operation's outcome. Collection
+// is one-time: a later wait command reports the operation as unknown.
+func (op *Operation) Collect(ctx context.Context) (Result, error) {
+	res, err := op.collect(ctx)
+	if err != nil {
+		return res, err
+	}
 	res.Err = evaluateWant(op.want, op.inv, res.Err)
-	return res
+	return res, nil
+}
+
+// release discards a reserved operation whose initiation failed or whose
+// intent was canceled: the name leaves the registry and the operation
+// completes as a benign cancellation. A started operation ignores release:
+// its name and outcome are managed by its scope and its task.
+
+// cancelIfStarted cancels a started operation with the given cause; a
+// reserved operation — never initiated — is released instead.
+func (op *Operation) cancelIfStarted(cause error) {
+	op.mu.Lock()
+	defer op.mu.Unlock()
+	if op.state == opReserved {
+		op.releaseLocked()
+		return
+	}
+	if op.cancel != nil {
+		op.cancel(cause)
+	}
+}
+
+func (op *Operation) release() {
+	op.mu.Lock()
+	defer op.mu.Unlock()
+	op.releaseLocked()
+}
+
+// releaseLocked is release with mu held.
+func (op *Operation) releaseLocked() {
+	if op.state != opReserved {
+		return
+	}
+	// The reservation is discarded: the name leaves the registry, the
+	// cancellation is recorded (so no later cause can re-attribute it),
+	// and the operation completes as a benign, already-consumed outcome.
+	op.state = opDone
+	op.err = context.Canceled
+	op.collected = true
+	if op.cancel != nil {
+		op.cancel(context.Canceled)
+	}
+	if op.scope != nil && op.name != "" {
+		if cur, ok := op.scope.byName[op.name]; ok && cur == op {
+			delete(op.scope.byName, op.name)
+		}
+	}
+	close(op.done)
+}
+
+// start initiates the reserved operation: the task runs under a context
+// derived from the initiating invocation — carrying its values and its
+// effective deadline, cut from its cancellation — and bounded by the scope
+// lineage. The operation must still be reserved; a delegated forward that
+// reaches start after another call started the operation is a state error.
+// refine re-derives the operation's context from the invocation that will
+// initiate it: a delegated forward's command carries its own frame
+// derivation, which must remain effective when the task starts.
+func (op *Operation) refine(parent context.Context) error {
+	op.mu.Lock()
+	defer op.mu.Unlock()
+	if op.state != opReserved {
+		return internal(errors.New("the operation has already been started"))
+	}
+	op.ctx, op.cancel = deriveContext(parent)
+	return nil
+}
+
+// pending reports whether the operation is still reserved: its task has not
+// been started and its reservation has not been released.
+func (op *Operation) pending() bool {
+	op.mu.Lock()
+	defer op.mu.Unlock()
+	return op.state == opReserved
+}
+
+// start initiates the reserved operation: the task runs under the operation
+// context — refined by the delegated forward that continued it, or derived
+// from the reserving invocation — bounded by the scope lineage.
+func (op *Operation) start(task Task) error {
+	op.mu.Lock()
+	defer op.mu.Unlock()
+	if op.state != opReserved {
+		return internal(fmt.Errorf("operation %s was already started or discarded", op.displayName()))
+	}
+	op.state = opStarted
+	go func() {
+		defer func() {
+			if r := recover(); r != nil {
+				op.mu.Lock()
+				op.stdout, op.stderr, op.err = "", "", internal(fmt.Errorf("operation panicked: %v\n%s", r, debug.Stack()))
+				op.mu.Unlock()
+			}
+			op.cancel(context.Canceled)
+			if op.stopWatch != nil {
+				op.stopWatch()
+			}
+			close(op.done)
+		}()
+		op.stdout, op.stderr, op.err = task(op.ctx)
+	}()
+	return nil
+}
+
+// deriveContext derives an operation context from a parent: the parent's
+// values and effective deadline are carried, its cancellation is cut, and a
+// fresh cancellation cause is returned for the operation's own lifecycle.
+func deriveContext(parent context.Context) (context.Context, func(error)) {
+	values := context.WithoutCancel(parent)
+	var releaseDeadline context.CancelFunc
+	ctx := values
+	if d, ok := parent.Deadline(); ok {
+		ctx, releaseDeadline = context.WithDeadlineCause(values, d, context.DeadlineExceeded)
+	}
+	exec, cancel := context.WithCancelCause(ctx)
+	cause := func(cause error) {
+		if releaseDeadline != nil {
+			releaseDeadline()
+		}
+		cancel(cause)
+	}
+	return exec, cause
 }
 
 // displayName returns the name for diagnostics, with a placeholder for
@@ -176,6 +369,11 @@ func (op *Operation) displayName() string {
 // deadline, the enclosing state — is a failure named by its cause; and any
 // independent error the operation reported stands on its own.
 func (op *Operation) resultErr() error {
+	if op.ctx == nil {
+		// The reservation was released before initiation: the outcome is a
+		// benign cancellation.
+		return context.Canceled
+	}
 	if op.err == nil {
 		return nil
 	}
@@ -197,128 +395,6 @@ func (op *Operation) resultErr() error {
 		}
 		return fmt.Errorf("operation %q was canceled by %v: %w", op.name, cause, op.err)
 	}
-}
-
-// start runs the operation's task in a goroutine. When the task returns the
-// operation is complete: its context is canceled and its result is
-// published.
-func (op *Operation) start(task Task) {
-	go func() {
-		defer func() {
-			// A panicking task is a programming defect, not an operation
-			// failure: the engine recovers it — one panic cannot take down
-			// the process or leave waiters blocked — and completes the
-			// operation with an engine-classified failure carrying the
-			// panic value and stack, which no expectation absorbs.
-			if r := recover(); r != nil {
-				op.stdout, op.stderr, op.err = "", "", internal(fmt.Errorf("operation panicked: %v\n%s", r, debug.Stack()))
-			}
-			op.cancel(context.Canceled)
-			if op.stopWatch != nil {
-				op.stopWatch()
-			}
-			close(op.done)
-		}()
-		op.stdout, op.stderr, op.err = task(op.ctx)
-	}()
-}
-
-// claimOperation validates name against the operations already registered in
-// the scope chain — a name held by an operation that has not been collected
-// yet is a collision, reported before the command runs — and returns the
-// operation under construction, with its context carrying the invocation's
-// context values and effective deadline under owner-controlled cancellation.
-func (s *Scope) claimOperation(name string, inv *Invocation) (*Operation, error) {
-	if err := s.live(); err != nil {
-		// A stale retained invocation must not register work into a scope
-		// that is closing or disposed: the disposal would neither cancel
-		// nor report it.
-		return nil, internal(err)
-	}
-	if name != "" {
-		// A background block header's claim travels with its body: claiming
-		// a claimed name collides, unless this invocation is itself a
-		// delegated forward of the innermost claim, in which case the claim
-		// transfers — the nested registration replaces it. Collected
-		// operations no longer hold their names. A name held by an
-		// unfinished operation anywhere in the scope chain is a collision
-		// too.
-		for i, claimed := range inv.claimed {
-			if claimed.collected || claimed.name != name {
-				continue
-			}
-			if inv.delegating == nil || i != len(inv.claimed)-1 {
-				return nil, internal(fmt.Errorf("operation name %q is already claimed by the enclosing block header", name))
-			}
-			inv.claimed = append(inv.claimed[:i], inv.claimed[i+1:]...)
-			break
-		}
-		if s.lookupOperation(name) != nil {
-			return nil, internal(fmt.Errorf("operation name %q is already used by an unfinished operation", name))
-		}
-	}
-	op := &Operation{
-		name:  name,
-		inv:   inv,
-		scope: s,
-		done:  make(chan struct{}),
-	}
-	values := context.WithoutCancel(inv.ctx)
-	var releaseDeadline context.CancelFunc
-	if d, ok := inv.ctx.Deadline(); ok {
-		values, releaseDeadline = context.WithDeadline(values, d)
-	}
-	causeCtx, cancelCause := context.WithCancelCause(values)
-	op.cancel = func(cause error) {
-		if releaseDeadline != nil {
-			releaseDeadline()
-		}
-		cancelCause(cause)
-	}
-	op.ctx = causeCtx
-	// The outcome is evaluated under the expectation that accompanied the
-	// background intent: a delegating chain carries it from the statement
-	// that requested the work, so a nested registration cannot conceal a
-	// failure behind its own (expectation-less) statement.
-	op.want = inv.intentWant
-	if op.want == "" {
-		op.want = inv.stmt.want
-	}
-	return op, nil
-}
-
-// register publishes the operation in the scope: it becomes visible to
-// lookups and to the scope's teardown, and it starts watching the scope's
-// lineage, so cancellation of the state's base context or of an enclosing
-// scope reaches the running operation with its cause — independently of the
-// disposal walk, which records its own cause once begun, either in this
-// scope or at the state's teardown.
-func (s *Scope) register(op *Operation) {
-	s.ops = append(s.ops, op)
-	if s.lineage != nil {
-		// Watch the scope's cancellation lineage: cancellation of the
-		// state's base context or of an enclosing scope reaches the running
-		// operation with its cause. The watcher stops when the operation
-		// completes, so live operations bound the cost.
-		stop := context.AfterFunc(s.lineage, func() {
-			op.cancel(context.Cause(s.lineage))
-		})
-		op.stopWatch = stop
-	}
-	if op.name != "" {
-		if s.byName == nil {
-			s.byName = make(map[string]*Operation)
-		}
-		s.byName[op.name] = op
-	}
-}
-
-// release discards an operation that produced no work: its context is
-// canceled, and its name claim — never having been registered — vanishes
-// with it. Nested operations are unaffected:
-// their contexts were cut from this one at creation.
-func (op *Operation) release() {
-	op.cancel(context.Canceled)
 }
 
 // lookupOperation resolves name through the scope chain, innermost first.
@@ -382,15 +458,13 @@ func (inv *Invocation) waitOperations(names []string) error {
 			select {
 			case <-op.done:
 			default:
-				// The wait was interrupted: the operation is not collected,
-				// its name is not released, and it keeps running.
 				evalErrs = joinErr(evalErrs, internal(fmt.Errorf("wait for operation %s was interrupted: %w",
 					strconv.Quote(op.displayName()), inv.ctx.Err())))
 				interrupted = true
 				return
 			}
 		}
-		stdout, stderr, evalErr := inv.collectOperation(op)
+		stdout, stderr, evalErr := inv.collectOperation(op, inv.ctx)
 		if route {
 			if stdout != "" {
 				stdouts = append(stdouts, stdout)
@@ -433,8 +507,8 @@ func (inv *Invocation) waitOperations(names []string) error {
 // buffers and log — or to the inherited capture while that capture is still
 // live — evaluates its outcome under the operation's own recorded
 // expectation, and releases its name.
-func (inv *Invocation) collectOperation(op *Operation) (stdout, stderr string, evalErr error) {
-	res := op.collect()
+func (inv *Invocation) collectOperation(op *Operation, waitCtx context.Context) (stdout, stderr string, evalErr error) {
+	res, collectErr := op.collect(waitCtx)
 	s := inv.State
 	beforeArgs := ""
 	if len(op.inv.Args) > 0 {
@@ -443,6 +517,11 @@ func (inv *Invocation) collectOperation(op *Operation) (stdout, stderr string, e
 	// The operation header is engine diagnostics: it stays in the log even
 	// when the surrounding execution captures command output.
 	s.Logf("[background] %s%s%s\n", op.inv.stmt.name, beforeArgs, quoteArgs(op.inv.Args))
+	if collectErr != nil {
+		// The wait was interrupted: the operation is neither collected nor
+		// released; the error reports the wait itself.
+		return "", "", collectErr
+	}
 	if inv.sink != nil && !inv.sink.closed {
 		// A capture opened by an enclosing invocation holds the operation's
 		// output while that execution is live; the state's buffers are not

@@ -155,7 +155,10 @@ func (s *Scope) finalize(deadline time.Time) error {
 	// of its cooperative siblings. The remainder of the bound is shared
 	// with the child scopes drained afterwards.
 	for _, op := range s.ops {
-		op.cancel(errScopeClosing)
+		// A reserved operation was never initiated: its statement released
+		// it, or a panicking handler left it behind — either way there is
+		// no live work to cancel.
+		op.cancelIfStarted(errScopeClosing)
 	}
 	timer := time.NewTimer(time.Until(deadline))
 	defer timer.Stop()
@@ -185,7 +188,9 @@ func (s *Scope) finalize(deadline time.Time) error {
 				continue
 			}
 		}
-		if _, _, evalErr := op.inv.collectOperation(op); evalErr != nil {
+		// The disposal's collection waits on the operation's completion;
+		// the join's own timer bounds it.
+		if _, _, evalErr := op.inv.collectOperation(op, context.Background()); evalErr != nil {
 			opErr = joinErr(opErr, evalErr)
 		}
 		op.collected = true
@@ -396,36 +401,22 @@ func (s *Scope) Invoke(call Call) Result {
 	if err != nil {
 		return Result{Err: err}
 	}
-	if call.Background && s.origin != nil && s.origin.Background {
-		// The opening statement carries the intent: producing no task is its
-		// normal outcome once the nested call registers the operation. The
-		// operation remains owned by this scope. A forward after the intent
-		// was consumed would register a second operation; a foreground
-		// statement carries no intent and may start several operations.
-		if s.origin.delegatedConsumed {
-			if f.cancel != nil {
-				f.cancel()
-			}
-			return Result{Err: internal(errors.New("delegating command forwarded the background intent more than once"))}
-		}
-		s.origin.delegatedBackground = true
-		f.delegating = s.origin
-		// The expectation travels with the intent: the eventual outcome is
-		// evaluated under the statement that requested the work.
-		f.intentWant = s.origin.intentWant
-		if f.intentWant == "" {
-			f.intentWant = s.origin.stmt.want
-		}
-	}
 	if err := checkBlockCall(call); err != nil {
 		if f.cancel != nil {
 			f.cancel()
 		}
 		return Result{Err: err}
 	}
-	// The outstanding claims travel with nested invocations.
+	// The opening statement's pending operation travels with nested
+	// invocations: a background call made inside the scope continues it
+	// and marks the opening invocation as having participated in
+	// background initiation.
 	if s.origin != nil {
-		f.claimed = s.origin.claimed
+		f.operation = s.origin.operation
+		f.delegated = call.Background
+		if call.Background {
+			s.origin.forwardedBackground = true
+		}
 	}
 	st := &stmt{
 		file:       s.file,
@@ -437,6 +428,66 @@ func (s *Scope) Invoke(call Call) Result {
 		body:       call.Block,
 	}
 	return s.engine.dispatch(s.state, st, f)
+}
+
+// reserve creates an operation for a background statement: the name is
+// reserved in the scope immediately — a later claim of it collides before
+// any handler side effect — and the operation stays reserved until its task
+// is started or the reservation is released.
+func (s *Scope) reserve(name string, want expectedStatus, inv *Invocation) (*Operation, error) {
+	if err := s.live(); err != nil {
+		// A stale retained invocation must not reserve work into a scope
+		// that is closing or disposed: the disposal would neither cancel
+		// nor report it.
+		return nil, internal(err)
+	}
+	if name != "" {
+		if s.lookupOperation(name) != nil {
+			return nil, internal(fmt.Errorf("operation name %q is already used by an unfinished operation", name))
+		}
+	}
+	op := &Operation{
+		name:  name,
+		inv:   inv,
+		scope: s,
+		done:  make(chan struct{}),
+		state: opReserved,
+		want:  want,
+	}
+	// The reservation context carries cancellation only — scope disposal,
+	// lineage, cancel requests, and discard. The executing context is
+	// refined at initiation, from the invocation that starts the task.
+	op.ctx, op.cancel = deriveContext(inv.ctx)
+	if name != "" {
+		if s.byName == nil {
+			s.byName = make(map[string]*Operation)
+		}
+		s.byName[name] = op
+	}
+	s.ops = append(s.ops, op)
+	if s.lineage != nil {
+		// Watch the scope's cancellation lineage: cancellation of the
+		// state's base context or of an enclosing scope reaches the
+		// operation with its cause. The watcher stops when the operation
+		// completes, so live operations bound the cost.
+		lineage := s.lineage
+		op.stopWatch = context.AfterFunc(lineage, func() {
+			op.mu.Lock()
+			defer op.mu.Unlock()
+			switch op.state {
+			case opReserved:
+				// The state was canceled while the operation was still
+				// reserved: discard it. The registry entry is dropped by
+				// the statement's own release.
+				op.state = opDone
+				op.err = context.Canceled
+				close(op.done)
+			default:
+				op.cancel(context.Cause(lineage))
+			}
+		})
+	}
+	return op, nil
 }
 
 // checkBlockCall rejects a direct block invocation that carries background

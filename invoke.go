@@ -59,33 +59,25 @@ type Invocation struct {
 	// block is the block supplied to the command, or nil.
 	block *Block
 
-	// claimed are the operations claimed by this background statement and
-	// the enclosing background block headers: claims made inside the body
-	// see those names as taken.
-	claimed []*Operation
-
 	// sink is the capture the invocation's output flows into, or nil when
 	// output is routed to the state's buffers and log.
 	sink *outputSink
 
-	// delegatedBackground marks that this invocation already forwarded its
-	// background intent to a nested call: producing no task is then the
-	// normal outcome of a delegating command, but only once the nested call
-	// has registered the operation (delegatedConsumed).
-	delegatedBackground bool
+	// operation is the operation this background statement reserved, when
+	// the statement carries a & marker and a nested call has been made. A
+	// nested background call from this statement continues it; foreground
+	// statements hold none and start independent operations.
+	operation *Operation
 
-	// delegating is the invocation whose background intent this invocation
-	// was created to forward, or nil for a statement-level invocation.
-	delegating *Invocation
+	// delegated marks that this invocation was created by a delegated
+	// forward — a nested background call from a background statement — so
+	// its own background call continues the forwarded operation.
+	delegated bool
 
-	// intentWant is the expectation that accompanied the forwarded intent:
-	// the statement prefix of the background statement that requested the
-	// work, carried down a delegation chain.
-	intentWant expectedStatus
-
-	// delegatedConsumed marks that the forwarded intent became a registered
-	// operation; it propagates up a delegation chain with the acceptance.
-	delegatedConsumed bool
+	// forwardedBackground marks that this invocation made a nested
+	// background call: it participated in background initiation, which
+	// keeps the Async usage declaration optional for a fallback task.
+	forwardedBackground bool
 }
 
 // Block returns the block supplied to the command, or nil when the command
@@ -247,31 +239,22 @@ func (inv *Invocation) Invoke(call Call) Result {
 		}
 		return Result{Err: err}
 	}
-	// The outstanding claims travel with nested invocations: a background
-	// block header's claim is taken for its whole body, through forwarding,
-	// and a delegating forward transfers it at the nested claim.
-	f.claimed = inv.claimed
-	if call.Background && inv.Background {
-		// Forwarding a background call from this background statement is
-		// delegation: producing no task is then the normal outcome of this
-		// command, once the nested call registers its operation. A forward
-		// after the intent was consumed would register a second operation;
-		// one after a failed attempt is a legitimate retry. A foreground
-		// statement carries no intent and may start several operations.
-		if inv.delegatedConsumed {
-			if f.cancel != nil {
-				f.cancel()
-			}
-			return Result{Err: internal(errors.New("delegating command forwarded the background intent more than once"))}
+	// The pending operation travels with nested invocations: a background
+	// call made by a background statement continues it. A background call
+	// also marks the invocation as having participated in background
+	// initiation.
+	f.operation = inv.operation
+	f.delegated = call.Background
+	if call.Background {
+		inv.forwardedBackground = true
+	}
+	if call.Background && inv.operation != nil && inv.operation.state != opReserved {
+		// The statement's reserved operation is already running: another
+		// background call would start a second one.
+		if f.cancel != nil {
+			f.cancel()
 		}
-		inv.delegatedBackground = true
-		f.delegating = inv
-		// The expectation travels with the intent: the eventual outcome is
-		// evaluated under the statement that requested the work.
-		f.intentWant = inv.intentWant
-		if f.intentWant == "" {
-			f.intentWant = inv.stmt.want
-		}
+		return Result{Err: internal(errors.New("delegating command forwarded the background intent more than once"))}
 	}
 	st := &stmt{
 		file:       inv.stmt.file,
@@ -330,16 +313,13 @@ type frame struct {
 	scope  *Scope
 	sink   *outputSink
 
-	// delegating is the invocation forwarding background intent through the
-	// nested invocation built from this frame, or nil.
-	delegating *Invocation
+	// operation is the pending operation a background statement reserved,
+	// inherited by its nested background calls.
+	operation *Operation
 
-	// intentWant is the expectation carried with the forwarded intent.
-	intentWant expectedStatus
-
-	// claimed are the operations claimed by background block headers
-	// enclosing the statements this frame executes.
-	claimed []*Operation
+	// delegated marks a nested background call created by a delegating
+	// forward.
+	delegated bool
 }
 
 // An outputSink accumulates the output of one captured nested execution. It
@@ -409,9 +389,12 @@ func (e *Engine) dispatch(s *State, st *stmt, f *frame) Result {
 		if f.scope != nil {
 			inv.scope = f.scope
 		}
-		inv.delegating = f.delegating
-		inv.intentWant = f.intentWant
-		inv.claimed = f.claimed
+		inv.delegated = f.delegated
+		if st.background {
+			// A delegated forward continues the operation the delegating
+			// statement reserved; body statements reserve their own.
+			inv.operation = f.operation
+		}
 	}
 
 	if st.body != nil && st.name == "" {
@@ -455,7 +438,7 @@ func (e *Engine) runBlock(inv *Invocation, body *Block) Result {
 		if st.text != "" {
 			inv.State.Logf("> %s\n", st.text)
 		}
-		frame := &frame{ctx: inv.ctx, scope: inv.scope, sink: inv.sink, claimed: inv.claimed}
+		frame := &frame{ctx: inv.ctx, scope: inv.scope, sink: inv.sink, operation: inv.operation}
 		if res := e.dispatch(inv.State, st, frame); res.Err != nil {
 			return res
 		}
@@ -506,45 +489,85 @@ func (inv *Invocation) run(impl Cmd) Result {
 	return Result{Stdout: stdout, Stderr: stderr}
 }
 
-// runBackground starts a background command: the command's task runs in a
-// goroutine under an operation context that outlives the initiating
-// invocation, and the engine registers an operation owned by the
-// invocation's scope. Initiation is synchronous in the calling goroutine.
+// runBackground starts a background command. The statement's operation was
+// reserved before the command ran — its name is already claimed in the
+// scope — and one of three things happens here, all decided after the
+// command's Run returns:
+//
+//   - the command produced a task: the reserved operation is started with
+//     it, under a context derived from the initiating invocation;
+//   - a delegated forward already started it: the delegating command must
+//     not contribute work of its own, and the reservation is satisfied;
+//   - the command failed or produced nothing: the reservation is released,
+//     and a delegating command that hid the failure is rejected.
+//
+// Initiation is synchronous in the calling goroutine.
+// runBackground starts a background command. The statement's operation was
+// reserved before the command ran — its name is already claimed in the
+// scope — and one of three things happens here, all decided after the
+// command's Run returns:
+//
+//   - the command produced a task: the reserved operation is started with
+//     it, under a context derived from the initiating invocation;
+//   - a delegated forward already started it: the delegating command must
+//     not contribute work of its own, and the reservation is satisfied;
+//   - the command failed or produced nothing: the reservation is released,
+//     and a delegating command that hid the failure is rejected.
+//
+// Initiation is synchronous in the calling goroutine.
 func (e *Engine) runBackground(inv *Invocation, impl Cmd, st *stmt) Result {
-	// The operation identity is claimed before the command runs: a name
-	// collision is reported before any handler side effect.
-	op, err := inv.scope.claimOperation(st.opName, inv)
-	if err != nil {
-		return Result{Err: inv.fail(err)}
+	op := inv.operation
+	continueReserved := false
+	if op != nil && op.pending() {
+		// The statement's reserved operation is outstanding: a delegated
+		// forward continues it, a body statement claiming the name
+		// collides, and a renamed forward is rejected.
+		if inv.delegated {
+			if st.opName != "" && st.opName != op.name {
+				return Result{Err: st.locate(internal(fmt.Errorf("a delegated background call must keep the operation name %q", op.name)))}
+			}
+			continueReserved = true
+		} else if st.opName == op.name {
+			return Result{Err: st.locate(internal(fmt.Errorf("operation name %q is already reserved by the enclosing background statement", st.opName)))}
+		}
 	}
-	// The operation context governs synchronous initiation: commands bind
-	// the processes and resources they start to it.
+	if !continueReserved {
+		// A fresh reservation: no pending operation, or a released one
+		// (a retry after a failed forward is legitimate), or an
+		// independent operation under a different name.
+		reserved, err := inv.scope.reserve(st.opName, st.want, inv)
+		if err != nil {
+			return Result{Err: st.locate(internal(err))}
+		}
+		op = reserved
+		inv.operation = op
+	} else {
+		// Re-derive the execution context for this initiation: nested
+		// derivations — a modifier's, for example — remain effective.
+		if err := op.refine(inv.ctx); err != nil {
+			return Result{Err: st.locate(internal(err))}
+		}
+	}
+	// The command binds the operation's context: scope disposal, lineage
+	// cancellation, cancel requests, and the effective deadline reach it.
 	inv.ctx = op.ctx
-	// The claimed name is taken for the body: a statement inside the block
-	// claiming it is a collision, while a delegating forward transfers it.
-	inv.claimed = append(inv.claimed, op)
 
 	task, runErr := impl.Run(inv)
 	if task == nil {
-		op.release()
 		if runErr != nil {
+			op.release()
 			return Result{Err: evaluate(inv, runErr)}
 		}
-		if inv.delegatedBackground {
-			if !inv.delegatedConsumed {
-				// The nested call failed and the command hid the failure:
-				// the background intent would silently do nothing.
-				return Result{Err: inv.fail(internal(errors.New("delegating command discarded a failed nested call")))}
-			}
-			// The nested call registered the operation; the intent is
+		if !op.pending() {
+			// A delegated forward started the operation: the intent is
 			// satisfied by exactly that one operation.
-			if inv.delegating != nil {
-				inv.delegating.delegatedConsumed = true
-			}
 			return Result{}
 		}
-		if !impl.Usage().Async {
-			return Result{Err: inv.fail(internal(errors.New("command cannot be run in background")))}
+		op.release()
+		if inv.forwardedBackground {
+			// The nested call failed and the command hid the failure: the
+			// background intent would silently do nothing.
+			return Result{Err: inv.fail(internal(errors.New("the command discarded the background intent")))}
 		}
 		return Result{Err: inv.fail(internal(errors.New("internal error: async command returned no task")))}
 	}
@@ -552,30 +575,29 @@ func (e *Engine) runBackground(inv *Invocation, impl Cmd, st *stmt) Result {
 		op.release()
 		return Result{Err: evaluate(inv, runErr)}
 	}
-	if inv.delegatedBackground && inv.delegatedConsumed {
-		// A delegating command must not start an operation of its own: the
-		// nested call already registered exactly one.
-		op.release()
+	if !op.pending() {
+		// A delegated forward already started the operation: the delegating
+		// command must not start another.
 		return Result{Err: inv.fail(internal(errors.New("delegating command started its own operation")))}
 	}
-	if !impl.Usage().Async && !inv.delegatedBackground {
+	if !impl.Usage().Async && !inv.forwardedBackground {
 		// The command contributed work of its own but never declared itself
-		// meaningful in the background.
+		// meaningful in the background — a command that forwarded a
+		// background call is exempt: it fell back to its own operation
+		// after the forward failed.
 		op.release()
 		return Result{Err: inv.fail(internal(errors.New("command cannot be run in background")))}
 	}
 
-	// Register only in a live scope: a handler that tore the execution down
-	// during Run must not leave behind an operation the disposal would
+	// Start only against a live scope: a handler that tore the execution
+	// down during Run must not leave behind an operation the disposal would
 	// neither cancel nor report.
 	if err := inv.scope.live(); err != nil {
 		op.release()
 		return Result{Err: inv.fail(internal(err))}
 	}
-	inv.scope.register(op)
-	op.start(task)
-	if inv.delegating != nil {
-		inv.delegating.delegatedConsumed = true
+	if err := op.start(task); err != nil {
+		return Result{Err: inv.fail(err)}
 	}
 	// Clear stdout and stderr, since they no longer correspond to the last
 	// command executed.
