@@ -452,9 +452,8 @@ func (s *Scope) Invoke(call Call) Result {
 		}
 		return Result{Err: err}
 	}
-	if call.Block != nil && s.origin != nil && call.Block == s.origin.block && s.origin.claimed != nil {
-		// Forwarding the opening statement's own block carries its claim:
-		// the block's statements see the claimed name as taken.
+	// The outstanding claims travel with nested invocations.
+	if s.origin != nil {
 		f.claimed = s.origin.claimed
 	}
 	st := &stmt{

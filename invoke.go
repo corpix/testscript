@@ -59,9 +59,10 @@ type Invocation struct {
 	// block is the block supplied to the command, or nil.
 	block *Block
 
-	// claimed is the operation this background statement has claimed for
-	// its body: claims made inside the body see the name as taken.
-	claimed *Operation
+	// claimed are the operations claimed by this background statement and
+	// the enclosing background block headers: claims made inside the body
+	// see those names as taken.
+	claimed []*Operation
 
 	// sink is the capture the invocation's output flows into, or nil when
 	// output is routed to the state's buffers and log.
@@ -246,11 +247,10 @@ func (inv *Invocation) Invoke(call Call) Result {
 		}
 		return Result{Err: err}
 	}
-	if call.Block != nil && call.Block == inv.block && inv.claimed != nil {
-		// Forwarding the invocation's own block carries its claim: the
-		// block's statements see the header's claimed name as taken.
-		f.claimed = inv.claimed
-	}
+	// The outstanding claims travel with nested invocations: a background
+	// block header's claim is taken for its whole body, through forwarding,
+	// and a delegating forward transfers it at the nested claim.
+	f.claimed = inv.claimed
 	if call.Background && inv.Background {
 		// Forwarding a background call from this background statement is
 		// delegation: producing no task is then the normal outcome of this
@@ -337,9 +337,9 @@ type frame struct {
 	// intentWant is the expectation carried with the forwarded intent.
 	intentWant expectedStatus
 
-	// claimed is the operation a background block header has claimed for
-	// its body: body statements see the name as taken.
-	claimed *Operation
+	// claimed are the operations claimed by background block headers
+	// enclosing the statements this frame executes.
+	claimed []*Operation
 }
 
 // An outputSink accumulates the output of one captured nested execution. It
@@ -521,8 +521,8 @@ func (e *Engine) runBackground(inv *Invocation, impl Cmd, st *stmt) Result {
 	// the processes and resources they start to it.
 	inv.ctx = op.ctx
 	// The claimed name is taken for the body: a statement inside the block
-	// claiming it is a collision, not a silent overwrite.
-	inv.claimed = op
+	// claiming it is a collision, while a delegating forward transfers it.
+	inv.claimed = append(inv.claimed, op)
 
 	task, runErr := impl.Run(inv)
 	if task == nil {

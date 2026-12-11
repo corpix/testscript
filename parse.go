@@ -280,7 +280,7 @@ func (e errStr) Error() string { return string(e) }
 // statements with source locations. It can be executed any number of times —
 // each execution resolves commands and expands arguments anew, against what
 // is current at that time — and forwarded to other commands through
-// [Call.Body]. Blocks are created by parsing; there is no way to build one
+// [Call.Block]. Blocks are created by parsing; there is no way to build one
 // programmatically.
 type Block struct {
 	stmts []*stmt

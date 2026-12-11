@@ -229,15 +229,21 @@ func (s *Scope) claimOperation(name string, inv *Invocation) (*Operation, error)
 		return nil, internal(err)
 	}
 	if name != "" {
-		// A name held by an unfinished operation anywhere in the scope chain
-		// is a collision. Operations become visible at register, which
-		// follows the initiating command's Run: initiation is synchronous,
-		// so a delegating command's nested call claims the name afresh while
-		// the outer claim is discarded unused — but a claim made inside a
-		// background block header's body collides with the header's own
-		// claim.
-		if inv.claimed != nil && name == inv.claimed.name {
-			return nil, internal(fmt.Errorf("operation name %q is already claimed by the enclosing block header", name))
+		// A background block header's claim travels with its body: claiming
+		// a claimed name collides, unless this invocation is itself a
+		// delegated forward, in which case the claim transfers — the nested
+		// registration replaces it. Collected operations no longer hold
+		// their names. A name held by an unfinished operation anywhere in
+		// the scope chain is a collision too.
+		for i, claimed := range inv.claimed {
+			if claimed.collected || claimed.name != name {
+				continue
+			}
+			if inv.delegating == nil {
+				return nil, internal(fmt.Errorf("operation name %q is already claimed by the enclosing block header", name))
+			}
+			inv.claimed = append(inv.claimed[:i], inv.claimed[i+1:]...)
+			break
 		}
 		if s.lookupOperation(name) != nil {
 			return nil, internal(fmt.Errorf("operation name %q is already used by an unfinished operation", name))

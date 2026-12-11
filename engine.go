@@ -435,7 +435,7 @@ func (e *Engine) listCmds(w io.Writer, verbose bool, lookup func(string) Cmd, na
 			suffix = " [&]"
 		}
 		if usage.Block != "" {
-			suffix += " do <" + usage.Block + "> end"
+			suffix += " do " + usage.Block + " end"
 		}
 
 		_, err := fmt.Fprintf(w, "%s %s%s\n\t%s\n", name, usage.Args, suffix, usage.Summary)

@@ -1192,6 +1192,70 @@ func TestBlockHeaderClaimCollision(t *testing.T) {
 	}
 }
 
+// TestBlockClaimTransferAndDepth pins the claim chain's transfer and depth
+// semantics: a delegating forward transfers the header's claim to the nested
+// registration (composition), a claim of a different name composes at depth,
+// a name claimed by an enclosing header still collides from a nested body,
+// and a collected claim releases its name for reuse.
+func TestBlockClaimTransferAndDepth(t *testing.T) {
+	newH := func(t *testing.T) *harness {
+		h := newOperationHarness(t)
+		mustRegister(t, h, "wait", script.Wait())
+		mustRegister(t, h, "worker", script.Command(
+			script.CmdUsage{Summary: "run in the background until canceled", Async: true, Block: "<action...>"},
+			func(inv *script.Invocation) (script.Task, error) {
+				return func(ctx context.Context) (string, string, error) {
+					<-ctx.Done()
+					return "", "", ctx.Err()
+				}, nil
+			}))
+		mustRegister(t, h, "note", script.Command(
+			script.CmdUsage{Summary: "record the argument", Args: "what"},
+			func(inv *script.Invocation) (script.Task, error) {
+				h.appendLog(inv.Args[0])
+				return nil, nil
+			}))
+		mustRegister(t, h, "nested", script.Command(
+			script.CmdUsage{Summary: "run the block in a nested scope", Block: "<action...>"},
+			func(inv *script.Invocation) (script.Task, error) {
+				return nil, inv.InScope(func(s *script.Scope) error {
+					return s.Invoke(script.Call{Block: inv.Block()}).Err
+				})
+			}))
+		// A forwarding modifier that carries the block and the background
+		// intent, overriding the harness default.
+		mustRegister(t, h, "modifier", script.Command(
+			script.CmdUsage{Summary: "invoke the named command", Args: "<command> [arg...]", Block: "<action...>"},
+			func(inv *script.Invocation) (script.Task, error) {
+				return nil, inv.Invoke(script.Call{
+					Name:          inv.Args[0],
+					Args:          inv.Raw[1:],
+					Background:    inv.Background,
+					OperationName: inv.OperationName,
+					Block:         inv.Block(),
+				}).Err
+			}))
+		return h
+	}
+
+	// A delegating forward transfers the header's claim: composition holds
+	// — no collision, the nested worker starts, and cancel/wait resolve it.
+	h := newH(t)
+	h.run(t, "modifier worker &first do\nend\ncancel first\nwait first\n")
+
+	// At depth two, a name claimed by an enclosing header still collides
+	// from the nested body.
+	h = newH(t)
+	err := h.runErr(t, "nested &op do\nnested do\nworker &op\nend\nend")
+	if !strings.Contains(err.Error(), "already claimed by the enclosing block header") {
+		t.Fatalf("error = %v; want the depth-two collision", err)
+	}
+
+	// A collected claim releases its name for reuse.
+	h = newH(t)
+	h.run(t, "worker &gone\ncancel gone\nwait gone\nmodifier worker &gone do\nend\ncancel gone\nwait gone\n")
+}
+
 // TestCleanupTearingDownFailsWithoutRecursion pins that a cleanup calling
 // CloseAndWait does not re-enter the disposal: the re-entrant call fails,
 // the cleanup's failure is reported, and the process survives with a clean
