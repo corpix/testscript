@@ -197,6 +197,8 @@ func FuzzQuoteParseRoundTrip(f *testing.F) {
 				t.Skip("quoteArgs cannot represent empty arguments")
 			case "&":
 				t.Skip("a trailing '&' argument would be consumed as the background marker")
+			case "do":
+				t.Skip("a trailing 'do' argument would be consumed as the block marker")
 			}
 			if strings.HasPrefix(arg, "&") {
 				t.Skip("a trailing '&name' argument would be consumed as the background marker")
