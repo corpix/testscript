@@ -56,6 +56,9 @@ type Invocation struct {
 	Background    bool
 	OperationName string
 
+	// block is the block supplied to the command, or nil.
+	block *Block
+
 	// sink is the capture the invocation's output flows into, or nil when
 	// output is routed to the state's buffers and log.
 	sink *outputSink
@@ -78,6 +81,14 @@ type Invocation struct {
 	// delegatedConsumed marks that the forwarded intent became a registered
 	// operation; it propagates up a delegation chain with the acceptance.
 	delegatedConsumed bool
+}
+
+// Block returns the block supplied to the command, or nil when the command
+// was invoked without one. An absent block is distinct from a supplied but
+// empty one: Block reports nil for the former, and [Block.Empty] identifies
+// the latter.
+func (inv *Invocation) Block() *Block {
+	return inv.block
 }
 
 // Value returns the value stored under key in the invocation's scope chain.
@@ -155,6 +166,14 @@ type Call struct {
 	// Args are the command's arguments, unexpanded.
 	Args []Arg
 
+	// Body, when non-nil, supplies a block to the command: the parsed
+	// statements a block-capable handler executes — zero, one, or many
+	// times — under whatever context, scope, and capture the call carries.
+	// With an empty Name the engine executes the body directly instead of
+	// resolving a command. Forward an invocation's own block with
+	// [Invocation.Block].
+	Body *Block
+
 	// Derive, when non-nil, derives the context the nested invocation runs
 	// under from the caller's context. Derive must return a context and a
 	// cancel function derived from that parent — the engine assumes ownership
@@ -216,6 +235,14 @@ func (inv *Invocation) Invoke(call Call) Result {
 	if err != nil {
 		return Result{Err: err}
 	}
+	if call.Body != nil && call.Name == "" && (call.Background || call.OperationName != "") {
+		// A direct block invocation runs synchronously under the supervising
+		// handler: background intent has no meaning for it.
+		if f.cancel != nil {
+			f.cancel()
+		}
+		return Result{Err: internal(errors.New("a block invocation cannot run in the background"))}
+	}
 	if call.Background && inv.Background {
 		// Forwarding a background call from this background statement is
 		// delegation: producing no task is then the normal outcome of this
@@ -245,6 +272,7 @@ func (inv *Invocation) Invoke(call Call) Result {
 		args:       call.Args,
 		background: call.Background,
 		opName:     call.OperationName,
+		body:       call.Body,
 	}
 	if call.CaptureOutput {
 		// The capture closes when this invocation returns — normally or
@@ -360,6 +388,7 @@ func (e *Engine) dispatch(s *State, st *stmt, f *frame) Result {
 		scope:         s.root,
 		Background:    st.background,
 		OperationName: st.opName,
+		block:         st.body,
 	}
 	if f != nil {
 		if f.ctx != nil {
@@ -372,7 +401,20 @@ func (e *Engine) dispatch(s *State, st *stmt, f *frame) Result {
 		inv.intentWant = f.intentWant
 	}
 
+	if st.body != nil && st.name == "" {
+		// A direct block invocation executes the body's statements instead
+		// of resolving a command.
+		if st.background || st.opName != "" {
+			return Result{Err: st.locate(internal(errors.New("a block invocation cannot run in the background")))}
+		}
+		return e.runBlock(inv, st.body)
+	}
+
 	if impl := e.resolve(st.name, inv.scope); impl != nil {
+		if st.body != nil && impl.Usage().Block == "" {
+			// The command's declared usage does not cover a block.
+			return Result{Err: st.locate(internal(errors.New("command does not accept a block")))}
+		}
 		// Determine which arguments the command interprets as regular
 		// expressions, then expand variables in the arguments.
 		var regexpArgs []int
@@ -390,6 +432,24 @@ func (e *Engine) dispatch(s *State, st *stmt, f *frame) Result {
 	// them as the script wrote them, expanded.
 	inv.Args = expandArgs(s, st.args, nil)
 	return Result{Err: inv.fail(internal(errors.New("unknown command")))}
+}
+
+// runBlock executes the statements of a block body in sequence, through the
+// dispatcher: each statement resolves its command and expands its arguments
+// anew, against the block invocation's scope, context, and capture. The
+// first failing statement ends the block with its classified outcome; a
+// control outcome reaches the supervising handler, which propagates or
+// handles it.
+func (e *Engine) runBlock(inv *Invocation, body *Block) Result {
+	for _, st := range body.stmts {
+		if st.text != "" {
+			inv.State.Logf("> %s\n", st.text)
+		}
+		if res := e.dispatch(inv.State, st, &frame{ctx: inv.ctx, scope: inv.scope, sink: inv.sink}); res.Err != nil {
+			return res
+		}
+	}
+	return Result{}
 }
 
 // run invokes the command implementation in the foreground and evaluates its

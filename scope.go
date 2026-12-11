@@ -453,6 +453,15 @@ func (s *Scope) Invoke(call Call) Result {
 		args:       call.Args,
 		background: call.Background,
 		opName:     call.OperationName,
+		body:       call.Body,
+	}
+	if call.Body != nil && call.Name == "" && (call.Background || call.OperationName != "") {
+		// A direct block invocation runs synchronously under the supervising
+		// handler: background intent has no meaning for it.
+		if f.cancel != nil {
+			f.cancel()
+		}
+		return Result{Err: internal(errors.New("a block invocation cannot run in the background"))}
 	}
 	return s.engine.dispatch(s.state, st, f)
 }
