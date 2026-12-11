@@ -63,6 +63,11 @@ type Scope struct {
 	// walk once it has begun, so a disposal reports its own scope closing.
 	disposal atomic.Bool
 
+	// finalizing marks that this scope's finalize is on the stack, so a
+	// re-entrant finalize — a cleanup tearing the execution down — fails
+	// instead of recursing.
+	finalizing atomic.Bool
+
 	// origin is the invocation that opened the scope. It is used only to
 	// account background intent delegated through [Scope.Invoke]: the
 	// operations themselves are owned by this scope.
@@ -146,12 +151,20 @@ func (inv *Invocation) InScope(fn func(*Scope) error) (err error) {
 // still run.
 //
 // If an owned operation does not stop within the bound, or a child scope is
-// still closing after the drain, the scope stays closing: its cleanups are
-// not run — a live operation may still be using the resources they would
-// release — and finalize reports a terminal failure naming what is stuck.
-// Teardown is retryable: it resumes once the operations terminate, and
-// completes only when every cleanup has run.
+// still closing after the drain — or its disposal has not begun, its body
+// still running — the scope stays closing: its cleanups are not run — a live
+// operation may still be using the resources they would release — and
+// finalize reports a terminal failure naming what is stuck or still open.
+// Teardown is retryable: it resumes once the operations terminate and open
+// scopes dispose themselves, and completes only when every cleanup has run.
 func (s *Scope) finalize(deadline time.Time) error {
+	// finalize is non-reentrant: a cleanup that tears the execution down
+	// would otherwise re-enter this disposal and recurse. The re-entrant
+	// call fails, and the cleanup records the failure like any other.
+	if !s.finalizing.CompareAndSwap(false, true) {
+		return internal(errors.New("scope disposal is already in progress"))
+	}
+	defer s.finalizing.Store(false)
 	s.disposal.Store(true)
 	s.closing = true
 

@@ -272,12 +272,13 @@ func (s *Scope) claimOperation(name string, inv *Invocation) (*Operation, error)
 // lookups and to the scope's teardown, and it starts watching the scope's
 // lineage, so cancellation of the state's base context or of an enclosing
 // scope reaches the running operation with its cause — independently of the
-// disposal walk, which records its own cause once begun.
+// disposal walk, which records its own cause once begun, either in this
+// scope or at the state's teardown.
 func (s *Scope) register(op *Operation) {
 	s.ops = append(s.ops, op)
 	if s.lineage != nil {
 		context.AfterFunc(s.lineage, func() {
-			if !s.disposal.Load() {
+			if !s.disposal.Load() && !s.state.root.disposal.Load() {
 				op.cancel(context.Cause(s.lineage))
 			}
 		})

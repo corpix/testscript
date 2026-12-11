@@ -1058,6 +1058,14 @@ func TestStaleInvocationCannotRegisterOperations(t *testing.T) {
 func TestCloseAndWaitInsideOpenScope(t *testing.T) {
 	h := newOperationHarness(t)
 	bodyLive := false
+	mustRegister(t, h, "emitter", script.Command(
+		script.CmdUsage{Summary: "run in the background until canceled", Async: true},
+		func(inv *script.Invocation) (script.Task, error) {
+			return func(ctx context.Context) (string, string, error) {
+				<-ctx.Done()
+				return "", "", ctx.Err()
+			}, nil
+		}))
 	mustRegister(t, h, "teardown", script.Command(
 		script.CmdUsage{Summary: "tear the execution down inside an open scope"},
 		func(inv *script.Invocation) (script.Task, error) {
@@ -1070,23 +1078,58 @@ func TestCloseAndWaitInsideOpenScope(t *testing.T) {
 				}); err != nil {
 					return err
 				}
+				if err := s.Invoke(script.Call{Name: "emitter", Background: true, OperationName: "w"}).Err; err != nil {
+					return err
+				}
 				return inv.State.CloseAndWait(io.Discard)
 			})
 		}))
 
 	var log bytes.Buffer
 	// Tearing the execution down inside the script reports the incomplete
-	// disposal: the open scope is named, and the deferred disposal completes
-	// it cleanly.
+	// disposal: the open scope is named, its operation is canceled by the
+	// scope's own disposal, and the deferred disposal completes cleanly.
 	err := h.engine.Execute(h.state, "script.txt", bufio.NewReader(strings.NewReader("teardown\n")), &log)
 	if err == nil || !strings.Contains(err.Error(), "child scope") || !strings.Contains(err.Error(), "still running") {
 		t.Fatalf("execute error = %v; want the open scope named", err)
+	}
+	if !strings.Contains(err.Error(), "scope is closing") {
+		t.Errorf("execute error = %v; want the operation's disposal cause", err)
 	}
 	if err := h.state.CloseAndWait(&log); err != nil {
 		t.Fatalf("close: %v", err)
 	}
 	if want := "cleanup bodyLive=false"; !slices.Contains(h.log, want) || len(h.log) != 1 {
 		t.Errorf("log = %q; want exactly one cleanup, run after the body returned", h.log)
+	}
+}
+
+// TestCleanupTearingDownFailsWithoutRecursion pins that a cleanup calling
+// CloseAndWait does not re-enter the disposal: the re-entrant call fails,
+// the cleanup's failure is reported, and the process survives with a clean
+// retry.
+func TestCleanupTearingDownFailsWithoutRecursion(t *testing.T) {
+	h := newOperationHarness(t)
+	mustRegister(t, h, "recur", script.Command(
+		script.CmdUsage{Summary: "scope a cleanup that tears the execution down"},
+		func(inv *script.Invocation) (script.Task, error) {
+			return nil, inv.InScope(func(s *script.Scope) error {
+				return s.OnCleanup(func(context.Context) error {
+					return inv.State.CloseAndWait(io.Discard)
+				})
+			})
+		}))
+
+	var log bytes.Buffer
+	// The cleanup's re-entrant disposal fails, and the failure surfaces at
+	// the statement: the scope still disposes (cleanups ran), reporting the
+	// engine-classified failure.
+	err := h.engine.Execute(h.state, "script.txt", bufio.NewReader(strings.NewReader("recur\n")), &log)
+	if err == nil || !strings.Contains(err.Error(), "already in progress") {
+		t.Fatalf("execute error = %v; want the re-entrant disposal rejected", err)
+	}
+	if err := h.state.CloseAndWait(&log); err != nil {
+		t.Fatalf("close: %v", err)
 	}
 }
 
