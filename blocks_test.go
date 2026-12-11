@@ -45,7 +45,7 @@ func (b *blockRecorder) Run(inv *script.Invocation) (script.Task, error) {
 	}
 	b.h.appendLog(fmt.Sprintf("blocky %s %s", strings.Join(inv.Args, ","), verdict))
 	for i := 0; i < b.times && inv.Block() != nil; i++ {
-		if err := inv.Invoke(script.Call{Body: inv.Block()}).Err; err != nil {
+		if err := inv.Invoke(script.Call{Block: inv.Block()}).Err; err != nil {
 			return nil, err
 		}
 	}
@@ -109,7 +109,7 @@ func TestBlockDirectInvocationCannotBeBackground(t *testing.T) {
 			if blk == nil {
 				return nil, errors.New("want a block")
 			}
-			res := inv.Invoke(script.Call{Body: blk, Background: true})
+			res := inv.Invoke(script.Call{Block: blk, Background: true})
 			if res.Err == nil {
 				return nil, errors.New("want the background block rejected")
 			}
@@ -137,9 +137,9 @@ func TestBlockDelegatesToNamedCommand(t *testing.T) {
 		script.CmdUsage{Summary: "invoke the named command", Args: "<command> [arg...]", Block: "<action...>"},
 		func(inv *script.Invocation) (script.Task, error) {
 			return nil, inv.Invoke(script.Call{
-				Name: inv.Args[0],
-				Args: inv.Raw[1:],
-				Body: inv.Block(),
+				Name:  inv.Args[0],
+				Args:  inv.Raw[1:],
+				Block: inv.Block(),
 			}).Err
 		}))
 	mustRegister(t, h, "blocky", &blockRecorder{h: h, times: 1})
@@ -223,7 +223,7 @@ func TestBlockDynamicResolution(t *testing.T) {
 						if err := inner.Bind("act", shadow); err != nil {
 							return err
 						}
-						return inner.Invoke(script.Call{Body: inv.Block()}).Err
+						return inner.Invoke(script.Call{Block: inv.Block()}).Err
 					}); err != nil {
 						return err
 					}
@@ -266,7 +266,7 @@ func TestBlockNestedContexts(t *testing.T) {
 				return nil, err
 			}
 			res := inv.Invoke(script.Call{
-				Body: inv.Block(),
+				Block: inv.Block(),
 				Derive: func(p context.Context) (context.Context, context.CancelFunc) {
 					return context.WithTimeout(p, d)
 				},
@@ -312,7 +312,7 @@ func TestBlockBackgroundOwnership(t *testing.T) {
 				}); err != nil {
 					return err
 				}
-				return inv.Invoke(script.Call{Body: inv.Block()}).Err
+				return inv.Invoke(script.Call{Block: inv.Block()}).Err
 			})
 		}))
 
@@ -340,14 +340,14 @@ func TestBlockCaptureAndControl(t *testing.T) {
 	mustRegister(t, h, "capture", script.Command(
 		script.CmdUsage{Summary: "capture the block's output", Block: "<action...>"},
 		func(inv *script.Invocation) (script.Task, error) {
-			res := inv.Invoke(script.Call{Body: inv.Block(), CaptureOutput: true})
+			res := inv.Invoke(script.Call{Block: inv.Block(), CaptureOutput: true})
 			h.appendLog("captured:" + res.Stdout)
 			return nil, res.Err
 		}))
 	mustRegister(t, h, "stoppy", script.Command(
 		script.CmdUsage{Summary: "run the block and propagate its outcome", Block: "<action...>"},
 		func(inv *script.Invocation) (script.Task, error) {
-			return nil, inv.Invoke(script.Call{Body: inv.Block()}).Err
+			return nil, inv.Invoke(script.Call{Block: inv.Block()}).Err
 		}))
 
 	out := h.run(t, "capture do\nemitter\nend\nstoppy do\nstop\nnote unreachable\nend\nnote unreachable\n")
@@ -374,7 +374,7 @@ func TestConcurrentBlockExecutions(t *testing.T) {
 		script.CmdUsage{Summary: "execute the block three times", Block: "<action...>"},
 		func(inv *script.Invocation) (script.Task, error) {
 			for i := 0; i < 3; i++ {
-				if err := inv.Invoke(script.Call{Body: inv.Block()}).Err; err != nil {
+				if err := inv.Invoke(script.Call{Block: inv.Block()}).Err; err != nil {
 					return nil, err
 				}
 			}

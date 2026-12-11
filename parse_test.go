@@ -257,8 +257,8 @@ func TestParseBlock(t *testing.T) {
 		if !inner.opensBlock || inner.body == nil || len(inner.body.stmts) != 1 || inner.body.stmts[0].name != "act" {
 			t.Fatalf("inner = %v; want one body statement", inner)
 		}
-		if inner.body.line != 2 || inner.body.stmts[0].line != 3 {
-			t.Errorf("locations = %d,%d; want the header and body lines", inner.body.line, inner.body.stmts[0].line)
+		if inner.body.stmts[0].line != 3 {
+			t.Errorf("body statement line = %d; want 3", inner.body.stmts[0].line)
 		}
 		if stmts[1].name != "after" || stmts[1].line != 5 {
 			t.Errorf("after = %v; want it on line 5, after the consumed end", stmts[1])

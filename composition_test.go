@@ -40,7 +40,7 @@ func TestCompositionScopedExecution(t *testing.T) {
 					})); err != nil {
 					return err
 				}
-				return s.Invoke(script.Call{Body: inv.Block()}).Err
+				return s.Invoke(script.Call{Block: inv.Block()}).Err
 			})
 		}))
 
@@ -120,7 +120,7 @@ func TestCompositionResultSupervision(t *testing.T) {
 					return nil, err
 				}
 				for attempt := 0; ; attempt++ {
-					res := inv.Invoke(script.Call{Body: inv.Block()})
+					res := inv.Invoke(script.Call{Block: inv.Block()})
 					if res.Err == nil {
 						return nil, nil
 					}
@@ -195,7 +195,7 @@ func TestCompositionCleanupOnPanic(t *testing.T) {
 							bodyErr = fmt.Errorf("body panicked: %v", r)
 						}
 					}()
-					bodyErr = inv.Invoke(script.Call{Body: inv.Block()}).Err
+					bodyErr = inv.Invoke(script.Call{Block: inv.Block()}).Err
 				}()
 				return bodyErr
 			})
@@ -240,7 +240,7 @@ func TestCompositionBackgroundOwnership(t *testing.T) {
 				}); err != nil {
 					return err
 				}
-				return inv.Invoke(script.Call{Body: inv.Block()}).Err
+				return inv.Invoke(script.Call{Block: inv.Block()}).Err
 			})
 		}))
 	mustRegister(t, h, "bounded", script.Command(
@@ -251,7 +251,7 @@ func TestCompositionBackgroundOwnership(t *testing.T) {
 				return nil, err
 			}
 			return nil, inv.Invoke(script.Call{
-				Body: inv.Block(),
+				Block: inv.Block(),
 				Derive: func(p context.Context) (context.Context, context.CancelFunc) {
 					return context.WithTimeout(p, d)
 				},

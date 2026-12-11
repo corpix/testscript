@@ -32,6 +32,15 @@
 //
 // A line beginning with # is a comment and conventionally explains what is
 // being done or tested at the start of a new section of the script.
+// Inside a block body, a # line is a comment only.
+//
+// A command whose final unquoted argument is `do` is a block header: the
+// following statements through the matching `end` are its block. A block
+// command is defined outside the engine — a handler that finds its block
+// through [Invocation.Block] and executes it as described below — and the
+// parser never consults the command registry to find block structure.
+// Quoting protects the delimiters ('do' and 'end' stay ordinary arguments),
+// and blank lines are ignored.
 //
 // Commands are executed one at a time, and errors are checked for each command;
 // if any command fails unexpectedly, no subsequent commands in the script are

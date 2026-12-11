@@ -338,10 +338,11 @@ func (e *Engine) Execute(s *State, file string, script *bufio.Reader, log io.Wri
 		// executed by the command's handler.
 		if cmd.opensBlock {
 			p := &blockParser{file: file, script: script, lineno: lineno, headerLine: lineno}
-			if err := p.parseHeader(cmd); err != nil {
+			err := p.parseHeader(cmd)
+			lineno = p.lineno
+			if err != nil {
 				return lineErr(err)
 			}
-			lineno = p.lineno
 		}
 
 		// Run the command. Errors returned by dispatch are already
@@ -432,6 +433,9 @@ func (e *Engine) listCmds(w io.Writer, verbose bool, lookup func(string) Cmd, na
 		suffix := ""
 		if usage.Async {
 			suffix = " [&]"
+		}
+		if usage.Block != "" {
+			suffix += " do <" + usage.Block + "> end"
 		}
 
 		_, err := fmt.Fprintf(w, "%s %s%s\n\t%s\n", name, usage.Args, suffix, usage.Summary)

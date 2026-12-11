@@ -284,8 +284,6 @@ func (e errStr) Error() string { return string(e) }
 // programmatically.
 type Block struct {
 	stmts []*stmt
-	file  string
-	line  int
 }
 
 // Empty reports whether the block holds no statements. A nil Block is empty;
@@ -295,9 +293,10 @@ func (b *Block) Empty() bool {
 	return b == nil || len(b.stmts) == 0
 }
 
-// maxBlockDepth bounds how deeply block headers may nest when parsing. It
-// matches the execution-time invocation depth bound: a block nested deeper
-// than that could not execute anyway.
+// maxBlockDepth bounds how deeply block headers may nest when parsing,
+// preventing runaway recursion. It is deliberately generous relative to
+// execution: each block level costs two dispatcher frames, so a block near
+// this depth fails at the invocation depth limit long before parsing would.
 const maxBlockDepth = maxInvokeDepth
 
 // A blockParser reads a block body from the script. Lines are read in order
@@ -317,7 +316,7 @@ func (p *blockParser) parseHeader(header *stmt) error {
 	if err != nil {
 		return err
 	}
-	header.body = &Block{stmts: stmts, file: header.file, line: header.line}
+	header.body = &Block{stmts: stmts}
 	return nil
 }
 
@@ -352,7 +351,7 @@ func (p *blockParser) parseBody(depth int) ([]*stmt, error) {
 			if err != nil {
 				return nil, err
 			}
-			st.body = &Block{stmts: nested, file: st.file, line: st.line}
+			st.body = &Block{stmts: nested}
 		}
 		body = append(body, st)
 	}

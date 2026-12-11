@@ -233,7 +233,12 @@ func (s *Scope) claimOperation(name string, inv *Invocation) (*Operation, error)
 		// is a collision. Operations become visible at register, which
 		// follows the initiating command's Run: initiation is synchronous,
 		// so a delegating command's nested call claims the name afresh while
-		// the outer claim is discarded unused.
+		// the outer claim is discarded unused — but a claim made inside a
+		// background block header's body collides with the header's own
+		// claim.
+		if inv.claimed != nil && name == inv.claimed.name {
+			return nil, internal(fmt.Errorf("operation name %q is already claimed by the enclosing block header", name))
+		}
 		if s.lookupOperation(name) != nil {
 			return nil, internal(fmt.Errorf("operation name %q is already used by an unfinished operation", name))
 		}

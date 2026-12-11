@@ -1104,6 +1104,94 @@ func TestCloseAndWaitInsideOpenScope(t *testing.T) {
 	}
 }
 
+// TestBlockHeaderPrefixesAndLocations pins expectation prefixes, conditions,
+// body-failure framing, and line accounting for blocks: a negated header
+// applies to the supervising command, a condition guards the whole block, a
+// body failure is framed with its own line, statements after the block keep
+// their line numbers, and an unexpected block is rejected without running
+// any body statement.
+func TestBlockHeaderPrefixesAndLocations(t *testing.T) {
+	newH := func(t *testing.T) *harness {
+		h := newHarness(t, context.Background(), nil, nil)
+		mustRegister(t, h, "blocky", &blockRecorder{h: h, times: 1})
+		mustRegister(t, h, "boom", failCmd(errors.New("body boom")))
+		return h
+	}
+
+	// A condition guards the whole block: the body does not run. [root] is
+	// false in the test environment, so the block is skipped.
+	h := newH(t)
+	out := h.run(t, "[root] blocky do\nnote inside\nend\nnote after\n")
+	if strings.Contains(out, "note inside") || !strings.Contains(out, "[condition not met]") {
+		t.Errorf("transcript = %q; want the block guarded by the condition", out)
+	}
+
+	// A body failure is framed with the body statement's own line.
+	h = newH(t)
+	err := h.runErr(t, "blocky do\nboom\nend\n")
+	if !strings.Contains(err.Error(), "script.txt:2: boom") {
+		t.Fatalf("error = %v; want the body statement's line", err)
+	}
+
+	// Statements after the block keep their line accounting.
+	h = newH(t)
+	err = h.runErr(t, "blocky do\nend\nboom\n")
+	if !strings.Contains(err.Error(), "script.txt:3: boom") {
+		t.Fatalf("error = %v; want the following statement's line", err)
+	}
+
+	// A negated header applies to the supervising command's outcome.
+	h = newH(t)
+	err = h.runErr(t, "! blocky do\nend\n")
+	if !strings.Contains(err.Error(), "unexpected success") {
+		t.Fatalf("error = %v; want the negation applied to the supervisor", err)
+	}
+
+	// An unexpected block is rejected before any body statement runs.
+	h = newH(t)
+	err = h.runErr(t, "note hi do\nboom\nend\n")
+	if !strings.Contains(err.Error(), "command does not accept a block") {
+		t.Fatalf("error = %v; want the unexpected block rejected", err)
+	}
+	// An unexpected block is rejected before any body statement runs:
+	// nothing executed.
+	if len(h.log) != 0 {
+		t.Errorf("log = %q; want no side effects before the rejection", h.log)
+	}
+}
+
+// TestBlockHeaderClaimCollision pins that a name claimed by a background
+// block header is taken for its body: a body statement claiming the same
+// name is a collision, not a silent overwrite of the header's claim.
+func TestBlockHeaderClaimCollision(t *testing.T) {
+	h := newOperationHarness(t)
+	mustRegister(t, h, "worker", script.Command(
+		script.CmdUsage{Summary: "run in the background until canceled", Async: true},
+		func(inv *script.Invocation) (script.Task, error) {
+			return func(ctx context.Context) (string, string, error) {
+				<-ctx.Done()
+				return "", "", ctx.Err()
+			}, nil
+		}))
+	mustRegister(t, h, "withclaim", script.Command(
+		script.CmdUsage{Summary: "background block header claiming a name", Async: true, Block: "<action...>"},
+		func(inv *script.Invocation) (script.Task, error) {
+			return nil, inv.InScope(func(s *script.Scope) error {
+				return s.Invoke(script.Call{Block: inv.Block()}).Err
+			})
+		}))
+
+	err := h.runErr(t, "withclaim &op do\nworker &op\nend\n")
+	if !strings.Contains(err.Error(), "already claimed by the enclosing block header") {
+		t.Fatalf("error = %v; want the header's claim taken", err)
+	}
+	// The failed body claim released cleanly: the disposal sees nothing.
+	var log bytes.Buffer
+	if err := h.state.CloseAndWait(&log); err != nil {
+		t.Fatalf("close: %v", err)
+	}
+}
+
 // TestCleanupTearingDownFailsWithoutRecursion pins that a cleanup calling
 // CloseAndWait does not re-enter the disposal: the re-entrant call fails,
 // the cleanup's failure is reported, and the process survives with a clean

@@ -446,6 +446,17 @@ func (s *Scope) Invoke(call Call) Result {
 			f.intentWant = s.origin.stmt.want
 		}
 	}
+	if err := checkBlockCall(call); err != nil {
+		if f.cancel != nil {
+			f.cancel()
+		}
+		return Result{Err: err}
+	}
+	if call.Block != nil && s.origin != nil && call.Block == s.origin.block && s.origin.claimed != nil {
+		// Forwarding the opening statement's own block carries its claim:
+		// the block's statements see the claimed name as taken.
+		f.claimed = s.origin.claimed
+	}
 	st := &stmt{
 		file:       s.file,
 		line:       s.line,
@@ -453,17 +464,18 @@ func (s *Scope) Invoke(call Call) Result {
 		args:       call.Args,
 		background: call.Background,
 		opName:     call.OperationName,
-		body:       call.Body,
-	}
-	if call.Body != nil && call.Name == "" && (call.Background || call.OperationName != "") {
-		// A direct block invocation runs synchronously under the supervising
-		// handler: background intent has no meaning for it.
-		if f.cancel != nil {
-			f.cancel()
-		}
-		return Result{Err: internal(errors.New("a block invocation cannot run in the background"))}
+		body:       call.Block,
 	}
 	return s.engine.dispatch(s.state, st, f)
+}
+
+// checkBlockCall rejects a direct block invocation that carries background
+// intent: block execution is synchronous under the supervising handler.
+func checkBlockCall(call Call) error {
+	if call.Block != nil && call.Name == "" && (call.Background || call.OperationName != "") {
+		return internal(errors.New("a block invocation cannot run in the background"))
+	}
+	return nil
 }
 
 // detach removes this scope from its parent's closing list.

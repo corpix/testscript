@@ -59,6 +59,10 @@ type Invocation struct {
 	// block is the block supplied to the command, or nil.
 	block *Block
 
+	// claimed is the operation this background statement has claimed for
+	// its body: claims made inside the body see the name as taken.
+	claimed *Operation
+
 	// sink is the capture the invocation's output flows into, or nil when
 	// output is routed to the state's buffers and log.
 	sink *outputSink
@@ -166,13 +170,14 @@ type Call struct {
 	// Args are the command's arguments, unexpanded.
 	Args []Arg
 
-	// Body, when non-nil, supplies a block to the command: the parsed
+	// Block, when non-nil, supplies a block to the command: the parsed
 	// statements a block-capable handler executes — zero, one, or many
 	// times — under whatever context, scope, and capture the call carries.
-	// With an empty Name the engine executes the body directly instead of
-	// resolving a command. Forward an invocation's own block with
+	// With an empty Name the engine executes the statements directly, and
+	// the result's Stdout and Stderr are populated only under
+	// [Call.CaptureOutput]. Forward an invocation's own block with
 	// [Invocation.Block].
-	Body *Block
+	Block *Block
 
 	// Derive, when non-nil, derives the context the nested invocation runs
 	// under from the caller's context. Derive must return a context and a
@@ -235,13 +240,16 @@ func (inv *Invocation) Invoke(call Call) Result {
 	if err != nil {
 		return Result{Err: err}
 	}
-	if call.Body != nil && call.Name == "" && (call.Background || call.OperationName != "") {
-		// A direct block invocation runs synchronously under the supervising
-		// handler: background intent has no meaning for it.
+	if err := checkBlockCall(call); err != nil {
 		if f.cancel != nil {
 			f.cancel()
 		}
-		return Result{Err: internal(errors.New("a block invocation cannot run in the background"))}
+		return Result{Err: err}
+	}
+	if call.Block != nil && call.Block == inv.block && inv.claimed != nil {
+		// Forwarding the invocation's own block carries its claim: the
+		// block's statements see the header's claimed name as taken.
+		f.claimed = inv.claimed
 	}
 	if call.Background && inv.Background {
 		// Forwarding a background call from this background statement is
@@ -272,7 +280,7 @@ func (inv *Invocation) Invoke(call Call) Result {
 		args:       call.Args,
 		background: call.Background,
 		opName:     call.OperationName,
-		body:       call.Body,
+		body:       call.Block,
 	}
 	if call.CaptureOutput {
 		// The capture closes when this invocation returns — normally or
@@ -328,6 +336,10 @@ type frame struct {
 
 	// intentWant is the expectation carried with the forwarded intent.
 	intentWant expectedStatus
+
+	// claimed is the operation a background block header has claimed for
+	// its body: body statements see the name as taken.
+	claimed *Operation
 }
 
 // An outputSink accumulates the output of one captured nested execution. It
@@ -399,14 +411,12 @@ func (e *Engine) dispatch(s *State, st *stmt, f *frame) Result {
 		}
 		inv.delegating = f.delegating
 		inv.intentWant = f.intentWant
+		inv.claimed = f.claimed
 	}
 
 	if st.body != nil && st.name == "" {
 		// A direct block invocation executes the body's statements instead
 		// of resolving a command.
-		if st.background || st.opName != "" {
-			return Result{Err: st.locate(internal(errors.New("a block invocation cannot run in the background")))}
-		}
 		return e.runBlock(inv, st.body)
 	}
 
@@ -445,7 +455,8 @@ func (e *Engine) runBlock(inv *Invocation, body *Block) Result {
 		if st.text != "" {
 			inv.State.Logf("> %s\n", st.text)
 		}
-		if res := e.dispatch(inv.State, st, &frame{ctx: inv.ctx, scope: inv.scope, sink: inv.sink}); res.Err != nil {
+		frame := &frame{ctx: inv.ctx, scope: inv.scope, sink: inv.sink, claimed: inv.claimed}
+		if res := e.dispatch(inv.State, st, frame); res.Err != nil {
 			return res
 		}
 	}
@@ -509,6 +520,9 @@ func (e *Engine) runBackground(inv *Invocation, impl Cmd, st *stmt) Result {
 	// The operation context governs synchronous initiation: commands bind
 	// the processes and resources they start to it.
 	inv.ctx = op.ctx
+	// The claimed name is taken for the body: a statement inside the block
+	// claiming it is a collision, not a silent overwrite.
+	inv.claimed = op
 
 	task, runErr := impl.Run(inv)
 	if task == nil {
