@@ -120,7 +120,9 @@ func NewState(ctx context.Context, workdir string, initialEnv []string) (*State,
 // If any operation ended in an unexpected state, or an operation did not
 // stop in time, CloseAndWait returns a non-nil error, cancels the state's
 // context regardless, and the teardown stays retryable: calling it again
-// resumes after stuck operations terminate.
+// resumes after stuck operations terminate. An error matching
+// [ErrShutdownIncomplete] means the host must retain resources needed by
+// unfinished operations.
 func (s *State) CloseAndWait(log io.Writer) (err error) {
 	if s.executing {
 		return errors.New("CloseAndWait during active execution")
@@ -139,7 +141,11 @@ func (s *State) CloseAndWait(log io.Writer) (err error) {
 			err = flushErr
 		}
 	}()
-	return s.root.finalize(s.shutdownDeadline())
+	err = s.root.finalize(s.shutdownDeadline())
+	if !s.root.disposed {
+		err = classed(ErrShutdownIncomplete, err)
+	}
+	return err
 }
 
 // Chdir changes the State's working directory to the given path.

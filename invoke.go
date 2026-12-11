@@ -232,7 +232,7 @@ func (inv *Invocation) Invoke(call Call) Result {
 	if inv.engine == nil {
 		return Result{Err: internal(errors.New("no engine configured"))}
 	}
-	if call.Background && inv.operation != nil && !inv.delegates {
+	if inv.undeclaredBackgroundForward(call) {
 		return Result{Err: internal(errors.New("command does not declare background delegation"))}
 	}
 	f, err := newFrame(call, inv.Context(), inv.scope, inv.sink)
@@ -254,7 +254,7 @@ func (inv *Invocation) Invoke(call Call) Result {
 	if call.Background {
 		inv.forwardedBackground = true
 	}
-	if call.Background && inv.operation != nil && inv.operation.satisfied() {
+	if inv.backgroundIntentSatisfied(call) {
 		// The statement's reserved operation has already been started, or a
 		// forward has replaced it after its reservation was discarded:
 		// another background call would start a second one. A pending
@@ -288,6 +288,14 @@ func (inv *Invocation) Invoke(call Call) Result {
 		res.Stderr = f.sink.stderr.String()
 	}
 	return res
+}
+
+func (inv *Invocation) undeclaredBackgroundForward(call Call) bool {
+	return call.Background && inv != nil && inv.operation != nil && !inv.delegates
+}
+
+func (inv *Invocation) backgroundIntentSatisfied(call Call) bool {
+	return call.Background && inv.operation != nil && inv.operation.satisfied()
 }
 
 // newFrame builds the dispatch frame for one nested call: it runs under
@@ -601,26 +609,16 @@ func (e *Engine) runBackground(inv *Invocation, impl Cmd, st *stmt) Result {
 	// The command binds the operation's context: scope disposal, lineage
 	// cancellation, cancel requests, and the effective deadline reach it.
 	inv.ctx = op.ctx
-	// A panic through Run unwinds without reaching the decision below. A
-	// forwarded reservation is not released here: it belongs to the
-	// reserving statement, whose runBackground releases it if the outcome
-	// propagates, while a recovering handler may retry the forward or fall
-	// back to its own task.
-	defer func() {
-		if !continueReserved && (op.pending() || op.discardedByLineage()) {
-			op.release()
-		}
-	}()
-
-	// A failed forward keeps the reserving statement's reservation: the
-	// delegating command may retry, fall back, or propagate — propagation
-	// releases it in the statement's own runBackground. Releasing here would
-	// break both retry and fallback.
+	// A failed forward leaves the reservation with the original statement,
+	// which releases it on failure or panic. The handler can retry or fall
+	// back to its own task after a failed forward.
 	releaseIfOwned := func() {
 		if !continueReserved && (op.pending() || op.discardedByLineage()) {
 			op.release()
 		}
 	}
+
+	defer releaseIfOwned() // also release on a panic through Run
 
 	task, runErr := impl.Run(inv)
 	if task == nil {

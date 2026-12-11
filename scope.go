@@ -408,7 +408,7 @@ func (s *Scope) Invoke(call Call) Result {
 	if err := s.live(); err != nil {
 		return Result{Err: internal(err)}
 	}
-	if call.Background && s.origin != nil && s.origin.operation != nil && !s.origin.delegates {
+	if s.origin.undeclaredBackgroundForward(call) {
 		return Result{Err: internal(errors.New("command does not declare background delegation"))}
 	}
 	f, err := newFrame(call, s.ctx, s, s.sink)
@@ -427,7 +427,7 @@ func (s *Scope) Invoke(call Call) Result {
 	// background initiation. A forward whose operation was already
 	// started would begin a second one: rejected before anything runs.
 	if s.origin != nil {
-		if call.Background && s.origin.operation != nil && s.origin.operation.satisfied() {
+		if s.origin.backgroundIntentSatisfied(call) {
 			if f.cancel != nil {
 				f.cancel()
 			}

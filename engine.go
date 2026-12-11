@@ -142,12 +142,10 @@ type Cmd interface {
 	// a Task that will be run to obtain the result of the command and
 	// update the engine's stdout and stderr buffers.
 	//
-	// Run itself, and the Task it returns, may inspect and/or modify the
-	// invocation's State, but the State's methods must not be called
-	// concurrently after Run has returned. A Task must not touch the
-	// interpreter state: it captures everything it needs when the command
-	// runs, honors its context, and reports its outcome by returning.
-	//
+	// Run may inspect and modify the invocation's State. A returned Task
+	// that may run in the background must capture everything it needs in
+	// Run and must not access the interpreter state.
+
 	// Run may retain and access the invocation's arguments until the Task
 	// has returned; it must not modify them.
 	Run(inv *Invocation) (Task, error)
@@ -159,9 +157,10 @@ type Cmd interface {
 // A Task is the asynchronous body of a command: the engine runs it —
 // synchronously in the calling goroutine for a foreground command, in a
 // goroutine for a background command — with the context governing the
-// execution, and routes its output. A task must not touch the interpreter
-// state: it captures everything it needs when the command runs, honors its
-// context, and reports its outcome by returning.
+// execution, and routes its output. Tasks honor that context and report
+// their outcome by returning. A task that may run in the background must
+// capture what it needs in Cmd.Run and keep interpreter state access on the
+// script goroutine.
 type Task func(ctx context.Context) (stdout, stderr string, err error)
 
 // A CmdUsage describes the usage of a Cmd, independent of its name

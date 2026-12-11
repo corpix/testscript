@@ -285,29 +285,17 @@ func (op *Operation) releaseLocked() {
 	if op.state != opReserved && !op.discarded {
 		return
 	}
-	if op.discarded {
-		// The lineage watcher settled the outcome and the completion
-		// channel: only the registry entry and the watch remain.
-		op.discarded = false
-		if op.stopWatch != nil {
-			op.stopWatch()
-			op.stopWatch = nil
+	// The lineage watcher may already have settled the outcome and
+	// closed the completion channel. Both paths release the watch and name.
+	discarded := op.discarded
+	op.discarded = false
+	if !discarded {
+		op.state = opDone
+		op.err = context.Canceled
+		op.collected = true
+		if op.cancel != nil {
+			op.cancel(context.Canceled)
 		}
-		if op.scope != nil && op.name != "" {
-			if cur, ok := op.scope.byName[op.name]; ok && cur == op {
-				delete(op.scope.byName, op.name)
-			}
-		}
-		return
-	}
-	// The reservation is discarded: the name leaves the registry, the
-	// cancellation is recorded (so no later cause can re-attribute it),
-	// and the operation completes as a benign, already-consumed outcome.
-	op.state = opDone
-	op.err = context.Canceled
-	op.collected = true
-	if op.cancel != nil {
-		op.cancel(context.Canceled)
 	}
 	if op.stopWatch != nil {
 		op.stopWatch()
@@ -318,7 +306,9 @@ func (op *Operation) releaseLocked() {
 			delete(op.scope.byName, op.name)
 		}
 	}
-	close(op.done)
+	if !discarded {
+		close(op.done)
+	}
 }
 
 // start initiates the reserved operation: the task runs under a context

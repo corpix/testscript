@@ -27,6 +27,10 @@ var (
 // invalid arguments.
 var ErrUsage = errors.New("invalid usage")
 
+// ErrShutdownIncomplete marks a CloseAndWait error when operations are
+// still active and their scopes cannot complete teardown.
+var ErrShutdownIncomplete = errors.New("shutdown incomplete")
+
 // OperationFailed returns err classified as an operation failure: the
 // command ran and failed. Operation failures can satisfy a negative
 // assertion.

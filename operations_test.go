@@ -1374,6 +1374,10 @@ func TestStuckOperationFailClosedAndRetry(t *testing.T) {
 		t.Errorf("the cleanups ran while the operation was still stuck: %s", log.String())
 	}
 
+	if err := h.state.CloseAndWait(&log); !errors.Is(err, testscript.ErrShutdownIncomplete) {
+		t.Errorf("close while operation is blocked = %v; want ErrShutdownIncomplete", err)
+	}
+
 	// The operation terminates; the retry completes the teardown, running
 	// the cleanup after the operation is gone.
 	close(release)
