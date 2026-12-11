@@ -6,7 +6,7 @@
 // corrects are marked with "deficient:" comments; when a correction lands, the
 // corresponding expectation is updated in the same commit.
 
-package script
+package testscript
 
 import (
 	"bufio"
@@ -82,7 +82,7 @@ func runScript(t *testing.T, ctx context.Context, e *Engine, env []string, files
 		t.Fatal(err)
 	}
 	var log bytes.Buffer
-	err = e.Execute(s, "script.txt", bufio.NewReader(strings.NewReader(script)), &log)
+	err = e.Execute(s, "testscript.txt", bufio.NewReader(strings.NewReader(script)), &log)
 	return &scriptResult{
 		Transcript: strings.ReplaceAll(testElapsed.ReplaceAllString(log.String(), "(ELAPSED)"), dir, "$WORK"),
 		Workdir:    dir,
@@ -176,10 +176,10 @@ func TestConditionErrors(t *testing.T) {
 		line    string
 		wantErr string
 	}{
-		{line: "[nosuch] echo x", wantErr: `script.txt:1: unknown condition "nosuch"`},
-		{line: "[GOOS] echo x", wantErr: `script.txt:1: condition "GOOS" requires a suffix`},
-		{line: "[nosuch:x] echo x", wantErr: `script.txt:1: unknown condition prefix "nosuch"`},
-		{line: "[GOOS:linux] [GOOS] echo x", wantErr: `script.txt:1: condition "GOOS" requires a suffix`},
+		{line: "[nosuch] echo x", wantErr: `testscript.txt:1: unknown condition "nosuch"`},
+		{line: "[GOOS] echo x", wantErr: `testscript.txt:1: condition "GOOS" requires a suffix`},
+		{line: "[nosuch:x] echo x", wantErr: `testscript.txt:1: unknown condition prefix "nosuch"`},
+		{line: "[GOOS:linux] [GOOS] echo x", wantErr: `testscript.txt:1: condition "GOOS" requires a suffix`},
 	}
 	for _, tt := range tests {
 		res := runScript(t, context.Background(), testEngine(), nil, nil, tt.line+"\n")
@@ -337,7 +337,7 @@ func TestNegationAndTolerance(t *testing.T) {
 func TestToleratedCancellationAttribution(t *testing.T) {
 	script := "? cancelsleep\necho after\n"
 	res := runScript(t, context.Background(), testEngine(), nil, nil, script)
-	if want := "script.txt:1: cancelsleep: context canceled"; res.Text() != want {
+	if want := "testscript.txt:1: cancelsleep: context canceled"; res.Text() != want {
 		t.Fatalf("error = %v; want %q", res.Err, want)
 	}
 	if strings.Contains(res.Transcript, "after") {
@@ -402,7 +402,7 @@ func TestRegistrySurvivesConcurrentExecution(t *testing.T) {
 		}(i)
 		go func(s *State) {
 			defer wg.Done()
-			_ = e.Execute(s, "script.txt", bufio.NewReader(strings.NewReader(script)), io.Discard)
+			_ = e.Execute(s, "testscript.txt", bufio.NewReader(strings.NewReader(script)), io.Discard)
 			_ = s.CloseAndWait(io.Discard)
 		}(states[i])
 	}
@@ -439,7 +439,7 @@ func TestRootScopeSpansTheState(t *testing.T) {
 	}))
 
 	script := "probe\ninscope\n"
-	if err := e.Execute(s, "script.txt", bufio.NewReader(strings.NewReader(script)), io.Discard); err != nil {
+	if err := e.Execute(s, "testscript.txt", bufio.NewReader(strings.NewReader(script)), io.Discard); err != nil {
 		t.Fatal(err)
 	}
 
@@ -480,7 +480,7 @@ func TestDerivedContextCannotDetachFromParent(t *testing.T) {
 		}))
 
 	res := runScript(t, context.Background(), e, nil, nil, "supervise\n")
-	want := "script.txt:1: supervise: script.txt:1: cancelsleep: context canceled"
+	want := "testscript.txt:1: supervise: testscript.txt:1: cancelsleep: context canceled"
 	if res.Text() != want {
 		t.Fatalf("error = %v; want %q", res.Err, want)
 	}
@@ -539,7 +539,7 @@ func hang() Cmd {
 
 func TestCancellationInterruptsForegroundCommand(t *testing.T) {
 	res := runScript(t, context.Background(), testEngine(), nil, nil, "cancelsleep\n")
-	if want := "script.txt:1: cancelsleep: context canceled"; res.Text() != want {
+	if want := "testscript.txt:1: cancelsleep: context canceled"; res.Text() != want {
 		t.Fatalf("error = %v; want %q", res.Err, want)
 	}
 }
@@ -558,8 +558,8 @@ func TestDeadlineInterruptsForegroundCommand(t *testing.T) {
 func TestCancellationBeforeFirstCommand(t *testing.T) {
 	// The cancellation is reported before any command runs, at line 0.
 	res := runScript(t, canceledContext(), testEngine(), nil, nil, "echo hi\n")
-	if res.Text() != "script.txt:0: context canceled" {
-		t.Fatalf("error = %v; want script.txt:0: context canceled", res.Err)
+	if res.Text() != "testscript.txt:0: context canceled" {
+		t.Fatalf("error = %v; want testscript.txt:0: context canceled", res.Err)
 	}
 	if strings.Contains(res.Transcript, "hi") {
 		t.Errorf("no command should have run; transcript: %q", res.Transcript)
@@ -605,7 +605,7 @@ func TestBackgroundFailureIsReportedByWait(t *testing.T) {
 	}
 	script := "[exec:sh] exec sh -c 'exit 7' &\n[exec:sh] wait\n"
 	res := runScript(t, context.Background(), testEngine(), nil, nil, script)
-	want := `script.txt:2: wait: script.txt:1: exec sh -c 'exit 7': exit status 7`
+	want := `testscript.txt:2: wait: testscript.txt:1: exec sh -c 'exit 7': exit status 7`
 	if res.Text() != want {
 		t.Fatalf("error = %v; want %q", res.Err, want)
 	}
@@ -678,7 +678,7 @@ func TestBackgroundStartClearsBuffers(t *testing.T) {
 
 func TestNonAsyncCommandCannotBeBackground(t *testing.T) {
 	res := runScript(t, context.Background(), testEngine(), nil, nil, "echo hi &\n")
-	want := "script.txt:1: echo hi: command cannot be run in background"
+	want := "testscript.txt:1: echo hi: command cannot be run in background"
 	if res.Text() != want {
 		t.Fatalf("error = %v; want %q", res.Err, want)
 	}
@@ -691,7 +691,7 @@ func TestCloseAndWaitReapsPendingBackgroundCommands(t *testing.T) {
 	}
 	var closeLog bytes.Buffer
 	closeErr := res.State.CloseAndWait(&closeLog)
-	want := "script.txt:1: sleep 60s: context canceled"
+	want := "testscript.txt:1: sleep 60s: context canceled"
 	if closeErr == nil || closeErr.Error() != want {
 		t.Fatalf("CloseAndWait: %v; want %q", closeErr, want)
 	}
@@ -725,13 +725,13 @@ func TestCommandErrorFields(t *testing.T) {
 	if !errors.As(res.Err, &cmdErr) {
 		t.Fatalf("error = %v (%T); want *CommandError", res.Err, res.Err)
 	}
-	if cmdErr.File != "script.txt" || cmdErr.Line != 1 || cmdErr.Op != "cat" {
-		t.Errorf("frame = %v; want script.txt:1 cat", cmdErr)
+	if cmdErr.File != "testscript.txt" || cmdErr.Line != 1 || cmdErr.Op != "cat" {
+		t.Errorf("frame = %v; want testscript.txt:1 cat", cmdErr)
 	}
 	if len(cmdErr.Args) != 1 || cmdErr.Args[0] != "missing.txt" {
 		t.Errorf("args = %q; want [missing.txt]", cmdErr.Args)
 	}
-	want := "script.txt:1: cat missing.txt: open $WORK/missing.txt: no such file or directory"
+	want := "testscript.txt:1: cat missing.txt: open $WORK/missing.txt: no such file or directory"
 	if res.Text() != want {
 		t.Errorf("error text = %v; want %q", res.Err, want)
 	}
@@ -742,8 +742,8 @@ func TestCommandErrorFields(t *testing.T) {
 func TestParseErrorFollowsEarlierStatements(t *testing.T) {
 	script := "echo ok\n'oops\n"
 	res := runScript(t, context.Background(), testEngine(), nil, nil, script)
-	if res.Text() != "script.txt:2: unterminated quoted argument" {
-		t.Fatalf("error = %v; want script.txt:2: unterminated quoted argument", res.Err)
+	if res.Text() != "testscript.txt:2: unterminated quoted argument" {
+		t.Fatalf("error = %v; want testscript.txt:2: unterminated quoted argument", res.Err)
 	}
 	if !strings.Contains(res.Transcript, "> echo ok") {
 		t.Errorf("earlier statements should have executed; transcript: %q", res.Transcript)
@@ -754,7 +754,7 @@ func TestParseErrorFollowsEarlierStatements(t *testing.T) {
 // with a usage error instead of dereferencing a nil command.
 func TestHelpUnknownCommand(t *testing.T) {
 	res := runScript(t, context.Background(), testEngine(), nil, nil, "help nosuchcmd\n")
-	if res.Text() != `script.txt:1: help nosuchcmd: unknown command "nosuchcmd"` {
+	if res.Text() != `testscript.txt:1: help nosuchcmd: unknown command "nosuchcmd"` {
 		t.Fatalf("error = %v", res.Err)
 	}
 	if !errors.Is(res.Err, ErrUsage) {
@@ -766,7 +766,7 @@ func TestHelpUnknownCommand(t *testing.T) {
 // fails instead of succeeding silently.
 func TestHelpUnknownCondition(t *testing.T) {
 	res := runScript(t, context.Background(), testEngine(), nil, nil, "help '[nosuch]'\n")
-	if res.Text() != `script.txt:1: help [nosuch]: unknown condition "nosuch"` {
+	if res.Text() != `testscript.txt:1: help [nosuch]: unknown condition "nosuch"` {
 		t.Fatalf("error = %v", res.Err)
 	}
 }

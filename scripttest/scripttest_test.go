@@ -22,17 +22,17 @@ import (
 func TestSkipWithCleanupFailureFailsTheScript(t *testing.T) {
 	t.Run("script", func(t *testing.T) {
 		engine := scripttest.NewEngine()
-		s, err := script.NewState(context.Background(), t.TempDir(), os.Environ())
+		s, err := testscript.NewState(context.Background(), t.TempDir(), os.Environ())
 		if err != nil {
 			t.Fatal(err)
 		}
 		if err := engine.Register("skip", scripttest.Skip()); err != nil {
 			t.Fatal(err)
 		}
-		if err := engine.Register("scopedskip", script.Command(
-			script.CmdUsage{Summary: "skip next to a failing cleanup"},
-			func(inv *script.Invocation) (script.Task, error) {
-				return nil, inv.InScope(func(s *script.Scope) error {
+		if err := engine.Register("scopedskip", testscript.Command(
+			testscript.CmdUsage{Summary: "skip next to a failing cleanup"},
+			func(inv *testscript.Invocation) (testscript.Task, error) {
+				return nil, inv.InScope(func(s *testscript.Scope) error {
 					if err := s.OnCleanup(func(context.Context) error {
 						return errors.New("release failed")
 					}); err != nil {
@@ -41,7 +41,7 @@ func TestSkipWithCleanupFailureFailsTheScript(t *testing.T) {
 					// dispatch the skip through the scope: the real path
 					// frames it in a command error. All raw arguments are
 					// the skip command's arguments.
-					return s.Invoke(script.Call{Name: "skip", Args: inv.Raw}).Err
+					return s.Invoke(testscript.Call{Name: "skip", Args: inv.Raw}).Err
 				})
 			})); err != nil {
 			t.Fatal(err)
@@ -75,7 +75,7 @@ func TestSkipWithCleanupFailureFailsTheScript(t *testing.T) {
 func TestPureSkipSkipsCleanly(t *testing.T) {
 	t.Run("script", func(t *testing.T) {
 		engine := scripttest.NewEngine()
-		s, err := script.NewState(context.Background(), t.TempDir(), os.Environ())
+		s, err := testscript.NewState(context.Background(), t.TempDir(), os.Environ())
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -142,7 +142,7 @@ func TestAll(t *testing.T) {
 func TestNegatedSkipStopsTheScript(t *testing.T) {
 	t.Run("script", func(t *testing.T) {
 		engine := scripttest.NewEngine()
-		s, err := script.NewState(context.Background(), t.TempDir(), os.Environ())
+		s, err := testscript.NewState(context.Background(), t.TempDir(), os.Environ())
 		if err != nil {
 			t.Fatal(err)
 		}

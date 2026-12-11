@@ -4,7 +4,7 @@
 // policies are stand-ins for what a downstream harness would implement —
 // and all of them live outside the engine package.
 
-package script_test
+package testscript_test
 
 import (
 	"bufio"
@@ -26,21 +26,21 @@ import (
 // supervision, and background ownership — one script, one engine.
 func TestDownstreamComposedScenario(t *testing.T) {
 	h := newHarness(t, context.Background(), nil, nil)
-	register := func(name string, cmd script.Cmd) {
+	register := func(name string, cmd testscript.Cmd) {
 		if err := h.engine.Register(name, cmd); err != nil {
 			t.Fatal(err)
 		}
 	}
-	register("note", script.Command(
-		script.CmdUsage{Summary: "record the argument", Args: "what..."},
-		func(inv *script.Invocation) (script.Task, error) {
+	register("note", testscript.Command(
+		testscript.CmdUsage{Summary: "record the argument", Args: "what..."},
+		func(inv *testscript.Invocation) (testscript.Task, error) {
 			h.appendLog(strings.Join(inv.Args, " "))
 			return nil, nil
 		}))
-	register("with", script.Command(
-		script.CmdUsage{Summary: "acquire a resource for the block", Args: "name", Block: "<action...>"},
-		func(inv *script.Invocation) (script.Task, error) {
-			return nil, inv.InScope(func(s *script.Scope) error {
+	register("with", testscript.Command(
+		testscript.CmdUsage{Summary: "acquire a resource for the block", Args: "name", Block: "<action...>"},
+		func(inv *testscript.Invocation) (testscript.Task, error) {
+			return nil, inv.InScope(func(s *testscript.Scope) error {
 				if err := s.SetValue("resource", inv.Args[0]); err != nil {
 					return err
 				}
@@ -50,12 +50,12 @@ func TestDownstreamComposedScenario(t *testing.T) {
 				}); err != nil {
 					return err
 				}
-				return s.Invoke(script.Call{Block: inv.Block()}).Err
+				return s.Invoke(testscript.Call{Block: inv.Block()}).Err
 			})
 		}))
-	register("use", script.Command(
-		script.CmdUsage{Summary: "use the scoped resource"},
-		func(inv *script.Invocation) (script.Task, error) {
+	register("use", testscript.Command(
+		testscript.CmdUsage{Summary: "use the scoped resource"},
+		func(inv *testscript.Invocation) (testscript.Task, error) {
 			v, ok := inv.Value("resource")
 			if !ok {
 				return nil, errors.New("no resource in scope")
@@ -63,24 +63,24 @@ func TestDownstreamComposedScenario(t *testing.T) {
 			h.appendLog("use " + v.(string))
 			return nil, nil
 		}))
-	register("ns", script.Command(
-		script.CmdUsage{Summary: "run the block pinned to one OS thread", Block: "<action...>"},
-		func(inv *script.Invocation) (script.Task, error) {
+	register("ns", testscript.Command(
+		testscript.CmdUsage{Summary: "run the block pinned to one OS thread", Block: "<action...>"},
+		func(inv *testscript.Invocation) (testscript.Task, error) {
 			// Namespace execution requires enter-and-stay: the handler
 			// pins the goroutine to its OS thread, and synchronous block
 			// execution stays on it for the whole body.
 			runtime.LockOSThread()
 			defer runtime.UnlockOSThread()
-			return nil, inv.Invoke(script.Call{Block: inv.Block()}).Err
+			return nil, inv.Invoke(testscript.Call{Block: inv.Block()}).Err
 		}))
-	register("timeout", script.Command(
-		script.CmdUsage{Summary: "run the block under a deadline", Args: "duration", Block: "<action...>"},
-		func(inv *script.Invocation) (script.Task, error) {
+	register("timeout", testscript.Command(
+		testscript.CmdUsage{Summary: "run the block under a deadline", Args: "duration", Block: "<action...>"},
+		func(inv *testscript.Invocation) (testscript.Task, error) {
 			d, err := time.ParseDuration(inv.Args[0])
 			if err != nil {
 				return nil, err
 			}
-			return nil, inv.Invoke(script.Call{
+			return nil, inv.Invoke(testscript.Call{
 				Block: inv.Block(),
 				Derive: func(p context.Context) (context.Context, context.CancelFunc) {
 					return context.WithTimeout(p, d)
@@ -88,42 +88,42 @@ func TestDownstreamComposedScenario(t *testing.T) {
 			}).Err
 		}))
 	requests := 0
-	register("request", script.Command(
-		script.CmdUsage{Summary: "perform a request that fails before warming up"},
-		func(inv *script.Invocation) (script.Task, error) {
+	register("request", testscript.Command(
+		testscript.CmdUsage{Summary: "perform a request that fails before warming up"},
+		func(inv *testscript.Invocation) (testscript.Task, error) {
 			requests++
 			if requests == 1 {
-				return nil, script.OperationFailed(errors.New("connection refused"))
+				return nil, testscript.OperationFailed(errors.New("connection refused"))
 			}
 			return nil, nil
 		}))
-	register("verify", script.Command(
-		script.CmdUsage{Summary: "verify the response"},
-		func(inv *script.Invocation) (script.Task, error) {
+	register("verify", testscript.Command(
+		testscript.CmdUsage{Summary: "verify the response"},
+		func(inv *testscript.Invocation) (testscript.Task, error) {
 			h.appendLog("verified")
 			return nil, nil
 		}))
-	register("warm", script.Command(
-		script.CmdUsage{Summary: "warm up the connection"},
-		func(inv *script.Invocation) (script.Task, error) {
+	register("warm", testscript.Command(
+		testscript.CmdUsage{Summary: "warm up the connection"},
+		func(inv *testscript.Invocation) (testscript.Task, error) {
 			h.appendLog("warm")
 			return nil, nil
 		}))
-	register("eventually", script.Command(
-		script.CmdUsage{Summary: "retry the block until it succeeds", Args: "bound", Block: "<action...>"},
-		func(inv *script.Invocation) (script.Task, error) {
+	register("eventually", testscript.Command(
+		testscript.CmdUsage{Summary: "retry the block until it succeeds", Args: "bound", Block: "<action...>"},
+		func(inv *testscript.Invocation) (testscript.Task, error) {
 			var bound int
 			if _, err := fmt.Sscanf(inv.Args[0], "%d", &bound); err != nil {
 				return nil, err
 			}
 			for attempt := 0; ; attempt++ {
-				res := inv.Invoke(script.Call{Block: inv.Block()})
+				res := inv.Invoke(testscript.Call{Block: inv.Block()})
 				if res.Err == nil {
 					return nil, nil
 				}
 				// Retry only classified failures; control outcomes and
 				// terminal failures propagate untouched.
-				if !errors.Is(res.Err, script.ErrOperation) && !errors.Is(res.Err, script.ErrAssertion) {
+				if !errors.Is(res.Err, testscript.ErrOperation) && !errors.Is(res.Err, testscript.ErrAssertion) {
 					return nil, res.Err
 				}
 				if attempt >= bound {
@@ -131,9 +131,9 @@ func TestDownstreamComposedScenario(t *testing.T) {
 				}
 			}
 		}))
-	register("worker", script.Command(
-		script.CmdUsage{Summary: "run in the background until canceled", Async: true},
-		func(inv *script.Invocation) (script.Task, error) {
+	register("worker", testscript.Command(
+		testscript.CmdUsage{Summary: "run in the background until canceled", Async: true},
+		func(inv *testscript.Invocation) (testscript.Task, error) {
 			name := inv.OperationName
 			return func(ctx context.Context) (string, string, error) {
 				h.appendLog("worker " + name)
@@ -141,8 +141,8 @@ func TestDownstreamComposedScenario(t *testing.T) {
 				return "", "", ctx.Err()
 			}, nil
 		}))
-	register("cancel", script.Cancel())
-	register("wait", script.Wait())
+	register("cancel", testscript.Cancel())
+	register("wait", testscript.Wait())
 
 	h.run(t, `
 with resource do
@@ -181,18 +181,18 @@ end
 func TestDownstreamAffinity(t *testing.T) {
 	h := newHarness(t, context.Background(), nil, nil)
 	inside := make(chan struct{})
-	mustRegister(t, h, "pin", script.Command(
-		script.CmdUsage{Summary: "pin the goroutine and run the block", Block: "<action...>"},
-		func(inv *script.Invocation) (script.Task, error) {
+	mustRegister(t, h, "pin", testscript.Command(
+		testscript.CmdUsage{Summary: "pin the goroutine and run the block", Block: "<action...>"},
+		func(inv *testscript.Invocation) (testscript.Task, error) {
 			runtime.LockOSThread()
 			defer runtime.UnlockOSThread()
 			// The pin is active for the whole body: signal after it returns.
 			defer close(inside)
-			return nil, inv.Invoke(script.Call{Block: inv.Block()}).Err
+			return nil, inv.Invoke(testscript.Call{Block: inv.Block()}).Err
 		}))
-	mustRegister(t, h, "act", script.Command(
-		script.CmdUsage{Summary: "run inside the pinned body"},
-		func(inv *script.Invocation) (script.Task, error) {
+	mustRegister(t, h, "act", testscript.Command(
+		testscript.CmdUsage{Summary: "run inside the pinned body"},
+		func(inv *testscript.Invocation) (testscript.Task, error) {
 			h.appendLog("inside-pin")
 			return nil, nil
 		}))
@@ -215,10 +215,10 @@ func TestDownstreamSession(t *testing.T) {
 	newH := func(t *testing.T, program string) ([]string, error) {
 		h := newHarness(t, context.Background(), nil, nil)
 		mustRegister(t, h, "boom", failCmd(errors.New("body boom")))
-		mustRegister(t, h, "connect", script.Command(
-			script.CmdUsage{Summary: "open a session for the block", Block: "<action...>"},
-			func(inv *script.Invocation) (script.Task, error) {
-				return nil, inv.InScope(func(s *script.Scope) error {
+		mustRegister(t, h, "connect", testscript.Command(
+			testscript.CmdUsage{Summary: "open a session for the block", Block: "<action...>"},
+			func(inv *testscript.Invocation) (testscript.Task, error) {
+				return nil, inv.InScope(func(s *testscript.Scope) error {
 					if err := s.SetValue("conn", "db1"); err != nil {
 						return err
 					}
@@ -229,12 +229,12 @@ func TestDownstreamSession(t *testing.T) {
 					}); err != nil {
 						return err
 					}
-					return s.Invoke(script.Call{Block: inv.Block()}).Err
+					return s.Invoke(testscript.Call{Block: inv.Block()}).Err
 				})
 			}))
-		mustRegister(t, h, "query", script.Command(
-			script.CmdUsage{Summary: "run a query on the session", Args: "what"},
-			func(inv *script.Invocation) (script.Task, error) {
+		mustRegister(t, h, "query", testscript.Command(
+			testscript.CmdUsage{Summary: "run a query on the session", Args: "what"},
+			func(inv *testscript.Invocation) (testscript.Task, error) {
 				conn, ok := inv.Value("conn")
 				if !ok {
 					return nil, errors.New("no session")
@@ -243,7 +243,7 @@ func TestDownstreamSession(t *testing.T) {
 				return nil, nil
 			}))
 
-		err := h.engine.Execute(h.state, "script.txt", bufio.NewReader(strings.NewReader(program)), io.Discard)
+		err := h.engine.Execute(h.state, "testscript.txt", bufio.NewReader(strings.NewReader(program)), io.Discard)
 		if err == nil {
 			if cerr := h.state.CloseAndWait(io.Discard); cerr != nil {
 				t.Errorf("close: %v", cerr)
@@ -279,24 +279,24 @@ func TestDownstreamSession(t *testing.T) {
 // background — and asserts on it.
 func TestDownstreamOutputInspection(t *testing.T) {
 	h := newHarness(t, context.Background(), nil, nil)
-	mustRegister(t, h, "emitter", script.Command(
-		script.CmdUsage{Summary: "emit output", Async: true},
-		func(inv *script.Invocation) (script.Task, error) {
+	mustRegister(t, h, "emitter", testscript.Command(
+		testscript.CmdUsage{Summary: "emit output", Async: true},
+		func(inv *testscript.Invocation) (testscript.Task, error) {
 			return func(context.Context) (string, string, error) {
 				return "users: 42\n", "", nil
 			}, nil
 		}))
-	mustRegister(t, h, "bgemitter", script.Command(
-		script.CmdUsage{Summary: "emit output in the background", Async: true},
-		func(inv *script.Invocation) (script.Task, error) {
+	mustRegister(t, h, "bgemitter", testscript.Command(
+		testscript.CmdUsage{Summary: "emit output in the background", Async: true},
+		func(inv *testscript.Invocation) (testscript.Task, error) {
 			return func(ctx context.Context) (string, string, error) {
 				return "bg: done\n", "", nil
 			}, nil
 		}))
-	mustRegister(t, h, "capture", script.Command(
-		script.CmdUsage{Summary: "capture and assert on the block's output", Block: "<action...>"},
-		func(inv *script.Invocation) (script.Task, error) {
-			res := inv.Invoke(script.Call{Block: inv.Block(), CaptureOutput: true})
+	mustRegister(t, h, "capture", testscript.Command(
+		testscript.CmdUsage{Summary: "capture and assert on the block's output", Block: "<action...>"},
+		func(inv *testscript.Invocation) (testscript.Task, error) {
+			res := inv.Invoke(testscript.Call{Block: inv.Block(), CaptureOutput: true})
 			if res.Err != nil {
 				return nil, res.Err
 			}
@@ -306,10 +306,10 @@ func TestDownstreamOutputInspection(t *testing.T) {
 			h.appendLog("asserted")
 			return nil, nil
 		}))
-	mustRegister(t, h, "capturebg", script.Command(
-		script.CmdUsage{Summary: "capture a background emitter", Block: "<action...>"},
-		func(inv *script.Invocation) (script.Task, error) {
-			res := inv.Invoke(script.Call{Block: inv.Block(), CaptureOutput: true})
+	mustRegister(t, h, "capturebg", testscript.Command(
+		testscript.CmdUsage{Summary: "capture a background emitter", Block: "<action...>"},
+		func(inv *testscript.Invocation) (testscript.Task, error) {
+			res := inv.Invoke(testscript.Call{Block: inv.Block(), CaptureOutput: true})
 			if res.Err != nil {
 				return nil, res.Err
 			}

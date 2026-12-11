@@ -2,7 +2,7 @@
 // Use of this source code is governed by a BSD-style
 // license that can be found in the LICENSE file.
 
-// Package script implements a small, customizable, platform-agnostic scripting
+// Package testscript implements a small, customizable, platform-agnostic scripting
 // language.
 //
 // Scripts are run by an [Engine] configured with a set of available commands
@@ -82,7 +82,7 @@
 //	[!root] create user-files
 //	[linux] [amd64] skip
 //
-// Package script is particularly good for writing tests; its own execution
+// Package testscript is particularly good for writing tests; its own execution
 // core is covered by characterization and composition tests.
 //
 // # Execution Model
@@ -250,4 +250,4 @@
 // its handler retries [OperationFailed] and [Assertion] outcomes, and
 // propagates everything else — the engine holds no retry policy. See the
 // composition tests for complete handlers built only from the public API.
-package script
+package testscript

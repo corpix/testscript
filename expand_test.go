@@ -1,6 +1,6 @@
 // Characterization tests for argument expansion.
 
-package script
+package testscript
 
 import (
 	"context"

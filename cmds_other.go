@@ -4,7 +4,7 @@
 
 //go:build !(unix || windows)
 
-package script
+package testscript
 
 func isETXTBSY(err error) bool {
 	return false

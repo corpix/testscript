@@ -1,6 +1,6 @@
 // Unit tests for the failure classification and expectation evaluation.
 
-package script
+package testscript
 
 import (
 	"context"
@@ -54,7 +54,7 @@ func TestFailureClassification(t *testing.T) {
 			// no expectation can absorb it.
 			name: "wait aggregate",
 			err: internal(errors.Join(&CommandError{
-				File: "script.txt", Line: 1, Op: "exec", Err: OperationFailed(errBoom),
+				File: "testscript.txt", Line: 1, Op: "exec", Err: OperationFailed(errBoom),
 			})),
 			want: outcomeInternal,
 		},

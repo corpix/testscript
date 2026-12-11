@@ -3,7 +3,7 @@
 // retries — using the same public primitives. These demonstrate the
 // architectural capabilities of blocks; they are not production commands.
 
-package script_test
+package testscript_test
 
 import (
 	"context"
@@ -22,25 +22,25 @@ import (
 // disposes its scope — the binding and the release are visible only inside.
 func TestCompositionScopedExecution(t *testing.T) {
 	h := newHarness(t, context.Background(), nil, nil)
-	mustRegister(t, h, "with", script.Command(
-		script.CmdUsage{Summary: "run the block with a resource bound", Args: "name", Block: "<action...>"},
-		func(inv *script.Invocation) (script.Task, error) {
-			return nil, inv.InScope(func(s *script.Scope) error {
+	mustRegister(t, h, "with", testscript.Command(
+		testscript.CmdUsage{Summary: "run the block with a resource bound", Args: "name", Block: "<action...>"},
+		func(inv *testscript.Invocation) (testscript.Task, error) {
+			return nil, inv.InScope(func(s *testscript.Scope) error {
 				if err := s.OnCleanup(func(context.Context) error {
 					h.appendLog("release " + inv.Args[0])
 					return nil
 				}); err != nil {
 					return err
 				}
-				if err := s.Bind("inspect", script.Command(
-					script.CmdUsage{Summary: "inspect the resource"},
-					func(inv *script.Invocation) (script.Task, error) {
+				if err := s.Bind("inspect", testscript.Command(
+					testscript.CmdUsage{Summary: "inspect the resource"},
+					func(inv *testscript.Invocation) (testscript.Task, error) {
 						h.appendLog("inspect:" + inv.Args[0])
 						return nil, nil
 					})); err != nil {
 					return err
 				}
-				return s.Invoke(script.Call{Block: inv.Block()}).Err
+				return s.Invoke(testscript.Call{Block: inv.Block()}).Err
 			})
 		}))
 
@@ -61,10 +61,10 @@ func TestCompositionScopedExecution(t *testing.T) {
 // no expectation absorbs it.
 func TestCompositionCleanupFailureFailsSupervision(t *testing.T) {
 	h := newHarness(t, context.Background(), nil, nil)
-	mustRegister(t, h, "with", script.Command(
-		script.CmdUsage{Summary: "run the block with a failing cleanup", Block: "<action...>"},
-		func(inv *script.Invocation) (script.Task, error) {
-			return nil, inv.InScope(func(s *script.Scope) error {
+	mustRegister(t, h, "with", testscript.Command(
+		testscript.CmdUsage{Summary: "run the block with a failing cleanup", Block: "<action...>"},
+		func(inv *testscript.Invocation) (testscript.Task, error) {
+			return nil, inv.InScope(func(s *testscript.Scope) error {
 				return s.OnCleanup(func(context.Context) error {
 					return errors.New("release failed")
 				})
@@ -85,48 +85,48 @@ func TestCompositionResultSupervision(t *testing.T) {
 	newH := func(t *testing.T) *harness {
 		h := newHarness(t, context.Background(), nil, nil)
 		attempts := 0
-		mustRegister(t, h, "flaky", script.Command(
-			script.CmdUsage{Summary: "fail on the first attempt"},
-			func(inv *script.Invocation) (script.Task, error) {
+		mustRegister(t, h, "flaky", testscript.Command(
+			testscript.CmdUsage{Summary: "fail on the first attempt"},
+			func(inv *testscript.Invocation) (testscript.Task, error) {
 				attempts++
 				if attempts == 1 {
-					return nil, script.OperationFailed(errors.New("flaky boom"))
+					return nil, testscript.OperationFailed(errors.New("flaky boom"))
 				}
 				return nil, nil
 			}))
-		mustRegister(t, h, "always", script.Command(
-			script.CmdUsage{Summary: "always fail with an operation failure"},
-			func(inv *script.Invocation) (script.Task, error) {
+		mustRegister(t, h, "always", testscript.Command(
+			testscript.CmdUsage{Summary: "always fail with an operation failure"},
+			func(inv *testscript.Invocation) (testscript.Task, error) {
 				attempts++
-				return nil, script.OperationFailed(errors.New("boom"))
+				return nil, testscript.OperationFailed(errors.New("boom"))
 			}))
-		mustRegister(t, h, "terminal", script.Command(
-			script.CmdUsage{Summary: "always fail terminally"},
-			func(inv *script.Invocation) (script.Task, error) {
+		mustRegister(t, h, "terminal", testscript.Command(
+			testscript.CmdUsage{Summary: "always fail terminally"},
+			func(inv *testscript.Invocation) (testscript.Task, error) {
 				attempts++
 				return nil, errors.New("terminal boom")
 			}))
-		mustRegister(t, h, "note", script.Command(
-			script.CmdUsage{Summary: "record the argument", Args: "what"},
-			func(inv *script.Invocation) (script.Task, error) {
+		mustRegister(t, h, "note", testscript.Command(
+			testscript.CmdUsage{Summary: "record the argument", Args: "what"},
+			func(inv *testscript.Invocation) (testscript.Task, error) {
 				h.appendLog(inv.Args[0])
 				return nil, nil
 			}))
-		mustRegister(t, h, "eventually", script.Command(
-			script.CmdUsage{Summary: "retry the block until it succeeds", Args: "bound", Block: "<action...>"},
-			func(inv *script.Invocation) (script.Task, error) {
+		mustRegister(t, h, "eventually", testscript.Command(
+			testscript.CmdUsage{Summary: "retry the block until it succeeds", Args: "bound", Block: "<action...>"},
+			func(inv *testscript.Invocation) (testscript.Task, error) {
 				var bound int
 				if _, err := fmt.Sscanf(inv.Args[0], "%d", &bound); err != nil {
 					return nil, err
 				}
 				for attempt := 0; ; attempt++ {
-					res := inv.Invoke(script.Call{Block: inv.Block()})
+					res := inv.Invoke(testscript.Call{Block: inv.Block()})
 					if res.Err == nil {
 						return nil, nil
 					}
 					// A control outcome or a terminal failure is not a
 					// retryable result: propagate it untouched.
-					if !errors.Is(res.Err, script.ErrOperation) && !errors.Is(res.Err, script.ErrAssertion) {
+					if !errors.Is(res.Err, testscript.ErrOperation) && !errors.Is(res.Err, testscript.ErrAssertion) {
 						return nil, res.Err
 					}
 					if attempt >= bound {
@@ -173,15 +173,15 @@ func TestCompositionResultSupervision(t *testing.T) {
 // handler observes the panic.
 func TestCompositionCleanupOnPanic(t *testing.T) {
 	h := newHarness(t, context.Background(), nil, nil)
-	mustRegister(t, h, "paniccmd", script.Command(
-		script.CmdUsage{Summary: "panic in the foreground"},
-		func(inv *script.Invocation) (script.Task, error) {
+	mustRegister(t, h, "paniccmd", testscript.Command(
+		testscript.CmdUsage{Summary: "panic in the foreground"},
+		func(inv *testscript.Invocation) (testscript.Task, error) {
 			panic("body explosion")
 		}))
-	mustRegister(t, h, "supervise", script.Command(
-		script.CmdUsage{Summary: "run the block, observing panics", Block: "<action...>"},
-		func(inv *script.Invocation) (script.Task, error) {
-			return nil, inv.InScope(func(s *script.Scope) error {
+	mustRegister(t, h, "supervise", testscript.Command(
+		testscript.CmdUsage{Summary: "run the block, observing panics", Block: "<action...>"},
+		func(inv *testscript.Invocation) (testscript.Task, error) {
+			return nil, inv.InScope(func(s *testscript.Scope) error {
 				if err := s.OnCleanup(func(context.Context) error {
 					h.appendLog("cleanup")
 					return nil
@@ -195,7 +195,7 @@ func TestCompositionCleanupOnPanic(t *testing.T) {
 							bodyErr = fmt.Errorf("body panicked: %v", r)
 						}
 					}()
-					bodyErr = inv.Invoke(script.Call{Block: inv.Block()}).Err
+					bodyErr = inv.Invoke(testscript.Call{Block: inv.Block()}).Err
 				}()
 				return bodyErr
 			})
@@ -215,42 +215,42 @@ func TestCompositionCleanupOnPanic(t *testing.T) {
 // a nested context modification composes with them.
 func TestCompositionBackgroundOwnership(t *testing.T) {
 	h := newOperationHarness(t)
-	mustRegister(t, h, "wait", script.Wait())
-	mustRegister(t, h, "worker", script.Command(
-		script.CmdUsage{Summary: "run in the background until canceled", Async: true},
-		func(inv *script.Invocation) (script.Task, error) {
+	mustRegister(t, h, "wait", testscript.Wait())
+	mustRegister(t, h, "worker", testscript.Command(
+		testscript.CmdUsage{Summary: "run in the background until canceled", Async: true},
+		func(inv *testscript.Invocation) (testscript.Task, error) {
 			return func(ctx context.Context) (string, string, error) {
 				<-ctx.Done()
 				return "", "", ctx.Err()
 			}, nil
 		}))
-	mustRegister(t, h, "verify", script.Command(
-		script.CmdUsage{Summary: "record the argument", Args: "what"},
-		func(inv *script.Invocation) (script.Task, error) {
+	mustRegister(t, h, "verify", testscript.Command(
+		testscript.CmdUsage{Summary: "record the argument", Args: "what"},
+		func(inv *testscript.Invocation) (testscript.Task, error) {
 			h.appendLog("verify " + inv.Args[0])
 			return nil, nil
 		}))
-	mustRegister(t, h, "withscope", script.Command(
-		script.CmdUsage{Summary: "run the block in a scope with a cleanup", Block: "<action...>"},
-		func(inv *script.Invocation) (script.Task, error) {
-			return nil, inv.InScope(func(s *script.Scope) error {
+	mustRegister(t, h, "withscope", testscript.Command(
+		testscript.CmdUsage{Summary: "run the block in a scope with a cleanup", Block: "<action...>"},
+		func(inv *testscript.Invocation) (testscript.Task, error) {
+			return nil, inv.InScope(func(s *testscript.Scope) error {
 				if err := s.OnCleanup(func(context.Context) error {
 					h.appendLog("cleanup")
 					return nil
 				}); err != nil {
 					return err
 				}
-				return inv.Invoke(script.Call{Block: inv.Block()}).Err
+				return inv.Invoke(testscript.Call{Block: inv.Block()}).Err
 			})
 		}))
-	mustRegister(t, h, "bounded", script.Command(
-		script.CmdUsage{Summary: "run the block under a deadline", Args: "duration", Block: "<action...>"},
-		func(inv *script.Invocation) (script.Task, error) {
+	mustRegister(t, h, "bounded", testscript.Command(
+		testscript.CmdUsage{Summary: "run the block under a deadline", Args: "duration", Block: "<action...>"},
+		func(inv *testscript.Invocation) (testscript.Task, error) {
 			d, err := time.ParseDuration(inv.Args[0])
 			if err != nil {
 				return nil, err
 			}
-			return nil, inv.Invoke(script.Call{
+			return nil, inv.Invoke(testscript.Call{
 				Block: inv.Block(),
 				Derive: func(p context.Context) (context.Context, context.CancelFunc) {
 					return context.WithTimeout(p, d)

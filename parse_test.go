@@ -3,7 +3,7 @@
 // These tests pin the current parse behavior. When a correction lands, the
 // corresponding expectation is updated in the same commit.
 
-package script
+package testscript
 
 import (
 	"bufio"
@@ -83,12 +83,12 @@ func TestParse(t *testing.T) {
 	}
 
 	for _, tt := range tests {
-		cmd, err := parseStmt("script.txt", 1, tt.line)
+		cmd, err := parseStmt("testscript.txt", 1, tt.line)
 		if err != nil {
 			t.Errorf("parseStmt(%q): unexpected error %v", tt.line, err)
 			continue
 		}
-		tt.want.file = "script.txt"
+		tt.want.file = "testscript.txt"
 		tt.want.line = 1
 		tt.want.text = tt.line
 		if !reflect.DeepEqual(cmd, tt.want) {
@@ -99,7 +99,7 @@ func TestParse(t *testing.T) {
 
 func TestParseBlankLines(t *testing.T) {
 	for _, line := range []string{"", "   ", "\t", "# a comment", "   # indented comment"} {
-		cmd, err := parseStmt("script.txt", 1, line)
+		cmd, err := parseStmt("testscript.txt", 1, line)
 		if cmd != nil || err != nil {
 			t.Errorf("parseStmt(%q) = (%+v, %v); want (nil, nil)", line, cmd, err)
 		}
@@ -126,7 +126,7 @@ func TestParseErrors(t *testing.T) {
 	}
 
 	for _, tt := range tests {
-		cmd, err := parseStmt("script.txt", 7, tt.line)
+		cmd, err := parseStmt("testscript.txt", 7, tt.line)
 		if tt.wantErr == "" {
 			if err != nil {
 				t.Errorf("parseStmt(%q): unexpected error %v", tt.line, err)
@@ -152,11 +152,11 @@ func TestStmtExecutableRepeatedly(t *testing.T) {
 		t.Fatal(err)
 	}
 	line := "! [GOOS:plan9] echo $A 'x  y' &"
-	first, err := parseStmt("script.txt", 1, line)
+	first, err := parseStmt("testscript.txt", 1, line)
 	if err != nil {
 		t.Fatal(err)
 	}
-	second, err := parseStmt("script.txt", 1, line)
+	second, err := parseStmt("testscript.txt", 1, line)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -236,7 +236,7 @@ func parseBlockLines(t *testing.T, file string, headerLine int, lines []string) 
 // protects `do` and `end`, and errors name the offending line.
 func TestParseBlock(t *testing.T) {
 	t.Run("simple", func(t *testing.T) {
-		stmts, err := parseBlockLines(t, "script.txt", 1, []string{"inspect", "verify", "end"})
+		stmts, err := parseBlockLines(t, "testscript.txt", 1, []string{"inspect", "verify", "end"})
 		if err != nil {
 			t.Fatalf("parse: %v", err)
 		}
@@ -246,7 +246,7 @@ func TestParseBlock(t *testing.T) {
 	})
 
 	t.Run("nested", func(t *testing.T) {
-		stmts, err := parseBlockLines(t, "script.txt", 1, []string{"inner do", "act", "end", "after", "end"})
+		stmts, err := parseBlockLines(t, "testscript.txt", 1, []string{"inner do", "act", "end", "after", "end"})
 		if err != nil {
 			t.Fatalf("parse: %v", err)
 		}
@@ -266,7 +266,7 @@ func TestParseBlock(t *testing.T) {
 	})
 
 	t.Run("empty", func(t *testing.T) {
-		stmts, err := parseBlockLines(t, "script.txt", 1, []string{"end"})
+		stmts, err := parseBlockLines(t, "testscript.txt", 1, []string{"end"})
 		if err != nil {
 			t.Fatalf("parse: %v", err)
 		}
@@ -276,7 +276,7 @@ func TestParseBlock(t *testing.T) {
 	})
 
 	t.Run("header markers before do", func(t *testing.T) {
-		st, err := parseStmt("script.txt", 1, "worker &first do")
+		st, err := parseStmt("testscript.txt", 1, "worker &first do")
 		if err != nil {
 			t.Fatalf("parse: %v", err)
 		}
@@ -286,7 +286,7 @@ func TestParseBlock(t *testing.T) {
 	})
 
 	t.Run("quoting protects the delimiters", func(t *testing.T) {
-		stmts, err := parseBlockLines(t, "script.txt", 1, []string{"echo 'end'", "echo 'do'", "end"})
+		stmts, err := parseBlockLines(t, "testscript.txt", 1, []string{"echo 'end'", "echo 'do'", "end"})
 		if err != nil {
 			t.Fatalf("parse: %v", err)
 		}
@@ -296,7 +296,7 @@ func TestParseBlock(t *testing.T) {
 	})
 
 	t.Run("mid-line do stays an argument", func(t *testing.T) {
-		stmts, err := parseBlockLines(t, "script.txt", 1, []string{"echo do bar", "end"})
+		stmts, err := parseBlockLines(t, "testscript.txt", 1, []string{"echo do bar", "end"})
 		if err != nil {
 			t.Fatalf("parse: %v", err)
 		}
@@ -306,8 +306,8 @@ func TestParseBlock(t *testing.T) {
 	})
 
 	t.Run("missing end", func(t *testing.T) {
-		_, err := parseBlockLines(t, "script.txt", 1, []string{"act"})
-		if err == nil || !strings.Contains(err.Error(), "missing end for block opened at script.txt:1") {
+		_, err := parseBlockLines(t, "testscript.txt", 1, []string{"act"})
+		if err == nil || !strings.Contains(err.Error(), "missing end for block opened at testscript.txt:1") {
 			t.Fatalf("err = %v; want the missing end named", err)
 		}
 	})
@@ -315,7 +315,7 @@ func TestParseBlock(t *testing.T) {
 	t.Run("unexpected end in a nested body", func(t *testing.T) {
 		// A bare end closes the innermost block; the outer one then misses
 		// its own.
-		_, err := parseBlockLines(t, "script.txt", 1, []string{"inner do", "end"})
+		_, err := parseBlockLines(t, "testscript.txt", 1, []string{"inner do", "end"})
 		if err == nil || !strings.Contains(err.Error(), "missing end") {
 			t.Fatalf("err = %v; want the outer block's missing end", err)
 		}
@@ -323,14 +323,14 @@ func TestParseBlock(t *testing.T) {
 
 	t.Run("tokens around end", func(t *testing.T) {
 		for _, line := range []string{"end extra", "! end", "end do"} {
-			if _, err := parseBlockLines(t, "script.txt", 1, []string{line}); err == nil {
+			if _, err := parseBlockLines(t, "testscript.txt", 1, []string{line}); err == nil {
 				t.Errorf("parseBlockLines(%q) = nil; want the malformed end rejected", line)
 			}
 		}
 	})
 
 	t.Run("blank lines and comments are skipped", func(t *testing.T) {
-		stmts, err := parseBlockLines(t, "script.txt", 1, []string{"", "# a comment", "act", "", "end"})
+		stmts, err := parseBlockLines(t, "testscript.txt", 1, []string{"", "# a comment", "act", "", "end"})
 		if err != nil {
 			t.Fatalf("parse: %v", err)
 		}
@@ -347,7 +347,7 @@ func TestParseBlock(t *testing.T) {
 		for i := 0; i <= maxBlockDepth; i++ {
 			lines = append(lines, "end")
 		}
-		if _, err := parseBlockLines(t, "script.txt", 1, lines); err == nil {
+		if _, err := parseBlockLines(t, "testscript.txt", 1, lines); err == nil {
 			t.Fatal("parse = nil; want the nesting bound reported")
 		}
 	})
@@ -357,13 +357,13 @@ func TestParseBlock(t *testing.T) {
 // closer (an unexpected statement outside a block), anything around it is
 // malformed.
 func TestParseStmtEnd(t *testing.T) {
-	if _, err := parseStmt("script.txt", 1, "end"); err != errEndBlock {
+	if _, err := parseStmt("testscript.txt", 1, "end"); err != errEndBlock {
 		t.Errorf("parseStmt(end) = %v; want errEndBlock", err)
 	}
-	if _, err := parseStmt("script.txt", 1, "end extra"); err == nil || err == errEndBlock {
+	if _, err := parseStmt("testscript.txt", 1, "end extra"); err == nil || err == errEndBlock {
 		t.Errorf("parseStmt(end extra) = %v; want a malformed-end error", err)
 	}
-	if st, err := parseStmt("script.txt", 1, "noop do"); err != nil || !st.opensBlock || st.text != "noop do" {
+	if st, err := parseStmt("testscript.txt", 1, "noop do"); err != nil || !st.opensBlock || st.text != "noop do" {
 		t.Errorf("parseStmt(noop do) = %v, %v; want an opensBlock header carrying its text", st, err)
 	}
 }

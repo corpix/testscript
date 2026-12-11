@@ -25,8 +25,8 @@ import (
 
 // NewEngine returns an Engine configured with the [DefaultCmds] and
 // [DefaultConds] of this package.
-func NewEngine() *script.Engine {
-	engine := script.NewEngine()
+func NewEngine() *testscript.Engine {
+	engine := testscript.NewEngine()
 	for name, cmd := range DefaultCmds() {
 		_ = engine.Register(name, cmd) // configuration: cannot fail before Execute
 	}
@@ -38,18 +38,18 @@ func NewEngine() *script.Engine {
 
 // DefaultCmds returns a set of broadly useful script commands.
 //
-// This set includes all of the commands in script.DefaultCmds,
+// This set includes all of the commands in testscript.DefaultCmds,
 // as well as a "skip" command that halts the script and causes the
 // testing.TB passed to Run to be skipped.
-func DefaultCmds() map[string]script.Cmd {
-	cmds := script.DefaultCmds()
+func DefaultCmds() map[string]testscript.Cmd {
+	cmds := testscript.DefaultCmds()
 	cmds["skip"] = Skip()
 	return cmds
 }
 
 // DefaultConds returns a set of broadly useful script conditions.
 //
-// This set includes all of the conditions in script.DefaultConds,
+// This set includes all of the conditions in testscript.DefaultConds,
 // as well as:
 //
 //   - Conditions of the form "exec:foo" are active when the executable "foo" is
@@ -59,17 +59,17 @@ func DefaultCmds() map[string]script.Cmd {
 //   - "short" is active when testing.Short() is true.
 //
 //   - "verbose" is active when testing.Verbose() is true.
-func DefaultConds() map[string]script.Cond {
-	conds := script.DefaultConds()
+func DefaultConds() map[string]testscript.Cond {
+	conds := testscript.DefaultConds()
 	conds["exec"] = CachedExec()
-	conds["short"] = script.BoolCondition("testing.Short()", testing.Short())
-	conds["verbose"] = script.BoolCondition("testing.Verbose()", testing.Verbose())
+	conds["short"] = testscript.BoolCondition("testing.Short()", testing.Short())
+	conds["verbose"] = testscript.BoolCondition("testing.Verbose()", testing.Verbose())
 	return conds
 }
 
 // Run runs the script from the given filename starting at the given initial state.
 // When the script completes, Run closes the state.
-func Run(t testing.TB, e *script.Engine, s *script.State, filename string, testScript io.Reader) {
+func Run(t testing.TB, e *testscript.Engine, s *testscript.State, filename string, testScript io.Reader) {
 	t.Helper()
 	err := func() (err error) {
 		log := new(strings.Builder)
@@ -123,7 +123,7 @@ func Run(t testing.TB, e *script.Engine, s *script.State, filename string, testS
 // outcome: the error carries nothing besides the skip, so the script can end
 // cleanly. An error that carries a skip together with any other failure —
 // a cleanup failure joined by its scope, for one — is not pure and fails
-// the script.
+// the testscript.
 func pureSkipOutcome(err error) bool {
 	if err == nil {
 		return true
@@ -144,16 +144,16 @@ func pureSkipOutcome(err error) bool {
 }
 
 // Skip returns a sentinel error that causes Run to mark the test as skipped.
-func Skip() script.Cmd {
-	return script.Command(
-		script.CmdUsage{
+func Skip() testscript.Cmd {
+	return testscript.Command(
+		testscript.CmdUsage{
 			Summary: "skip the current test",
 			Args:    "[msg]",
 		},
-		func(inv *script.Invocation) (script.Task, error) {
+		func(inv *testscript.Invocation) (testscript.Task, error) {
 			args := inv.Args
 			if len(args) > 1 {
-				return nil, script.ErrUsage
+				return nil, testscript.ErrUsage
 			}
 			if len(args) == 0 {
 				return nil, skipError{""}
@@ -176,8 +176,8 @@ func (s skipError) Error() string {
 // CachedExec returns a Condition that reports whether the PATH of the test
 // binary itself (not the script's current environment) contains the named
 // executable.
-func CachedExec() script.Cond {
-	return script.CachedCondition(
+func CachedExec() testscript.Cond {
+	return testscript.CachedCondition(
 		"<suffix> names an executable in the test binary's PATH",
 		func(name string) (bool, error) {
 			_, err := exec.LookPath(name)
@@ -185,7 +185,7 @@ func CachedExec() script.Cond {
 		})
 }
 
-func Test(t *testing.T, ctx context.Context, engine *script.Engine, env []string, pattern string) {
+func Test(t *testing.T, ctx context.Context, engine *testscript.Engine, env []string, pattern string) {
 	gracePeriod := 100 * time.Millisecond
 	if deadline, ok := t.Deadline(); ok {
 		timeout := time.Until(deadline)
@@ -221,7 +221,7 @@ func Test(t *testing.T, ctx context.Context, engine *script.Engine, env []string
 			t.Parallel()
 
 			workdir := t.TempDir()
-			s, err := script.NewState(ctx, workdir, env)
+			s, err := testscript.NewState(ctx, workdir, env)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -249,7 +249,7 @@ func Test(t *testing.T, ctx context.Context, engine *script.Engine, env []string
 	}
 }
 
-func initScriptDirs(t testing.TB, s *script.State) {
+func initScriptDirs(t testing.TB, s *testscript.State) {
 	must := func(err error) {
 		if err != nil {
 			t.Helper()

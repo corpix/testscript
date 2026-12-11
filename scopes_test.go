@@ -1,7 +1,7 @@
 // Scope validation: temporary command bindings, lexical shadowing, scope
 // values, disposal, and scope-aware help, driven through the public surface.
 
-package script_test
+package testscript_test
 
 import (
 	"context"
@@ -19,29 +19,29 @@ import (
 //	scoped describe help describe // runs help while describe is shadowed
 type scopedCmd struct {
 	h     *harness
-	inner script.Cmd
+	inner testscript.Cmd
 }
 
-func (m *scopedCmd) Usage() *script.CmdUsage {
-	return &script.CmdUsage{Summary: "run a command under a shadowing binding", Args: "<binding> <command> [arg...]"}
+func (m *scopedCmd) Usage() *testscript.CmdUsage {
+	return &testscript.CmdUsage{Summary: "run a command under a shadowing binding", Args: "<binding> <command> [arg...]"}
 }
 
-func (m *scopedCmd) Run(inv *script.Invocation) (script.Task, error) {
+func (m *scopedCmd) Run(inv *testscript.Invocation) (testscript.Task, error) {
 	if len(inv.Args) < 2 {
-		return nil, script.ErrUsage
+		return nil, testscript.ErrUsage
 	}
-	return nil, inv.InScope(func(s *script.Scope) error {
+	return nil, inv.InScope(func(s *testscript.Scope) error {
 		if err := s.Bind(inv.Args[0], m.inner); err != nil {
 			return err
 		}
-		return s.Invoke(script.Call{Name: inv.Args[1], Args: inv.Raw[2:]}).Err
+		return s.Invoke(testscript.Call{Name: inv.Args[1], Args: inv.Raw[2:]}).Err
 	})
 }
 
-func recorder(h *harness, label string) script.Cmd {
-	return script.Command(
-		script.CmdUsage{Summary: label},
-		func(inv *script.Invocation) (script.Task, error) {
+func recorder(h *harness, label string) testscript.Cmd {
+	return testscript.Command(
+		testscript.CmdUsage{Summary: label},
+		func(inv *testscript.Invocation) (testscript.Task, error) {
 			h.log = append(h.log, label)
 			return nil, nil
 		})
@@ -62,10 +62,10 @@ func TestScopedCommandShadowing(t *testing.T) {
 
 func TestScopeBindDuplicateIsAnError(t *testing.T) {
 	h := newHarness(t, context.Background(), nil, nil)
-	mustRegister(t, h, "bindtwice", script.Command(
-		script.CmdUsage{Summary: "bind the same name twice in one scope"},
-		func(inv *script.Invocation) (script.Task, error) {
-			return nil, inv.InScope(func(s *script.Scope) error {
+	mustRegister(t, h, "bindtwice", testscript.Command(
+		testscript.CmdUsage{Summary: "bind the same name twice in one scope"},
+		func(inv *testscript.Invocation) (testscript.Task, error) {
+			return nil, inv.InScope(func(s *testscript.Scope) error {
 				if err := s.Bind("describe", recorder(h, "first")); err != nil {
 					return err
 				}
@@ -84,29 +84,29 @@ func TestScopeBindDuplicateIsAnError(t *testing.T) {
 // the value is gone outside the scope.
 func TestScopeValues(t *testing.T) {
 	h := newHarness(t, context.Background(), nil, nil)
-	mustRegister(t, h, "provide", script.Command(
-		script.CmdUsage{Summary: "store a value in the scope, then run the named command"},
-		func(inv *script.Invocation) (script.Task, error) {
-			return nil, inv.InScope(func(s *script.Scope) error {
+	mustRegister(t, h, "provide", testscript.Command(
+		testscript.CmdUsage{Summary: "store a value in the scope, then run the named command"},
+		func(inv *testscript.Invocation) (testscript.Task, error) {
+			return nil, inv.InScope(func(s *testscript.Scope) error {
 				if err := s.SetValue("handle", "thing"); err != nil {
 					return err
 				}
 				// run the rest inside a nested scope: it reads the value
 				// through its parent. The whole raw argument list names the
 				// nested command and its arguments.
-				return s.Invoke(script.Call{Name: "nested", Args: inv.Raw}).Err
+				return s.Invoke(testscript.Call{Name: "nested", Args: inv.Raw}).Err
 			})
 		}))
-	mustRegister(t, h, "nested", script.Command(
-		script.CmdUsage{Summary: "run the named command in a nested scope"},
-		func(inv *script.Invocation) (script.Task, error) {
-			return nil, inv.InScope(func(s *script.Scope) error {
-				return s.Invoke(script.Call{Name: inv.Args[0], Args: inv.Raw[1:]}).Err
+	mustRegister(t, h, "nested", testscript.Command(
+		testscript.CmdUsage{Summary: "run the named command in a nested scope"},
+		func(inv *testscript.Invocation) (testscript.Task, error) {
+			return nil, inv.InScope(func(s *testscript.Scope) error {
+				return s.Invoke(testscript.Call{Name: inv.Args[0], Args: inv.Raw[1:]}).Err
 			})
 		}))
-	mustRegister(t, h, "use", script.Command(
-		script.CmdUsage{Summary: "report the scope value"},
-		func(inv *script.Invocation) (script.Task, error) {
+	mustRegister(t, h, "use", testscript.Command(
+		testscript.CmdUsage{Summary: "report the scope value"},
+		func(inv *testscript.Invocation) (testscript.Task, error) {
 			v, ok := inv.Value("handle")
 			h.log = append(h.log, fmt.Sprintf("%v %v", v, ok))
 			return nil, nil
@@ -123,11 +123,11 @@ func TestScopeValues(t *testing.T) {
 // callback no longer has effects.
 func TestDisposedScopeIsInert(t *testing.T) {
 	h := newHarness(t, context.Background(), nil, nil)
-	var kept *script.Scope
-	mustRegister(t, h, "keep", script.Command(
-		script.CmdUsage{Summary: "retain the scope"},
-		func(inv *script.Invocation) (script.Task, error) {
-			return nil, inv.InScope(func(s *script.Scope) error {
+	var kept *testscript.Scope
+	mustRegister(t, h, "keep", testscript.Command(
+		testscript.CmdUsage{Summary: "retain the scope"},
+		func(inv *testscript.Invocation) (testscript.Task, error) {
+			return nil, inv.InScope(func(s *testscript.Scope) error {
 				kept = s
 				return nil
 			})
@@ -140,7 +140,7 @@ func TestDisposedScopeIsInert(t *testing.T) {
 	if err := kept.SetValue("k", "v"); err == nil {
 		t.Error("SetValue on a disposed scope succeeded")
 	}
-	if res := kept.Invoke(script.Call{Name: "describe"}); res.Err == nil {
+	if res := kept.Invoke(testscript.Call{Name: "describe"}); res.Err == nil {
 		t.Error("Invoke on a disposed scope succeeded")
 	}
 	if names := kept.Names(); names != nil {
@@ -158,12 +158,12 @@ func TestDisposedScopeIsInert(t *testing.T) {
 // sees: the shadowing binding inside the scope, the engine binding outside.
 func TestScopeAwareHelp(t *testing.T) {
 	h := newHarness(t, context.Background(), nil, nil)
-	mustRegister(t, h, "describe", script.Command(
-		script.CmdUsage{Summary: "base describe"},
-		func(inv *script.Invocation) (script.Task, error) { return nil, nil }))
-	mustRegister(t, h, "scoped", &scopedCmd{h: h, inner: script.Command(
-		script.CmdUsage{Summary: "inner describe"},
-		func(inv *script.Invocation) (script.Task, error) { return nil, nil })})
+	mustRegister(t, h, "describe", testscript.Command(
+		testscript.CmdUsage{Summary: "base describe"},
+		func(inv *testscript.Invocation) (testscript.Task, error) { return nil, nil }))
+	mustRegister(t, h, "scoped", &scopedCmd{h: h, inner: testscript.Command(
+		testscript.CmdUsage{Summary: "inner describe"},
+		func(inv *testscript.Invocation) (testscript.Task, error) { return nil, nil })})
 
 	transcript := h.run(t, "scoped describe help describe\nhelp describe\n")
 

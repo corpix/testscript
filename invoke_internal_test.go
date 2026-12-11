@@ -1,7 +1,7 @@
 // In-package tests for the dispatcher that need statement internals: frames
 // without source locations, which no public constructor exposes.
 
-package script
+package testscript
 
 import (
 	"context"
@@ -81,17 +81,17 @@ func TestNestedInvocationReachesDispatcher(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	parent := &Invocation{State: s, engine: e, stmt: &stmt{file: "script.txt", line: 3, name: "outer"}}
+	parent := &Invocation{State: s, engine: e, stmt: &stmt{file: "testscript.txt", line: 3, name: "outer"}}
 	err = parent.Invoke(Call{Name: "no-such-command"}).Err
 	if err == nil {
 		t.Fatal("expected an unknown-command error")
 	}
-	if want := `script.txt:3: no-such-command: unknown command`; err.Error() != want {
+	if want := `testscript.txt:3: no-such-command: unknown command`; err.Error() != want {
 		t.Fatalf("error = %v; want %q", err, want)
 	}
 	var cmdErr *CommandError
 	if !errors.As(err, &cmdErr) || cmdErr.Line != 3 || cmdErr.Op != "no-such-command" {
-		t.Errorf("frame = %+v; want script.txt:3 no-such-command", cmdErr)
+		t.Errorf("frame = %+v; want testscript.txt:3 no-such-command", cmdErr)
 	}
 }
 
