@@ -42,6 +42,17 @@
 // Quoting protects the delimiters ('do' and 'end' stay ordinary arguments),
 // and blank lines are ignored.
 //
+//	with resource do
+//	    inspect resource
+//	end
+//
+// Statements before `do` apply to the whole block: conditions guard it, and
+// expectations apply to the outcome of the block's command.
+//
+//	[GOOS:linux] with resource do
+//	    inspect resource
+//	end
+//
 // Commands are executed one at a time, and errors are checked for each command;
 // if any command fails unexpectedly, no subsequent commands in the script are
 // executed.
@@ -55,13 +66,21 @@
 // The command prefix ? indicates that the command may fail: like !, it
 // tolerates only explicitly classified operation and assertion failures.
 //
+//	grep 'no match' output.txt
+//	! exists missing.txt
+//	? flaky-command
+//
 // The command prefix [cond] indicates that the command on the rest of the line
 // should only run when the condition is satisfied.
 //
+//	[GOOS:linux] go build ./...
+//
 // A condition can be negated: [!root] means to run the rest of the line only if
-// the user is not root. Multiple conditions may be given for a single command,
-// for example, '[linux] [amd64] skip'. The command will run if all conditions
-// are satisfied.
+// the user is not root. Multiple conditions may be given for a single command;
+// the command runs only when all of them are satisfied.
+//
+//	[!root] create user-files
+//	[linux] [amd64] skip
 //
 // Package script is particularly good for writing tests; its own execution
 // core is covered by characterization and composition tests.
@@ -116,6 +135,10 @@
 // open scope inside one. The reservation is immediate — the name is claimed
 // before the command runs, so a later claim of it collides before side
 // effects — and the operation is started when the command produces its task.
+//
+//	fetch &data
+//	sleep 1s &
+//
 // A background command that delegates (invokes a nested command with
 // [Call.Background]) continues the reserved operation instead of starting a
 // second one, and the forwarded call must keep the operation's name. An
@@ -126,7 +149,13 @@
 // watch it, so owner cancellation reaches them with its cause while the
 // opening invocation's disposal does not touch them. [Wait] collects
 // operations by name or in aggregate — respecting the waiting invocation's
-// context — and [Cancel] asks one to stop. Cancellation is a request, not
+// context — and [Cancel] asks one to stop:
+//
+//	cancel data
+//	wait data
+//	wait
+//
+// Cancellation is a request, not
 // completion: an explicitly canceled operation is not a failure, while an
 // operation canceled by its scope's disposal is reported
 // when the state is torn down. Scope disposal joins owned operations before
