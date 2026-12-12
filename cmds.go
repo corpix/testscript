@@ -51,6 +51,7 @@ func DefaultCmds() map[string]Cmd {
 		"stop":    Stop(),
 		"symlink": Symlink(),
 		"wait":    Wait(),
+		"with":    With(),
 	}
 }
 
@@ -1144,5 +1145,39 @@ func Cancel() Cmd {
 			}
 			op.Cancel()
 			return nil, nil
+		})
+}
+
+// With runs a block in a scope prepared by an initializer command.
+//
+//	with <initializer> [arg...] do
+//	    <action...>
+//	end
+//
+// With opens a child scope, invokes the initializer command in it, and —
+// when the initializer succeeded — executes the block in the same scope. The
+// scope is disposed afterwards, on every path: commands and values the
+// initializer bound through [Invocation.Scope] disappear, its cleanups run,
+// and background operations the block started are canceled and reported. A
+// failing initializer prevents the block and fails the statement; cleanup
+// failures are terminal. With does not run in the background.
+func With() Cmd {
+	return Command(
+		CmdUsage{
+			Summary: "prepare a scope, then run the block in it",
+			Args:    "<initializer> [arg...]",
+			Block:   "<action...>",
+		},
+		func(inv *Invocation) (Task, error) {
+			if len(inv.Args) == 0 {
+				return nil, ErrUsage
+			}
+			return nil, inv.InvokeScopedBlock(func(s *Scope) error {
+				return inv.Invoke(Call{
+					Scope: s,
+					Name:  inv.Args[0],
+					Args:  inv.Raw[1:],
+				}).Err
+			}).Err
 		})
 }
