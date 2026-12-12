@@ -98,6 +98,15 @@ func (inv *Invocation) Value(key any) (any, bool) {
 	return inv.scope.Value(key)
 }
 
+// Deprecate records a deprecation warning against the invoking statement:
+// the statement works, and msg names the replacement. The warning is
+// rendered into the transcript once per statement — however often a block
+// re-executes it — and is available to the host through [State.Warnings].
+// Deprecate never fails the statement.
+func (inv *Invocation) Deprecate(msg string) {
+	inv.State.deprecate(inv.stmt.file, inv.stmt.line, msg)
+}
+
 // Operation returns the operation with the given name, resolving through
 // the invocation's scope chain. Collected operations release their names
 // and report not-found.

@@ -60,6 +60,72 @@ type State struct {
 	stdout  string            // standard output from last 'go' command; for 'stdout' command
 	stderr  string            // standard error from last 'go' command; for 'stderr' command
 
+	// warnings are the non-failing diagnostics recorded during execution,
+	// deduplicated by location, kind, and message, in first-observed order.
+	// Recorded from the script goroutine, like every other State access.
+	warnings     []Warning
+	seenWarnings map[warningKey]bool
+}
+
+// A WarningKind describes why a warning was recorded.
+type WarningKind int
+
+const (
+	// Deprecated marks a use of a form that works but is no longer
+	// recommended: a replacement exists and the warning names it.
+	Deprecated WarningKind = iota + 1
+)
+
+func (k WarningKind) String() string {
+	switch k {
+	case Deprecated:
+		return "deprecated"
+	default:
+		return fmt.Sprintf("WarningKind(%d)", int(k))
+	}
+}
+
+// A Warning is a non-failing diagnostic: the statement that produced it
+// worked, and the message says what to do instead (for Deprecated warnings)
+// or what the concern is.
+type Warning struct {
+	File    string      // the statement's file
+	Line    int         // the statement's line
+	Kind    WarningKind // why the warning was recorded
+	Message string      // what to do about it
+}
+
+// warningKey deduplicates warnings: one warning per location, kind, and
+// message, however often a block re-executes the statement.
+type warningKey struct {
+	file string
+	line int
+	kind WarningKind
+	msg  string
+}
+
+// deprecate records a deprecation warning and renders it into the
+// transcript. Deduplicated: a statement re-executed by a loop warns once.
+func (s *State) deprecate(file string, line int, msg string) {
+	key := warningKey{file: file, line: line, kind: Deprecated, msg: msg}
+	if s.seenWarnings == nil {
+		s.seenWarnings = make(map[warningKey]bool)
+	}
+	if s.seenWarnings[key] {
+		return
+	}
+	s.seenWarnings[key] = true
+	s.warnings = append(s.warnings, Warning{File: file, Line: line, Kind: Deprecated, Message: msg})
+	s.Logf("[deprecated] %s:%d: %s\n", file, line, msg)
+}
+
+// Warnings returns the warnings recorded on the state so far — deduplicated
+// by location, kind, and message, in first-observed order. Warnings
+// accumulate across scripts executed on the same state.
+func (s *State) Warnings() []Warning {
+	out := make([]Warning, len(s.warnings))
+	copy(out, s.warnings)
+	return out
 }
 
 // NewState returns a new State permanently associated with ctx, with its
