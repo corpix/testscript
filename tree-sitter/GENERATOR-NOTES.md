@@ -120,7 +120,7 @@ Status: reproduced; drove the scanner gates.
 tree only, never mutates the file, and shows the edit in no output
 mode (`--stat`, `-q` checked). Incremental-edit tests therefore cannot
 be scripted through this CLI. Substitute: `tree-sitter fuzz` does
-incremental-vs-fresh comparison internally and works (`just ts-fuzz`).
+incremental-vs-fresh comparison internally and works (`just tree-sitter-fuzz`).
 Status: reproduced with single-edit minimal inputs.
 
 ## 8. State fusion tracks the grammar, not the conflicts

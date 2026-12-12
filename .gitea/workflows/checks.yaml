@@ -20,7 +20,7 @@ jobs:
         timeout-minutes: 20
         run: >-
           nix develop .#devShells.${{ matrix.arch }}.default --command
-          bash -c 'rm -rf ~/.cache/tree-sitter; ulimit -v 4000000; GOMEMLIMIT=1GiB just check ts-test'
+          bash -c 'rm -rf ~/.cache/tree-sitter; just check'
   fuzz:
     runs-on: nix
     strategy:
@@ -34,4 +34,4 @@ jobs:
         timeout-minutes: 15
         run: >-
           nix develop .#devShells.${{ matrix.arch }}.default --command
-          bash -c 'rm -rf ~/.cache/tree-sitter; ulimit -v 4000000; GOMEMLIMIT=1GiB just ts-fuzz'
+          bash -c 'rm -rf ~/.cache/tree-sitter; just tree-sitter-fuzz'

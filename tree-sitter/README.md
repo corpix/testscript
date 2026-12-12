@@ -88,19 +88,19 @@ bracket arguments stay visible as `env_ref` children.
 All commands run inside `nix develop` from the repository root:
 
 ```sh
-just ts-generate        # evaluate grammar.js, regenerate src/
-just ts-build           # compile the native parser
-just ts-test            # corpus tests
-just ts-parse FILE      # print a syntax tree
-just ts-compat          # differential tests against the Go parser
-just ts-fuzz            # bounded incremental-consistency fuzz (manual)
-just ts-check           # regenerate and diff committed sources
+just tree-sitter-generate        # evaluate grammar.js, regenerate src/
+just tree-sitter-build           # compile the native parser
+just tree-sitter-test            # corpus tests
+just tree-sitter-parse FILE      # print a syntax tree
+just tree-sitter-compat          # differential tests against the Go parser
+just tree-sitter-fuzz            # bounded incremental-consistency fuzz (manual)
+just tree-sitter-check           # regenerate and diff committed sources
 ```
 
 Generated sources (`src/parser.c`, `src/grammar.json`,
 `src/node-types.json`, `src/tree_sitter/*.h`) are committed; compiled
 libraries are not. Regenerating with a different CLI version than the
-committed output will fail `just ts-check` and the flake check.
+committed output will fail `just tree-sitter-check` and the flake check.
 
 ## Performance
 

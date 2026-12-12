@@ -3,11 +3,16 @@ set lazy := true
 
 default: check
 
-# vet, then the full test suite with the race detector
+# vet, then the full test suite with the race detector, then the
+# grammar corpus
 check: vet test
 
+# the race detector reserves large virtual ranges and crashes under an
+# address-space limit, so the cap wraps only the grammar recipes below,
+# never the Go test suite
 test:
   go test -race ./...
+  just tree-sitter-test
 
 vet:
   go vet ./...
@@ -15,35 +20,39 @@ vet:
 fmt:
   gofmt -l -w .
 
-# tree-sitter grammar workflows (tree-sitter directory)
-tsdir := "tree-sitter"
+# grammar workflows (tree-sitter directory). Every grammar command runs
+# under GOMEMLIMIT=1GiB and a 4GiB address-space cap: the parser build
+# and the differential suite are verified under these caps locally, and
+# CI relies on the caps living here.
+grammar-dir := "tree-sitter"
+memory-caps := "ulimit -v 4000000; GOMEMLIMIT=1GiB"
 
 # evaluate the JavaScript grammar definition and generate parser sources
-ts-generate:
-  cd {{tsdir}} && tree-sitter generate
+tree-sitter-generate:
+  cd {{grammar-dir}} && bash -c '{{memory-caps}} tree-sitter generate'
 
 # compile the generated native parser
-ts-build:
-  cd {{tsdir}} && tree-sitter build --output parser.so
+tree-sitter-build:
+  cd {{grammar-dir}} && bash -c '{{memory-caps}} tree-sitter build --output parser.so'
 
 # run the corpus tests
-ts-test:
-  cd {{tsdir}} && tree-sitter test
+tree-sitter-test:
+  cd {{grammar-dir}} && bash -c '{{memory-caps}} tree-sitter test'
 
 # run the parser compatibility tests against the Go parser
-ts-compat:
-  go test -run 'TestTreeSitterCompat' -v .
+tree-sitter-compat:
+  bash -c '{{memory-caps}} go test -run "TestTreeSitterCompat" -v .'
 
 # parse a file and print its syntax tree
-ts-parse file:
-  cd {{tsdir}} && tree-sitter parse "{{file}}"
+tree-sitter-parse file:
+  cd {{grammar-dir}} && bash -c '{{memory-caps}} tree-sitter parse "{{file}}"'
 
 # bounded incremental-parsing consistency fuzz over the corpus. The fuzz
 # seed is random, so this is a stress recipe run by hand, not part of
 # just check.
-ts-fuzz:
-  cd {{tsdir}} && tree-sitter fuzz --iterations 25 --edits 5
+tree-sitter-fuzz:
+  cd {{grammar-dir}} && bash -c '{{memory-caps}} tree-sitter fuzz --iterations 25 --edits 5'
 
 # verify that committed generated sources match a fresh generation
-ts-check:
-  cd {{tsdir}} && tree-sitter generate && git diff --exit-code -- src/
+tree-sitter-check:
+  cd {{grammar-dir}} && bash -c '{{memory-caps}} tree-sitter generate && git diff --exit-code -- src/'
