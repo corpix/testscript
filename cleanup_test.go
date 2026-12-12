@@ -66,7 +66,9 @@ func TestOnCleanupJoinedAtCompletion(t *testing.T) {
 
 // TestOnCleanupErrorAtCompletion pins that a cleanup returning an error is
 // recorded like a panicking one: engine-classified, so no expectation
-// absorbs it — the wait fails and names the cleanup's error.
+// absorbs it. The cleanup's own error is operation-classified on purpose —
+// absorbable by itself — so only the engine's classification of the
+// recorded failure keeps the `?`-prefixed collection failing.
 func TestOnCleanupErrorAtCompletion(t *testing.T) {
 	h := newOperationHarness(t)
 	mustRegister(t, h, "wait", testscript.Wait())
@@ -74,7 +76,7 @@ func TestOnCleanupErrorAtCompletion(t *testing.T) {
 		testscript.CmdUsage{Summary: "register a failing cleanup, then complete"},
 		testscript.Handlers{Background: func(inv *testscript.Invocation) (testscript.Task, error) {
 			if err := inv.OnCleanup(func(context.Context) error {
-				return errors.New("close failed")
+				return testscript.OperationFailed(errors.New("close failed"))
 			}); err != nil {
 				return nil, err
 			}
@@ -82,8 +84,21 @@ func TestOnCleanupErrorAtCompletion(t *testing.T) {
 				return "", "", nil
 			}, nil
 		}}))
+	mustRegister(t, h, "collect", testscript.Command(
+		testscript.CmdUsage{Summary: "collect the named operation directly", Args: "name"},
+		testscript.Handlers{Foreground: func(inv *testscript.Invocation) (testscript.Task, error) {
+			op, ok := inv.Operation(inv.Args[0])
+			if !ok {
+				return nil, testscript.ErrUsage
+			}
+			res, collectErr := op.Collect(context.Background())
+			if collectErr != nil {
+				return nil, collectErr
+			}
+			return nil, res.Err
+		}}))
 
-	err := h.runErr(t, "? openres &s\n? wait *s\n")
+	err := h.runErr(t, "? openres &s\n? collect s\n")
 	if !strings.Contains(err.Error(), "cleanup: close failed") {
 		t.Fatalf("error = %v; want the cleanup error reported", err)
 	}

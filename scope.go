@@ -469,11 +469,11 @@ func (s *Scope) reserve(name string, want expectedStatus, inv *Invocation) (*Ope
 			// path runs. The discard's cleanups run with op.mu released: a
 			// cleanup may call back into its operation without deadlocking.
 			// Cancellation has already initiated the context-driven part;
-			// runCleanups cuts the callbacks free of it. A panicking cleanup
-			// is recovered and recorded on the operation; the state is being
-			// torn down, so nothing else reports it here. The completion
-			// channel closes after the cleanups, so the discard is observed
-			// only once they have run.
+			// runCleanups cuts the callbacks free of it. A cleanup that
+			// returns an error or panics is recorded on the operation; the
+			// state is being torn down, so nothing else reports it here.
+			// The completion channel closes after the cleanups, so the
+			// discard is observed only once they have run.
 			op.mu.Unlock()
 			if done != nil {
 				if cleanupErr := op.runCleanups(cleanupCtx, cleanups); cleanupErr != nil {

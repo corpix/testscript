@@ -124,9 +124,9 @@ type Operation struct {
 
 	// cleanups are the functions the producing handler registered to run
 	// when the operation ends; cleanupsRun marks them as run — exactly
-	// once. cleanupErr holds the failure of a cleanup that panicked: it
-	// surfaces when the operation's outcome is evaluated, and no
-	// expectation absorbs it. Guarded by mu.
+	// once. cleanupErr holds the failure of a cleanup that returned an
+	// error or panicked: it surfaces when the operation's outcome is
+	// evaluated, and no expectation absorbs it. Guarded by mu.
 	cleanups    []func(context.Context) error
 	cleanupsRun bool
 	cleanupErr  error
@@ -703,15 +703,12 @@ func (op *Operation) takeCleanupsLocked() []func(context.Context) error {
 	return cleanups
 }
 
-// runCleanups runs the given cleanups in reverse order on the calling
-// goroutine, with panics recovered into the returned error. The caller
-// decides how the failure is reported: the goroutine ending an operation
-// must not touch interpreter state, because it may not be the script
-// goroutine.
 // runCleanups runs the registered cleanups in reverse order with their
-// context cut free of cancellation. A cleanup that returns an error or
-// panics is engine-classified and joined into the returned failure; the
-// remaining cleanups still run.
+// context cut free of cancellation: a cleanup that returns an error or
+// panics is engine-classified and joined into the returned failure, and
+// the remaining cleanups still run. The caller decides how the failure is
+// reported: the goroutine ending an operation must not touch interpreter
+// state, because it may not be the script goroutine.
 func (op *Operation) runCleanups(ctx context.Context, cleanups []func(context.Context) error) error {
 	ctx = context.WithoutCancel(ctx)
 	var err error
