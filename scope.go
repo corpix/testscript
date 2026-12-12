@@ -441,6 +441,7 @@ func (s *Scope) reserve(name string, want expectedStatus, inv *Invocation) (*Ope
 		op.stopWatch = context.AfterFunc(lineage, func() {
 			op.mu.Lock()
 			var cleanups []func(context.Context)
+			var cleanupCtx context.Context
 			var done func()
 			switch op.state {
 			case opReserved:
@@ -453,25 +454,33 @@ func (s *Scope) reserve(name string, want expectedStatus, inv *Invocation) (*Ope
 				// published value goes with the reservation.
 				op.clearValueLocked()
 				op.cancel(context.Canceled)
+				cleanupCtx = op.ctx
 				cleanups = op.takeCleanupsLocked()
 				op.discarded = true
 				op.state = opDone
 				op.err = context.Canceled
 				op.collected = true
-				if cleanupErr := op.runCleanups(op.ctx, cleanups); cleanupErr != nil {
-					op.cleanupErr = joinErr(op.cleanupErr, cleanupErr)
-				}
 				done = func() { close(op.done) }
 			default:
 				op.cancel(context.Cause(lineage))
 			}
+			// The cleanups belong to the discard: the default branch only
+			// cancels a started operation, whose cleanups its own completion
+			// path runs. The discard's cleanups run with op.mu released: a
+			// cleanup may call back into its operation without deadlocking.
+			// Cancellation has already initiated the context-driven part;
+			// runCleanups cuts the callbacks free of it. A panicking cleanup
+			// is recovered and recorded on the operation; the state is being
+			// torn down, so nothing else reports it here. The completion
+			// channel closes after the cleanups, so the discard is observed
+			// only once they have run.
 			op.mu.Unlock()
-			// Cancellation initiates context-driven cleanup; the registered
-			// cleanups run after it and complete before the discard is
-			// observed. A panicking cleanup is recovered and recorded on the
-			// operation; the state is being torn down, so nothing else
-			// reports it here.
 			if done != nil {
+				if cleanupErr := op.runCleanups(cleanupCtx, cleanups); cleanupErr != nil {
+					op.mu.Lock()
+					op.cleanupErr = joinErr(op.cleanupErr, cleanupErr)
+					op.mu.Unlock()
+				}
 				done()
 			}
 		})

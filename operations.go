@@ -317,6 +317,11 @@ func (op *Operation) release() error {
 	op.mu.Lock()
 	ctx := op.ctx
 	cleanups, done := op.releaseLocked()
+	// The lineage watcher settles a reservation's discard: it flips the
+	// state under the lock but closes the completion channel only after
+	// its own cleanups finish. When it won the race, wait for it — the
+	// failure it recorded must be visible in the joined result below.
+	watcherSettled := done == nil && op.state == opDone && op.startedAt.IsZero()
 	op.mu.Unlock()
 	if cleanupErr := op.runCleanups(ctx, cleanups); cleanupErr != nil {
 		op.mu.Lock()
@@ -325,6 +330,8 @@ func (op *Operation) release() error {
 	}
 	if done != nil {
 		done()
+	} else if watcherSettled {
+		<-op.done
 	}
 	return op.cleanupFailure()
 }

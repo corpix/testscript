@@ -848,12 +848,16 @@ func (e *Engine) runBackground(inv *Invocation, handler Handler, st *stmt, f *fr
 	// back to its own task after a failed forward.
 	// Release joins the registered cleanups' failures into the returned
 	// error: a cleanup that fails during initiation stays terminal, like a
-	// scope cleanup failure.
+	// scope cleanup failure. The release runs once: a discarded reservation
+	// stays released, so a later call — the panic path's — must not release
+	// again and report the recorded failure twice.
+	released := false
 	releaseIfOwned := func() error {
-		if !continueReserved && !op.started() {
-			return op.release()
+		if continueReserved || released || op.started() {
+			return nil
 		}
-		return nil
+		released = true
+		return op.release()
 	}
 
 	defer func() {
@@ -877,7 +881,12 @@ func (e *Engine) runBackground(inv *Invocation, handler Handler, st *stmt, f *fr
 		if op.satisfied() {
 			// The intent is satisfied by exactly one started operation: the
 			// one the forward continued, or the fresh one it reserved after
-			// the handler discarded the statement's reservation.
+			// the handler discarded the statement's reservation. A discarded
+			// reservation's own cleanup failure stays terminal: it joins the
+			// statement's outcome even though the intent was satisfied.
+			if releaseErr := releaseIfOwned(); releaseErr != nil {
+				return Result{Err: inv.fail(releaseErr)}
+			}
 			return Result{}
 		}
 		releaseErr := releaseIfOwned()
@@ -906,7 +915,11 @@ func (e *Engine) runBackground(inv *Invocation, handler Handler, st *stmt, f *fr
 		// did after the reservation was discarded: the delegating command
 		// must not start another. A discarded, unsatisfied reservation falls
 		// through, and starting a task on it is rejected by start itself.
-		return Result{Err: inv.fail(internal(errors.New("delegating command started its own operation")))}
+		err := internal(errors.New("delegating command started its own operation"))
+		if releaseErr := releaseIfOwned(); releaseErr != nil {
+			err = joinErr(err, releaseErr)
+		}
+		return Result{Err: inv.fail(err)}
 	}
 
 	// Start only against a live scope: a handler that tore the execution

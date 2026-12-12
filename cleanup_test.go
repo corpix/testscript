@@ -6,10 +6,14 @@
 package testscript_test
 
 import (
+	"bufio"
+	"bytes"
 	"context"
 	"errors"
+	"io"
 	"strings"
 	"testing"
+	"time"
 
 	"git.tatikoma.dev/corpix/testscript"
 )
@@ -200,7 +204,9 @@ func closedBefore(ch chan struct{}, err error) bool {
 // TestOnCleanupDiscard pins that a reservation discarded by lineage
 // cancellation runs its registered cleanup synchronously before the
 // operation is observed as discarded: the statement that triggered the
-// discard can wait on the operation and find the cleanup done.
+// discard can wait on the operation and find the cleanup done. The cleanup
+// calls back into its operation, pinning the watcher's lock discipline —
+// the cleanups run with op.mu released.
 func TestOnCleanupDiscard(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
@@ -214,6 +220,9 @@ func TestOnCleanupDiscard(t *testing.T) {
 				return errors.New("reservation missing")
 			}
 			if err := inv.OnCleanup(func(context.Context) {
+				_ = op.Context()
+				_ = op.Canceled()
+				_, _ = op.Resource()
 				close(cleaned)
 			}); err != nil {
 				return err
@@ -263,12 +272,6 @@ func TestOnCleanupRejections(t *testing.T) {
 	}
 }
 
-// TestOnCleanupDeadlockFree pins that a cleanup may call back into its
-// operation (Context, Canceled, Resource, Cancel): the engine releases
-// op.mu before running registered cleanups, so a cleanup that inspects its
-// operation cannot deadlock the completion path. With the lock held across
-// the callbacks this test hangs until the suite timeout fails it.
-
 // TestOnCleanupFailureAtReservedCancel pins that a cleanup failure during a
 // reserved-cancel discard is terminal: the statement fails even though the
 // handler's own error is classified, and the failure names the panic.
@@ -301,11 +304,101 @@ func TestOnCleanupFailureAtReservedCancel(t *testing.T) {
 	}
 }
 
-// TestOnCleanupDeadlockFree pins that a cleanup may call back into its
-// operation (Context, Canceled, Resource, Cancel): the engine releases
-// op.mu before running registered cleanups, so a cleanup that inspects its
-// operation cannot deadlock the completion path. With the lock held across
-// the callbacks this test hangs until the suite timeout fails it.
+// TestOnCleanupDeadlockFreeAtReservedCancel pins that a cleanup may call
+// back into its operation when a reserved reservation is canceled: Cancel
+// releases op.mu before running the registered cleanups, so the callbacks —
+// Context, Canceled, Resource, and a re-entrant Cancel — complete instead of
+// deadlocking on the lock the cancel holds. With the lock held across the
+// callbacks this test hangs until the suite timeout fails it.
+func TestOnCleanupDeadlockFreeAtReservedCancel(t *testing.T) {
+	h := newOperationHarness(t)
+	cleaned := make(chan struct{})
+	mustRegister(t, h, "openres", testscript.Command(
+		testscript.CmdUsage{Summary: "register a cleanup that inspects the operation, then cancel the reservation"},
+		testscript.Handlers{Background: testscript.Inline(func(inv *testscript.Invocation) error {
+			op, ok := inv.Operation(inv.OperationName)
+			if !ok {
+				return errors.New("reservation missing")
+			}
+			if err := inv.OnCleanup(func(context.Context) {
+				_ = op.Context()
+				_ = op.Canceled()
+				_, _ = op.Resource()
+				op.Cancel()
+				h.appendLog("inspected")
+				close(cleaned)
+			}); err != nil {
+				return err
+			}
+			op.Cancel()
+			return testscript.OperationFailed(errors.New("openres canceled"))
+		})}))
+
+	mustRegister(t, h, "closed", cleanupCmd(cleaned))
+	h.run(t, "? openres &s\nclosed\n")
+	if want := []string{"inspected"}; strings.Join(h.log, "|") != strings.Join(want, "|") {
+		t.Errorf("log = %q; want %q", h.log, want)
+	}
+}
+
+// TestOnCleanupDiscardFailureJoinedAtRelease pins that the statement's own
+// release waits for a lineage watcher that is still running the discarded
+// reservation's cleanups: the watcher settles the discard under the lock but
+// records its cleanups' failure and closes the completion channel
+// afterwards, and the release must not read the recorded failure — or finish
+// the statement — before that. Without the wait the failure is dropped and
+// the `?` statement silently passes.
+func TestOnCleanupDiscardFailureJoinedAtRelease(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	h := newOperationHarnessContext(t, ctx)
+	entered := make(chan struct{})
+	releaseCleaned := make(chan struct{})
+	mustRegister(t, h, "victim", testscript.Command(
+		testscript.CmdUsage{Summary: "cancel the state context, discarding the reservation"},
+		testscript.Handlers{Background: testscript.Inline(func(inv *testscript.Invocation) error {
+			if err := inv.OnCleanup(func(context.Context) {
+				// The watcher runs this after settling the discard: the
+				// statement's release races these cleanups' completion.
+				close(entered)
+				<-releaseCleaned
+				panic("release race boom")
+			}); err != nil {
+				return err
+			}
+			cancel()
+			<-entered
+			return testscript.OperationFailed(errors.New("discarded"))
+		})}))
+
+	errc := make(chan error, 1)
+	go func() {
+		var log bytes.Buffer
+		errc <- h.engine.Execute(h.state, "testscript.txt",
+			bufio.NewReader(strings.NewReader("? victim &op\n")), &log)
+	}()
+	<-entered
+	// The cleanup is running, its panic not yet recorded. The statement's
+	// release must wait for the watcher to finish: the script cannot
+	// complete while the cleanup is held.
+	select {
+	case err := <-errc:
+		close(releaseCleaned)
+		t.Fatalf("script error = %v; want the release to wait for the watcher's cleanups", err)
+	case <-time.After(5 * time.Second):
+		// The release is waiting. Let the cleanups finish: the watcher
+		// records and joins the panic, closes the completion channel, and
+		// the release surfaces the failure in the script's error.
+		close(releaseCleaned)
+	}
+	err := <-errc
+	if err == nil || !strings.Contains(err.Error(), "release race boom") {
+		t.Fatalf("error = %v; want the watcher-recorded cleanup panic reported", err)
+	}
+	if err := h.state.CloseAndWait(io.Discard); err != nil {
+		t.Errorf("close: %v", err)
+	}
+}
 
 // TestOnCleanupDeadlockFree pins that a cleanup may call back into its
 // operation (Context, Canceled, Resource, Cancel): the engine releases
