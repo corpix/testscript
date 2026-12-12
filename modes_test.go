@@ -263,11 +263,9 @@ type scopeKey struct{}
 
 // TestScopeSelectionInheritsContext pins that context remains an invocation
 // concern under a scope selection. The scope's opening context carries one
-// value for the key; an intermediate invocation derives a different value for
-// the same key and dispatches into the scope: the target must observe the
-// invoking invocation's derived value, not the scope's. With the intermediate
-// derivation clearing the key, the target observes no value at all — a scope
-// selection adds no context of its own.
+// value for the key; a dispatch that crosses into the scope carries a
+// different value for the same key (or none): the target must observe the
+// dispatching invocation's derived value, not the scope's opening context.
 func TestScopeSelectionInheritsContext(t *testing.T) {
 	newH := func(t *testing.T, intermediateValue string) (*harness, string) {
 		h := newHarness(t, context.Background(), nil, nil)
@@ -284,15 +282,25 @@ func TestScopeSelectionInheritsContext(t *testing.T) {
 				}).Err
 			}))
 		mustRegister(t, h, "scopedsetup", testscript.Command(
-			testscript.CmdUsage{Summary: "open the scope and run the dispatcher in it", Block: "<action...>"},
+			testscript.CmdUsage{Summary: "open the scope, bind the probe into it, run the body", Block: "<action...>"},
 			func(inv *testscript.Invocation) (testscript.Task, error) {
 				return nil, inv.InScope(func(s *testscript.Scope) error {
 					selected = s
-					return inv.Invoke(testscript.Call{Scope: s, Block: inv.Block()}).Err
+					if err := s.Bind("probe", testscript.Command(
+						testscript.CmdUsage{Summary: "report the invocation context"},
+						func(inv *testscript.Invocation) (testscript.Task, error) {
+							h.appendLog("ctx=" + strconv.Quote(fmt.Sprint(inv.Context().Value(scopeKey{}))))
+							return nil, nil
+						})); err != nil {
+						return err
+					}
+					// The body runs outside the selected scope: the
+					// forwarder is the execution that crosses into it.
+					return inv.Invoke(testscript.Call{Block: inv.Block()}).Err
 				})
 			}))
 		mustRegister(t, h, "dispatcher", testscript.Command(
-			testscript.CmdUsage{Summary: "derive the invocation context, then dispatch into the scope", Delegates: true},
+			testscript.CmdUsage{Summary: "derive the invocation context, then run the forwarder"},
 			func(inv *testscript.Invocation) (testscript.Task, error) {
 				return nil, inv.Invoke(testscript.Call{
 					Name: "forwarder",
@@ -306,25 +314,21 @@ func TestScopeSelectionInheritsContext(t *testing.T) {
 			func(inv *testscript.Invocation) (testscript.Task, error) {
 				return nil, inv.Forward(testscript.Call{Scope: selected, Name: "probe"}).Err
 			}))
-		mustRegister(t, h, "probe", testscript.Command(
-			testscript.CmdUsage{Summary: "report the invocation context"},
-			func(inv *testscript.Invocation) (testscript.Task, error) {
-				h.appendLog("ctx=" + strconv.Quote(fmt.Sprint(inv.Context().Value(scopeKey{}))))
-				return nil, nil
-			}))
-		// The observed value is the intermediate invocation's derivation.
+
+		// The observed value is the dispatching invocation's derivation.
 		return h, "ctx=" + strconv.Quote(intermediateValue)
 	}
 
-	// The dispatch observes the invoking invocation's derivation.
+	// The dispatch crossing into the scope observes the invoking
+	// invocation's derivation.
 	h, want := newH(t, "invoker")
 	h.run(t, "opener do\ndispatcher\nend\n")
 	if len(h.log) != 1 || h.log[0] != want {
 		t.Errorf("log = %q; want %q: the dispatch must run under the invoking invocation's context", h.log, want)
 	}
 
-	// With the intermediate derivation clearing the key, the dispatch
-	// observes no value: the scope's opening context is not consulted.
+	// With the dispatching derivation clearing the key, the target observes
+	// no value: the scope's opening context is not consulted.
 	h, want = newH(t, "")
 	h.run(t, "opener do\ndispatcher\nend\n")
 	if len(h.log) != 1 || h.log[0] != want {

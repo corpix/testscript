@@ -398,7 +398,7 @@ func TestBlockCaptureAndControl(t *testing.T) {
 func TestCaptureParityAcrossEntryPoints(t *testing.T) {
 	h := newHarness(t, context.Background(), nil, nil)
 	mustRegister(t, h, "emitter", testscript.Command(
-		testscript.CmdUsage{Summary: "emit output"},
+		testscript.CmdUsage{Summary: "emit output", Async: true},
 		func(inv *testscript.Invocation) (testscript.Task, error) {
 			return func(context.Context) (string, string, error) {
 				return "emitted\n", "", nil
@@ -420,7 +420,8 @@ func TestCaptureParityAcrossEntryPoints(t *testing.T) {
 			})
 		}))
 
-	out := h.run(t, "captureviainvoke do\nemitter\nend\ncaptureviasscope do\nemitter\nend\n")
+	out := h.run(t, "captureviainvoke do\nemitter\nend\n"+
+		"captureviasscope do\nemitter\nemitter &bg\nend\n")
 
 	if invRes.Err != nil {
 		t.Fatalf("Invocation.Invoke: %v", invRes.Err)
@@ -434,13 +435,21 @@ func TestCaptureParityAcrossEntryPoints(t *testing.T) {
 	if want := "emitted\n"; scopeRes.Stdout != want {
 		t.Errorf("scope-selected invoke Stdout = %q; want %q", scopeRes.Stdout, want)
 	}
-	// The captures held the output: the state's buffers stay empty, and no
-	// captured section routed its output to the transcript.
+	// The captured sections kept their output out of the state's buffers.
 	if got := h.state.Stdout(); got != "" {
 		t.Errorf("stdout buffer = %q; want it untouched by the captured output", got)
 	}
-	if strings.Contains(out, "[stdout]") {
-		t.Errorf("transcript = %q; want no captured output routed to the log", out)
+	// The scope-selected block also started a background emitter whose
+	// invocation retains the capture's sink. The capture was closed when
+	// the invocation returned, so the disposal's collection routes the
+	// operation's output to the transcript instead of swallowing it into
+	// the dead sink: exactly one routed section, from the background
+	// operation.
+	if n := strings.Count(out, "[stdout]"); n != 1 {
+		t.Errorf("transcript routes %d output sections; want exactly the background operation's:\n%s", n, out)
+	}
+	if !strings.Contains(out, "emitted\n") {
+		t.Errorf("transcript = %q; want the background operation's captured-then-released output", out)
 	}
 
 	// After the captured invocations returned, an uncaptured emission
