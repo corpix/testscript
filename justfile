@@ -38,6 +38,12 @@ ts-compat:
 ts-parse file:
   cd {{tsdir}} && tree-sitter parse "{{file}}"
 
+# bounded incremental-parsing consistency fuzz over the corpus. The fuzz
+# seed is random, so this is a stress recipe run by hand, not part of
+# just check.
+ts-fuzz:
+  cd {{tsdir}} && tree-sitter fuzz --iterations 25 --edits 5
+
 # verify that committed generated sources match a fresh generation
 ts-check:
   cd {{tsdir}} && tree-sitter generate && git diff --exit-code -- src/

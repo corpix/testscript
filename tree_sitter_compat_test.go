@@ -578,6 +578,102 @@ func abs(t *testing.T, path string) string {
 // tree-sitter represents structurally instead. tree-sitter folds runs of
 // broken lines into one ERROR region, so the expectations name the
 // region coverage rather than per-line shapes.
+// TestTreeSitterCompatCombos sweeps the systematic combination space the
+// fixtures cover only by example: outcome prefixes × conditions × leading
+// arguments × statement bodies × trailing markers × trailing comments.
+// Every combination line is parsed by the Go parser first; lines the Go
+// parser rejects belong to the divergence suite, not this sweep, so only
+// accepted lines enter the fixture (a trailing do is closed with end).
+// The generated script is parsed once through the same tree-sitter dump
+// pipeline as the fixtures and the two interpretations must agree line
+// for line.
+func TestTreeSitterCompatCombos(t *testing.T) {
+	cli, err := exec.LookPath("tree-sitter")
+	if err != nil {
+		t.Fatalf("tree-sitter CLI not found on PATH: %v", err)
+	}
+
+	prefixes := []string{"", "!", "?"}
+	conds := []string{"", "[GOOS:linux]", "[!root]"}
+	leads := []string{"", "'lit' ", "'a'b "}
+	bodies := []string{"echo x", "echo", "echo 'q y'", "[]a"}
+	tails := []string{"", " &", " &first", " do", " do &last", " &first do"}
+	comments := []string{"", " # note"}
+
+	var script strings.Builder
+	accepted := 0
+	for _, p := range prefixes {
+		for _, c := range conds {
+			for _, l := range leads {
+				for _, b := range bodies {
+					for _, tl := range tails {
+						for _, cm := range comments {
+							line := p + " " + c + " " + l + b + tl + cm
+							line = strings.Join(strings.Fields(line), " ")
+							st, err := parseStmt("sweep", accepted+1, line)
+							if err != nil {
+								// Runtime-rejected combinations are the
+								// divergence suite's business.
+								continue
+							}
+							script.WriteString(line + "\n")
+							accepted++
+							if st.opensBlock {
+								script.WriteString("end\n")
+							}
+						}
+					}
+				}
+			}
+		}
+	}
+	if accepted < 200 {
+		t.Fatalf("combination sweep collapsed to %d lines; the space is broken", accepted)
+	}
+	t.Logf("combination sweep: %d accepted lines", accepted)
+
+	tmp := t.TempDir()
+	path := filepath.Join(tmp, "combos.txtar")
+	ar := &txtar.Archive{Comment: []byte(script.String())}
+	if err := os.WriteFile(path, txtar.Format(ar), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	cmd := exec.Command(cli, "parse", abs(t, path))
+	cmd.Dir = "tree-sitter"
+	cmd.Stderr = os.Stderr
+	pipe, err := cmd.StdoutPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	limited := io.LimitReader(pipe, 8<<20)
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	treeOut, readErr := io.ReadAll(limited)
+	if len(treeOut) == 8<<20 || readErr != nil {
+		cmd.Process.Kill()
+		cmd.Wait()
+		t.Fatalf("combo sweep output failed or exceeded the 8MiB cap (read: %v)", readErr)
+	}
+	if err := cmd.Wait(); err != nil {
+		var ee *exec.ExitError
+		if !errors.As(err, &ee) {
+			t.Fatalf("tree-sitter parse %s: %v\n%s", path, err, treeOut)
+		}
+	}
+	tree := parseTSExpr(t, string(treeOut), script.String())
+
+	var wantDump []string
+	walkGoLines(strings.Split(strings.TrimSuffix(script.String(), "\n"), "\n"), 0, new(int), &wantDump)
+	wantDump = append([]string{"SCRIPT"}, wantDump...)
+	gotDump := tsFixtureDump(t, tree, script.String())
+	if strings.Join(wantDump, "\n") != strings.Join(gotDump, "\n") {
+		t.Errorf("combination sweep disagrees\n--- go ---\n%s\n--- tree-sitter ---\n%s",
+			strings.Join(wantDump, "\n"), strings.Join(gotDump, "\n"))
+	}
+}
+
 func TestTreeSitterCompatDivergences(t *testing.T) {
 	cli, err := exec.LookPath("tree-sitter")
 	if err != nil {

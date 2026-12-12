@@ -93,8 +93,30 @@ just ts-build           # compile the native parser
 just ts-test            # corpus tests
 just ts-parse FILE      # print a syntax tree
 just ts-compat          # differential tests against the Go parser
+just ts-fuzz            # bounded incremental-consistency fuzz (manual)
 just ts-check           # regenerate and diff committed sources
 ```
+
+## Performance
+
+Measured with the 0.27.1 CLI (`tree-sitter parse -q`, no tree
+printing), average of three runs, on a 10 KiB / 100 KiB / 1 MiB /
+10 MiB script mixing statements, conditions, quoted arguments,
+background markers and comments; GOMEMLIMIT=1GiB, address space capped
+at 4 GiB:
+
+| input size | parse time | peak RSS |
+|-----------:|-----------:|---------:|
+| 10 KiB     | 7 ms       | 12 MB    |
+| 100 KiB    | 31 ms      | 12 MB    |
+| 1 MiB      | 281 ms     | 43 MB    |
+| 10 MiB     | 2.53 s     | 371 MB   |
+
+The small sizes are dominated by process startup (~6 ms); from 100 KiB
+up the parse is linear in input size at roughly 4 MB/s including tree
+construction, and memory scales linearly at roughly 35x the input
+(the in-memory syntax tree). No superlinear blowup was observed.
+
 
 Generated sources (`src/parser.c`, `src/grammar.json`,
 `src/node-types.json`, `src/tree_sitter/*.h`) are committed; compiled
