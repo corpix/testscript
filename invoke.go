@@ -98,6 +98,24 @@ func (inv *Invocation) Value(key any) (any, bool) {
 	return inv.scope.Value(key)
 }
 
+// ResolveRef resolves an operation reference — an argument of the form
+// *name ([Arg.Ref]) — to the operation it names, through the invocation's
+// scope chain. A non-reference argument is a usage error; an unknown
+// reference is an engine-classified error no expectation can cover: there is
+// no way to wait for, cancel, or read a resource of an operation that does
+// not exist.
+func (inv *Invocation) ResolveRef(arg Arg) (*Operation, error) {
+	name, ok := arg.Ref()
+	if !ok {
+		return nil, internal(errors.New("not an operation reference; write *name"))
+	}
+	op := inv.lookupOperation(name)
+	if op == nil {
+		return nil, internal(fmt.Errorf("unknown operation %q", name))
+	}
+	return op, nil
+}
+
 // Deprecate records a deprecation warning against the invoking statement:
 // the statement works, and msg names the replacement. The warning is
 // rendered into the transcript once per statement — however often a block

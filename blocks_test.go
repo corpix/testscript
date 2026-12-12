@@ -340,7 +340,7 @@ func TestBlockBackgroundOwnership(t *testing.T) {
 			})
 		}))
 
-	h.run(t, "withscope do\nworker &first\ncancel first\nwait first\nend\n")
+	h.run(t, "withscope do\nworker &first\ncancel *first\nwait *first\nend\n")
 	// The operation's collection cause goes to the state log; the harness
 	// log pins the ordering of the handler's own records.
 	want := []string{"cleanup"}

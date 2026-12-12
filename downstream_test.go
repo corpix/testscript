@@ -153,8 +153,8 @@ with resource do
             end
         end
         worker &first
-        cancel first
-        wait first
+        cancel *first
+        wait *first
     end
 end
 `)

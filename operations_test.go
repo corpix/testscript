@@ -97,7 +97,7 @@ func newOperationHarnessContext(t *testing.T, ctx context.Context) *harness {
 
 func TestNamedOperationsWaitAndCancel(t *testing.T) {
 	h := newOperationHarness(t)
-	h.run(t, "worker &first\ncancel first\nwait first\nprobe first\n")
+	h.run(t, "worker &first\ncancel *first\nwait *first\nprobe first\n")
 
 	// The wait collected the operation and released its name: the probe
 	// afterwards reports it as unknown.
@@ -126,7 +126,7 @@ func TestOperationNameReleasedByCollect(t *testing.T) {
 	h := newOperationHarness(t)
 	// The first wait collects (and releases) the name; the second worker
 	// reuses it; the second wait observes the fresh worker still running.
-	h.run(t, "worker &first\ncancel first\nwait first\nworker &first\nprobe first\n")
+	h.run(t, "worker &first\ncancel *first\nwait *first\nworker &first\nprobe first\n")
 
 	want := []string{"start first", "cause canceled by request", "start first", "running first"}
 	if strings.Join(h.log, "|") != strings.Join(want, "|") {
@@ -136,7 +136,7 @@ func TestOperationNameReleasedByCollect(t *testing.T) {
 
 func TestWaitUnknownOperation(t *testing.T) {
 	h := newOperationHarness(t)
-	err := h.runErr(t, "wait no-such\n")
+	err := h.runErr(t, "wait *no-such\n")
 	if !strings.Contains(err.Error(), `unknown operation "no-such"`) {
 		t.Fatalf("error = %v; want an unknown-operation error", err)
 	}
@@ -151,7 +151,7 @@ func TestOperationOutputCollectedByWait(t *testing.T) {
 				return "emitted\n", "", nil
 			}, nil
 		}))
-	h.run(t, "emitter &first\nwait first\n")
+	h.run(t, "emitter &first\nwait *first\n")
 
 	if want := "emitted\n"; h.state.Stdout() != want {
 		t.Errorf("stdout buffer = %q; want %q", h.state.Stdout(), want)
@@ -172,7 +172,7 @@ func TestModifierComposesWithBackground(t *testing.T) {
 			}).Err
 		}))
 
-	h.run(t, "modifier x worker &first\ncancel first\nwait first\nprobe first\n")
+	h.run(t, "modifier x worker &first\ncancel *first\nwait *first\nprobe first\n")
 
 	want := []string{"start first", "cause canceled by request", "unknown first"}
 	if strings.Join(h.log, "|") != strings.Join(want, "|") {
@@ -279,7 +279,7 @@ func TestDelegationAccounting(t *testing.T) {
 			return nil, inv.Forward(testscript.Call{Name: "worker"}).Err
 		}))
 
-	h.run(t, "fallback &fb\nwait fb\n")
+	h.run(t, "fallback &fb\nwait *fb\n")
 	if want := "fallback ran"; strings.Join(h.log, "|") != want {
 		t.Errorf("log = %q; want %q", h.log, want)
 	}
@@ -527,8 +527,8 @@ func TestForegroundLaunchesMultipleBackgroundOperations(t *testing.T) {
 			return nil, inv.Forward(testscript.Call{Name: "worker"}).Err
 		}))
 
-	h.run(t, "pair\ncancel first\nwait first\ncancel second\nwait second\n"+
-		"retryforwards &retry\ncancel retry\nwait retry\n")
+	h.run(t, "pair\ncancel *first\nwait *first\ncancel *second\nwait *second\n"+
+		"retryforwards &retry\ncancel *retry\nwait *retry\n")
 	// The cause is logged by the worker goroutine, so the entries arrive
 	// unordered: compare as sets.
 	want := []string{
@@ -594,21 +594,21 @@ func TestBackgroundExpectationFollowsTheIntent(t *testing.T) {
 
 	// A failing worker satisfies the negated statement at the wait.
 	h := newH(t)
-	out := h.run(t, "! modifier x failingworker &f\nwait f\n")
+	out := h.run(t, "! modifier x failingworker &f\nwait *f\n")
 	if !strings.Contains(out, "[worker boom]") {
 		t.Errorf("transcript = %q; want the reported worker failure", out)
 	}
 
 	// A succeeding worker violates it there.
 	h = newH(t)
-	err := h.runErr(t, "! modifier x idleworker &o\nwait o\n")
+	err := h.runErr(t, "! modifier x idleworker &o\nwait *o\n")
 	if !strings.Contains(err.Error(), "unexpected success") {
 		t.Fatalf("error = %v; want the unexpected success reported", err)
 	}
 
 	// Either outcome is tolerated under ?.
 	h = newH(t)
-	out = h.run(t, "? modifier x failingworker &q\nwait q\n")
+	out = h.run(t, "? modifier x failingworker &q\nwait *q\n")
 	if !strings.Contains(out, "[worker boom]") {
 		t.Errorf("transcript = %q; want the tolerated failure reported", out)
 	}
@@ -673,7 +673,7 @@ func TestWaitRespectsInvocationContext(t *testing.T) {
 			return nil, nil
 		}))
 
-	h.run(t, "worker &first\nboundedwait wait first\nprobe first\ncancel first\nwait first\nprobe first\n")
+	h.run(t, "worker &first\nboundedwait wait first\nprobe first\ncancel *first\nwait *first\nprobe first\n")
 	want := []string{
 		"start first",
 		`interrupted: testscript.txt:2: wait first: wait for operation "first" was interrupted: context deadline exceeded`,
@@ -718,7 +718,7 @@ func TestCollectedOperationUnderInheritedCapture(t *testing.T) {
 		}))
 
 	var log bytes.Buffer
-	err := h.engine.Execute(h.state, "testscript.txt", bufio.NewReader(strings.NewReader("supervise\nwait c\n")), &log)
+	err := h.engine.Execute(h.state, "testscript.txt", bufio.NewReader(strings.NewReader("supervise\nwait *c\n")), &log)
 	if err == nil || !strings.Contains(err.Error(), "unknown operation") {
 		t.Fatalf("execute error = %v; want the released name reported", err)
 	}
@@ -810,16 +810,16 @@ func TestWaitPrefersCompletion(t *testing.T) {
 		}))
 
 	h.run(t, "sleeper &a\nidleworker &c\nsyncdone c\n"+
-		"spentwait wait c\n"+ // both ready: c is collected under the spent context
+		"spentwait wait *c\n"+ // both ready: c is collected under the spent context
 		"idleworker &e\nsyncdone e\nsleeper &d\n"+
-		"boundedwait wait a e d\n"+ // interrupts on a: e and d stay untouched
+		"boundedwait wait *a *e *d\n"+ // interrupts on a: e and d stay untouched
 		"probe a\nprobe e\nprobe d\n"+
-		"spentwait wait e\n"+ // the skipped completed operation is still collectable
-		"cancel a\nwait a\ncancel d\nwait d\n"+
+		"spentwait wait *e\n"+ // the skipped completed operation is still collectable
+		"cancel *a\nwait *a\ncancel *d\nwait *d\n"+
 		"probe a\nprobe d\n")
 	want := []string{
 		"spent-ok",
-		`interrupted: testscript.txt:8: wait a e d: wait for operation "a" was interrupted: context deadline exceeded`,
+		`interrupted: testscript.txt:8: wait *a *e *d: wait for operation "a" was interrupted: context deadline exceeded`,
 		"running a",
 		"done e", // untouched by the interrupted aggregate: done, uncollected
 		"running d",
@@ -901,7 +901,7 @@ func TestCloseAndWaitDuringExecutionIsRejected(t *testing.T) {
 			}, nil
 		}))
 
-	h.run(t, "worker &first\npremature\ncancel first\nwait first\n")
+	h.run(t, "worker &first\npremature\ncancel *first\nwait *first\n")
 	if !slices.Contains(h.log, "rejected") {
 		t.Errorf("log = %q; want the rejection recorded", h.log)
 	}
@@ -1187,7 +1187,7 @@ func TestBlockClaimTransferAndDepth(t *testing.T) {
 	// A delegating forward transfers the header's claim: composition holds
 	// — no collision, the nested worker starts, and cancel/wait resolve it.
 	h := newH(t)
-	h.run(t, "modifier worker &first do\nend\ncancel first\nwait first\n")
+	h.run(t, "modifier worker &first do\nend\ncancel *first\nwait *first\n")
 
 	// At depth two, a name claimed by an enclosing header still collides
 	// from the nested body.
@@ -1210,7 +1210,7 @@ func TestBlockClaimTransferAndDepth(t *testing.T) {
 		}))
 	// The body cancels and collects the transferred registration before
 	// reclaiming the name: the collected claim no longer takes it.
-	h.run(t, "delegate worker &a do\ncancel a\nwait a\nworker &a\ncancel a\nwait a\nend\n")
+	h.run(t, "delegate worker &a do\ncancel *a\nwait *a\nworker &a\ncancel *a\nwait *a\nend\n")
 }
 
 // TestCaptureClosedOnPanic pins that a capture closes even when the captured
@@ -1534,7 +1534,7 @@ func TestConcurrentEnginesWithOperations(t *testing.T) {
 				t.Error(err)
 				return
 			}
-			text := "worker &w\ncancel w\nwait w\n"
+			text := "worker &w\ncancel *w\nwait *w\n"
 			if err := engine.Execute(s, "testscript.txt", bufio.NewReader(strings.NewReader(text)), io.Discard); err != nil {
 				t.Errorf("execute: %v", err)
 			}
@@ -1578,7 +1578,7 @@ func TestIndependentCancellationIsNotConcealed(t *testing.T) {
 			}, nil
 		}))
 
-	err := h.runErr(t, "selfcancel &x\nwait x\n")
+	err := h.runErr(t, "selfcancel &x\nwait *x\n")
 	if !strings.Contains(err.Error(), "context canceled") {
 		t.Fatalf("error = %v; want the independent failure preserved", err)
 	}
@@ -1600,7 +1600,7 @@ func TestPanickingBackgroundTaskIsReported(t *testing.T) {
 			}, nil
 		}))
 
-	err := h.runErr(t, "panictask &p\nwait p\n")
+	err := h.runErr(t, "panictask &p\nwait *p\n")
 	for _, want := range []string{
 		"operation panicked",
 		"background explosion",
@@ -1622,7 +1622,7 @@ func TestPanickingBackgroundTaskIsReported(t *testing.T) {
 			}, nil
 		}))
 	var log bytes.Buffer
-	err = h.engine.Execute(h.state, "testscript.txt", bufio.NewReader(strings.NewReader("? panictask &p\nwait p\n")), &log)
+	err = h.engine.Execute(h.state, "testscript.txt", bufio.NewReader(strings.NewReader("? panictask &p\nwait *p\n")), &log)
 	if err == nil || !strings.Contains(err.Error(), "operation panicked") {
 		t.Fatalf("execute error = %v; want the panic to stay terminal under ?", err)
 	}
@@ -1661,7 +1661,7 @@ func TestFailedForwardKeepsTheReservation(t *testing.T) {
 			}
 			return nil, inv.Forward(testscript.Call{Name: "worker"}).Err
 		}))
-	h.run(t, "retryforward &op\nprobe op\ncancel op\nwait op\nprobe op\n")
+	h.run(t, "retryforward &op\nprobe op\ncancel *op\nwait *op\nprobe op\n")
 	if want := []string{"running op", "unknown op"}; strings.Join(h.log, "|") != strings.Join(want, "|") {
 		t.Errorf("retry log = %q; want the probe to see exactly one worker behind the retried forward", h.log)
 	}
@@ -1693,7 +1693,7 @@ func TestFailedForwardKeepsTheReservation(t *testing.T) {
 				return "", "", ctx.Err()
 			}, nil
 		}))
-	h.run(t, "fallbackforward &op\nprobe op\ncancel op\nwait op\nprobe op\n")
+	h.run(t, "fallbackforward &op\nprobe op\ncancel *op\nwait *op\nprobe op\n")
 	if want := []string{"running op", "unknown op"}; strings.Join(h.log, "|") != strings.Join(want, "|") {
 		t.Errorf("fallback log = %q; want the probe to see the handler's own worker behind the reservation", h.log)
 	}
@@ -1797,7 +1797,7 @@ func TestRefineRestoresAfterFailedForward(t *testing.T) {
 				return "", "", ctx.Err()
 			}, nil
 		}))
-	h.run(t, "fallbackforward &op\nprobe op\ncancel op\nwait op\nprobe op\n")
+	h.run(t, "fallbackforward &op\nprobe op\ncancel *op\nwait *op\nprobe op\n")
 	if want := []string{"running op", "unknown op"}; strings.Join(h.log, "|") != strings.Join(want, "|") {
 		t.Errorf("log = %q; want the fallback worker behind the reservation", h.log)
 	}
@@ -1824,7 +1824,7 @@ func TestCanceledReservationAllowsFreshForward(t *testing.T) {
 			}
 			return nil, inv.Forward(testscript.Call{Name: "worker"}).Err
 		}))
-	h.run(t, "restart &op\nprobe op\ncancel op\nwait op\nprobe op\n")
+	h.run(t, "restart &op\nprobe op\ncancel *op\nwait *op\nprobe op\n")
 	if want := []string{"running op", "unknown op"}; strings.Join(h.log, "|") != strings.Join(want, "|") {
 		t.Errorf("log = %q; want exactly one worker behind the fresh forward", h.log)
 	}
@@ -1856,7 +1856,7 @@ func TestReplacementScoping(t *testing.T) {
 			}
 			return nil, inv.Forward(testscript.Call{Name: "worker"}).Err
 		}))
-	h.run(t, "replace &op\ncancel op\nwait op\n")
+	h.run(t, "replace &op\ncancel *op\nwait *op\n")
 
 	// Once the replacement started, the intent is satisfied exactly once:
 	// another forward is rejected. The started replacement is a live
@@ -1949,7 +1949,7 @@ func TestReservedOperationLifecycle(t *testing.T) {
 		func(inv *testscript.Invocation) (testscript.Task, error) {
 			return nil, inv.Forward(testscript.Call{Name: "worker"}).Err
 		}))
-	h.run(t, "renamer &first do\nend\ncancel first\nwait first\n")
+	h.run(t, "renamer &first do\nend\ncancel *first\nwait *first\n")
 
 	// A reserved operation fails waits instead of deadlocking: the waiting
 	// statement runs inside the reserving command, so the operation cannot
@@ -2056,7 +2056,7 @@ func TestOperationResource(t *testing.T) {
 	}
 
 	// After the operation completes and is collected, the value is gone.
-	h.run(t, "cancel s\nwait s\n")
+	h.run(t, "cancel *s\nwait *s\n")
 	err := h.runErr(t, "peek s\n")
 	if !strings.Contains(err.Error(), "operation missing") {
 		t.Fatalf("error = %v; want the collected operation unknown", err)
@@ -2089,7 +2089,7 @@ func TestOperationResource(t *testing.T) {
 	if want := []string{"available=true"}; strings.Join(h.log, "|") != strings.Join(want, "|") {
 		t.Errorf("log = %q; want the resource available while running", h.log)
 	}
-	h.run(t, "cancel r\nwait r\npeekretained\n")
+	h.run(t, "cancel *r\nwait *r\npeekretained\n")
 	if want := []string{"available=true", "available=false"}; strings.Join(h.log, "|") != strings.Join(want, "|") {
 		t.Errorf("log = %q; want the resource gone after completion", h.log)
 	}

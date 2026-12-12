@@ -258,8 +258,8 @@ func TestCompositionBackgroundOwnership(t *testing.T) {
 	h.run(t, "withscope do\n"+
 		"worker &first\n"+
 		"bounded 1s do\nverify one\nend\n"+
-		"cancel first\n"+
-		"wait first\n"+
+		"cancel *first\n"+
+		"wait *first\n"+
 		"end\n")
 	want := []string{"verify one", "cleanup"}
 	if got := strings.Join(h.log, "|"); got != strings.Join(want, "|") {

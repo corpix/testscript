@@ -75,7 +75,7 @@ func TestProgrammaticStartTargetsDelegationOnlyCommand(t *testing.T) {
 			}, "bgw").Err
 		}))
 
-	h.run(t, "launcher\nprobe bgw\ncancel bgw\nwait bgw\nprobe bgw\n")
+	h.run(t, "launcher\nprobe bgw\ncancel *bgw\nwait *bgw\nprobe bgw\n")
 	want := []string{"start bgw", "running bgw", "cause canceled by request", "unknown bgw"}
 	if got := strings.Join(h.log, "|"); got != strings.Join(want, "|") {
 		t.Errorf("log = %q; want %q", got, strings.Join(want, "|"))
@@ -99,10 +99,10 @@ func TestScriptAndProgrammaticInitiationAgree(t *testing.T) {
 	}
 
 	scriptH := newH(t)
-	scriptH.run(t, "worker &shared\ncancel shared\nwait shared\nprobe shared\n")
+	scriptH.run(t, "worker &shared\ncancel *shared\nwait *shared\nprobe shared\n")
 
 	programH := newH(t)
-	programH.run(t, "spawner\ncancel shared\nwait shared\nprobe shared\n")
+	programH.run(t, "spawner\ncancel *shared\nwait *shared\nprobe shared\n")
 
 	want := []string{"start shared", "cause canceled by request", "unknown shared"}
 	if got := strings.Join(scriptH.log, "|"); got != strings.Join(want, "|") {
@@ -170,7 +170,7 @@ func TestPreparationDuringPendingReservation(t *testing.T) {
 			return nil, inv.Forward(testscript.Call{Name: "worker"}).Err
 		}))
 
-	h.run(t, "connect &conn\nprobe conn\ncancel conn\nwait conn\nprobe conn\n")
+	h.run(t, "connect &conn\nprobe conn\ncancel *conn\nwait *conn\nprobe conn\n")
 	want := []string{"prepared", "start conn", "running conn", "cause canceled by request", "unknown conn"}
 	if got := strings.Join(h.log, "|"); got != strings.Join(want, "|") {
 		t.Errorf("log = %q; want %q", got, strings.Join(want, "|"))

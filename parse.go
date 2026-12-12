@@ -31,6 +31,22 @@ func Literal(text string) Arg {
 	return Arg{{Text: text, Quoted: true}}
 }
 
+// Ref reports whether the argument is an operation reference — an unquoted
+// argument of the form *name, naming an operation started by another
+// statement — and its name. Quoted arguments are never references, and the
+// name obeys the operation-name rules: letters, digits, underscores and
+// hyphens, not starting with a digit.
+func (arg Arg) Ref() (name string, ok bool) {
+	if len(arg) != 1 || arg[0].Quoted {
+		return "", false
+	}
+	text := arg[0].Text
+	if len(text) < 2 || text[0] != '*' || !validOperationName(text[1:]) {
+		return "", false
+	}
+	return text[1:], true
+}
+
 // text returns the unexpanded text of the argument.
 func (arg Arg) text() string {
 	var sb strings.Builder

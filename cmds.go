@@ -1115,10 +1115,21 @@ func Wait() Cmd {
 	return Command(
 		CmdUsage{
 			Summary: "wait for background operations",
-			Args:    "[name...]",
+			Args:    "[*name...]",
 		},
 		func(inv *Invocation) (Task, error) {
-			if err := inv.waitOperations(inv.Args); err != nil {
+			names := make([]string, 0, len(inv.Args))
+			for i, arg := range inv.Raw {
+				name, ok := arg.Ref()
+				if !ok {
+					// A bare operation name still works; the reference
+					// notation is the recommended spelling.
+					name = inv.Args[i]
+					inv.Deprecate(fmt.Sprintf("bare operation name %q; write *%s", name, name))
+				}
+				names = append(names, name)
+			}
+			if err := inv.waitOperations(names); err != nil {
 				return nil, internal(err)
 			}
 			return nil, nil
@@ -1133,15 +1144,20 @@ func Cancel() Cmd {
 	return Command(
 		CmdUsage{
 			Summary: "ask a background operation to stop",
-			Args:    "name",
+			Args:    "*name",
 		},
 		func(inv *Invocation) (Task, error) {
 			if len(inv.Args) != 1 {
 				return nil, ErrUsage
 			}
-			op := inv.lookupOperation(inv.Args[0])
+			name, ok := inv.Raw[0].Ref()
+			if !ok {
+				name = inv.Args[0]
+				inv.Deprecate(fmt.Sprintf("bare operation name %q; write *%s", name, name))
+			}
+			op := inv.lookupOperation(name)
 			if op == nil {
-				return nil, internal(fmt.Errorf("unknown operation %q", inv.Args[0]))
+				return nil, internal(fmt.Errorf("unknown operation %q", name))
 			}
 			op.Cancel()
 			return nil, nil
