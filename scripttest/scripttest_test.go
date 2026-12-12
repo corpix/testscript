@@ -200,7 +200,7 @@ func registerResourceExtension(t *testing.T, engine *testscript.Engine) {
 			Summary: "manage a demo session resource",
 			Args:    "open <name> | inspect *ref | execute *ref <action>",
 			// The background form starts a task; the foreground forms
-			// answer inline, which the delegating declaration permits.
+			// answer inline — Both serves both modes with one handler.
 
 		}, testscript.Both(func(inv *testscript.Invocation) (testscript.Task, error) {
 			if len(inv.Args) == 0 {

@@ -850,7 +850,7 @@ func (e *Engine) runBackground(inv *Invocation, handler Handler, st *stmt, f *fr
 	// error: a cleanup that fails during initiation stays terminal, like a
 	// scope cleanup failure.
 	releaseIfOwned := func() error {
-		if !continueReserved && (op.pending() || op.discardedByLineage()) {
+		if !continueReserved && !op.started() {
 			return op.release()
 		}
 		return nil
@@ -923,7 +923,12 @@ func (e *Engine) runBackground(inv *Invocation, handler Handler, st *stmt, f *fr
 		return res
 	}
 	if err := op.start(task); err != nil {
-		return Result{Err: inv.fail(err)}
+		releaseErr := releaseIfOwned()
+		res := Result{Err: inv.fail(err)}
+		if releaseErr != nil {
+			res.Err = joinErr(res.Err, releaseErr)
+		}
+		return res
 	}
 	inv.State.Logf("[background %s started]\n", op.displayName())
 	// Clear stdout and stderr, since they no longer correspond to the last
