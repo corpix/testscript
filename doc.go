@@ -201,6 +201,28 @@
 // A delegated forward registers exactly one operation: the one its nested
 // command starts.
 //
+// An operation reference — an unquoted argument of the form *name — names a
+// started operation: commands resolve it through the invocation's scope
+// chain with [Invocation.ResolveRef], and the built-in wait and cancel
+// commands take references. A reference is a literal identifier: quoting
+// escapes it, and a non-reference argument resolved as one is a usage
+// error, while an unknown reference is an engine-classified error no
+// expectation can cover.
+//
+// A background command can publish a value on its operation with
+// [Invocation.Publish]: publication is synchronous with initiation, so the
+// next statement resolves the published value — [Operation.Resource] —
+// before the background task runs. The value is available until the
+// operation completes or its reservation is released or discarded; the
+// producing command owns the value's cleanup, and the engine never closes
+// published values. The cooperative lifecycle is an open operation canceled
+// and waited on by name:
+//
+//	resource open example &session
+//	resource inspect *session
+//	cancel *session
+//	wait *session
+//
 // A block command takes a parsed body: a script statement whose final
 // unquoted argument is `do` opens one, closed by a matching `end`. The
 // handler finds the body through [Invocation.Block] and executes it — zero,
@@ -269,7 +291,9 @@
 //
 // is a handler that acquires the resource and registers its cleanup in
 // [Invocation.InvokeScopedBlock]'s setup, with the block executed inside the
-// scope. A deadline modifier:
+// scope — the exact composition the built-in with command implements: with
+// resource open db do ... end opens a scope, runs the initializer in it, and
+// executes the block there. A deadline modifier:
 //
 //	timeout 10s do
 //	    slow-command
