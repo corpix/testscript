@@ -116,6 +116,11 @@
     }
   },
   {
+    "type": "line_comment",
+    "named": true,
+    "fields": {}
+  },
+  {
     "type": "quoted_fragment",
     "named": true,
     "fields": {}
@@ -201,14 +206,6 @@
         {
           "type": "outcome_prefix",
           "named": true
-        },
-        {
-          "type": "quoted_fragment",
-          "named": true
-        },
-        {
-          "type": "unquoted_fragment",
-          "named": true
         }
       ]
     }
@@ -258,10 +255,6 @@
   },
   {
     "type": "file_marker",
-    "named": true
-  },
-  {
-    "type": "line_comment",
     "named": true
   },
   {

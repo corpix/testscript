@@ -463,7 +463,7 @@ fields:
 		case strings.HasPrefix(f, "&") && !named:
 			named = true
 			name = strings.TrimPrefix(f, "&")
-		case f == "#":
+		case strings.HasPrefix(f, "#"):
 			break fields
 		}
 	}
@@ -540,8 +540,10 @@ func TestTreeSitterCompat(t *testing.T) {
 				t.Fatal(err)
 			}
 			treeOut, readErr := io.ReadAll(limited)
-			if readErr == nil && len(treeOut) == 8<<20 {
-				t.Fatalf("tree-sitter output exceeded the 8MiB cap for %s", fixture)
+			if len(treeOut) == 8<<20 || readErr != nil {
+				cmd.Process.Kill()
+				cmd.Wait()
+				t.Fatalf("tree-sitter output failed or exceeded the 8MiB cap for %s (read: %v)", fixture, readErr)
 			}
 			if err := cmd.Wait(); err != nil {
 				var ee *exec.ExitError
@@ -590,6 +592,13 @@ echo 'unterminated
 end extra
 end
 `
+	raw, err := os.ReadFile(filepath.Join("tree-sitter", "testdata", "malformed.txtar"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(raw) != script {
+		t.Fatalf("malformed fixture drifted from the divergence table:\n%s", raw)
+	}
 	tmp := t.TempDir()
 	path := filepath.Join(tmp, "divergences.txtar")
 	if err := os.WriteFile(path, []byte(script), 0o666); err != nil {
@@ -666,12 +675,8 @@ end
 			wantTSShape = "statement prefixes=2 cmd=\"echo\"" // Go: duplicated prefix error
 		case 2:
 			wantTSShape = "statement prefixes=0 cmd=\"empty-condition\"" // Go: empty condition error
-		case 3:
-			wantTSShape = "ERROR region" // Go: missing command error
-		case 4:
-			wantTSShape = "condition node" // Go: missing command error
-		case 5, 6, 7:
-			wantTSShape = "ERROR region" // Go: unterminated quote, tokens around end, unexpected end
+		case 3, 4, 5, 6, 7:
+			wantTSShape = "ERROR region" // Go: missing command, unterminated quote, tokens around end
 		default:
 			wantTSShape = ""
 		}

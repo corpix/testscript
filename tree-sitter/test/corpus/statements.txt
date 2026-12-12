@@ -136,7 +136,8 @@ quoted argument before the command
 
 (source_file
   (statement
-    (quoted_fragment)
+    argument: (argument
+      (quoted_fragment))
     command: (unquoted_fragment)))
 
 ==================
@@ -224,5 +225,71 @@ echo $ $$ ${oops
       (unquoted_fragment))
     argument: (argument
       (unquoted_fragment))
+    argument: (argument
+      (unquoted_fragment))))
+
+==================
+braced reference with a space splits into two arguments
+==================
+echo ${a b}
+
+---
+
+(source_file
+  (statement
+    command: (unquoted_fragment)
+    argument: (argument
+      (unquoted_fragment))
+    argument: (argument
+      (unquoted_fragment))))
+
+==================
+hash inside a bracket splits the argument
+==================
+[a#b] echo x
+
+---
+
+(source_file
+  (statement
+    command: (unquoted_fragment)
+    (line_comment)))
+
+==================
+environment reference inside a bracketed argument
+==================
+echo [$VAR] y
+
+---
+
+(source_file
+  (statement
+    command: (unquoted_fragment)
+    argument: (argument
+      (unquoted_fragment))
+    argument: (argument
+      (unquoted_fragment))))
+
+==================
+glued fragments before the command are one argument
+==================
+a'b' echo x
+'a'b echo x
+
+---
+
+(source_file
+  (statement
+    argument: (argument
+      (unquoted_fragment)
+      (quoted_fragment))
+    command: (unquoted_fragment)
+    argument: (argument
+      (unquoted_fragment)))
+  (statement
+    argument: (argument
+      (quoted_fragment)
+      (unquoted_fragment))
+    command: (unquoted_fragment)
     argument: (argument
       (unquoted_fragment))))

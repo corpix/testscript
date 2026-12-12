@@ -4,3 +4,4 @@
 [root]
 echo 'unterminated
 end extra
+end

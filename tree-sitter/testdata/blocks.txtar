@@ -18,7 +18,15 @@ inspect do &second
 echo owned
 end
 
-echo a &
+inspect & do
+echo anonymous
+end
+
+inspect do &
+echo anonymous too
+end
+
+echo a & # note
 echo b
 wait
 

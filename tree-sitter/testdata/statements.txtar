@@ -28,3 +28,9 @@ echo pre 'foo' post
 echo 'Don''t'
 echo '' x
 echo 'hello  world'
+echo ${a b}
+[a#b] echo x
+echo [$VAR] y
+a'b' echo x
+'a'b echo x
+

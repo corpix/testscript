@@ -73,8 +73,12 @@ the intended syntactic/semantic split:
 - Recovery folds runs of broken lines into one ERROR region.
 - A header ending in `do` whose block is never closed parses as plain
   statements; the runtime errors on the missing `end`.
+- An `end` as the final line without a trailing newline stays an
+  ordinary statement; the runtime closes the block.
 - A final `-- NAME --` line without a trailing newline stays content;
   the runtime would start a new empty file.
+- Bracket-shaped arguments keep their exact text but do not expose
+  `env_ref` children for `$name` references inside the brackets.
 
 ## Development
 
@@ -102,6 +106,7 @@ Node.js or regeneration at build time. The result contains the compiled
 parser and `queries/highlights.scm`. `nix flake check` additionally
 runs the corpus tests and a generated-source drift check.
 
-Downstream consumers call the package with `callPackage` and load
-`parser/libtree-sitter-testscript.so` with their tree-sitter runtime;
-the highlighting queries are at `queries/highlights.scm`.
+Downstream consumers call the package with `callPackage` and load the
+compiled shared object that `buildGrammar` installs as `parser` with
+their tree-sitter runtime; the highlighting queries are at
+`queries/highlights.scm`.

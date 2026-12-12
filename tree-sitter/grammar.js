@@ -21,6 +21,11 @@
 module.exports = grammar({
   name: "testscript",
 
+  // No extras at all: tree-sitter's default is [/\s/], which silently
+  // skips newlines and lets indented continuation lines collapse into
+  // the preceding statement.
+  extras: $ => [],
+
   rules: {
     source_file: $ => seq(
       repeat($._script_element),
@@ -34,14 +39,15 @@ module.exports = grammar({
     file_section: $ => seq($.file_marker, optional($.file_content)),
 
     // '-- NAME --' with a non-empty trimmed name, consuming its newline.
-    // prec(2) resolves the same-length tie against a content line: inside
-    // a file body, a marker-shaped line always starts the next file, as
-    // in the runtime's txtar parser. The filename is the trimmed text
-    // between the dashes; it stays inside the marker token because a
-    // structural split would put a precedence'd '--' literal in
-    // competition with statement words.
+    // The three-byte '-- ' prefix is mandatory, exactly as in the
+    // runtime's txtar parser, so '--foo --' is an argument line, not a
+    // marker. prec(2) resolves the same-length tie against a content
+    // line: inside a file body, a marker-shaped line always starts the
+    // next file. The filename is the trimmed text between the dashes; it
+    // stays inside the marker token because a structural split would put
+    // a precedence'd '--' literal in competition with statement words.
     file_marker: $ => token(
-      prec(2, /--[^\n]*[^\n \t\r\v\f][^\n]* --\r?\n/),
+      prec(2, /-- [^\n]*[^\n \t\r\v\f][^\n]* --\r?\n/),
     ),
 
     // One opaque line of embedded file content. prec(1) keeps content
@@ -69,16 +75,25 @@ module.exports = grammar({
       $._blank_line,
     ),
 
-    // '#' at column zero delimits a section of the transcript.
-    section_comment: $ => seq(
-      token(/#[^\n\r]*/),
-      $._newline,
-    ),
+    // '#' at column zero delimits a section of the transcript; an
+    // indented '#' line is an inert comment. The distinction is
+    // structural — the indented form requires the leading separator —
+    // because two overlapping '#' tokens collide in the generated DFA
+    // (minimization drops the comment token entirely).
+    section_comment: $ => $._hash_line,
 
-    // An indented full-line '#' is an inert comment, not a section.
-    comment: $ => seq(
-      token(/[ \t]+#[^\n\r]*/),
-      $._newline,
+    comment: $ => seq($._sep, $._hash_line),
+
+    // The '#' line text, including its newline. The '[^\n\r]+\n' plus
+    // form and the bare-'#' form avoid the negated-star shape whose
+    // generated loop state loses the newline exclusion.
+    // The '#' line text, including its newline. The '[^\n\r]+\n' plus
+    // form and the bare-'#' form avoid the negated-star shape whose
+    // generated loop state loses the newline exclusion; \r is tolerated
+    // before the newline for CRLF files.
+    _hash_line: $ => choice(
+      token(/#[^\n\r]+\r?\n/),
+      token(/#\r?\n/),
     ),
 
     // prec.right: a statement extends greedily to the end of its line; a
@@ -111,35 +126,45 @@ module.exports = grammar({
       $.block_statement,
     ),
 
-    // 'end' closes the innermost open block. prec breaks the tie against
-    // an identical word at a body line start; the token's shape requires
+    // 'end' closes the innermost open block. Leading indentation is
+    // part of the token, mirroring the runtime's line-based read (which
+    // does not care about indentation), and prec breaks the tie against
+    // an identical word at a body line start; the shape requires
     // whitespace-or-comment-then-newline right after 'end', so longer
-    // words ('ends') still win by maximal munch.
-    block_end: $ => token(prec(1, /end[ \t\r]*(\n|#[^\n\r]*\n)/)),
+    // words ('ends') still win by maximal munch. An 'end' as the final
+    // line without a trailing newline is not covered — it stays an
+    // ordinary statement (documented divergence).
+    block_end: $ => token(
+      prec(1, /[ \t\r]*end[ \t\r]*(\r?\n|#[^\n\r]*\r?\n)/),
+    ),
 
-    // Trailing block markers, each consuming the rest of its line:
-    // 'do' opens a block; 'do &name' opens one owned by the named
-    // background operation; '&name do' starts the operation and opens
-    // its block. The comment variant keeps 'cmd do # note' a header.
-    block_opener: $ => token(/do[ \t\r]*(\n|#[^\n\r]*\n)/),
+    // Trailing background and block markers, each consuming the rest of
+    // its line (a trailing '#' comment included): 'do' opens a block;
+    // 'do &name' opens one owned by the named background operation;
+    // '&name do' starts the operation and opens its block. The operation
+    // name is optional, matching the runtime's anonymous 'forms like
+    // 'inspect & do'. The comment variants keep 'cmd do # note' a
+    // header.
+    block_opener: $ => token(/do[ \t\r]*(\r?\n|#[^\n\r]*\r?\n)/),
 
     block_background: $ => token(
-      /do[ \t\r]+&[a-zA-Z_-][a-zA-Z0-9_-]*[ \t\r]*(\n|#[^\n\r]*\n)/,
+      /do[ \t\r]+&([a-zA-Z_-][a-zA-Z0-9_-]*)?[ \t\r]*(\r?\n|#[^\n\r]*\r?\n)/,
     ),
 
     marker_block: $ => token(
-      /&[a-zA-Z_-][a-zA-Z0-9_-]*[ \t\r]+do[ \t\r]*(\n|#[^\n\r]*\n)/,
+      /&([a-zA-Z_-][a-zA-Z0-9_-]*)?[ \t\r]+do[ \t\r]*(\r?\n|#[^\n\r]*\r?\n)/,
     ),
 
     // A trailing background marker: anonymous '&' or '&' plus a valid
-    // operation name, at the end of the line. Consumes the newline, so
-    // it is strictly longer than an identical argument word and wins by
-    // maximal munch; mid-line '&name' and shapes like '&&', '&1x' or
-    // '&file.txt' stay ordinary arguments. Dynamic precedence over the
-    // plain statement keeps the marker reading when both survive.
+    // operation name, at the end of the line. Consumes the newline (and
+    // any trailing comment), so it is strictly longer than an identical
+    // argument word and wins by maximal munch; mid-line '&name' and
+    // shapes like '&&', '&1x' or '&file.txt' stay ordinary arguments.
+    // Dynamic precedence over the plain statement keeps the marker
+    // reading when both survive.
     background_marker: $ => choice(
-      token(/&[ \t\r]*\n/),
-      token(/&[a-zA-Z_-][a-zA-Z0-9_-]*[ \t\r]*\n/),
+      token(/&[ \t\r]*(\r?\n|#[^\n\r]*\r?\n)/),
+      token(/&[a-zA-Z_-][a-zA-Z0-9_-]*[ \t\r]*(\r?\n|#[^\n\r]*\r?\n)/),
     ),
 
     _statement_terminator: $ => choice(
@@ -153,18 +178,30 @@ module.exports = grammar({
     outcome_prefix: $ => token(/[!?]/),
 
     // A whole-word bracketed condition, optionally negated inside. The
-    // charset mirrors the runtime's prefix/suffix bracket check, so words
-    // like '[a]b]' match as conditions and '[a]b' falls through to a
-    // command name. prec resolves the tie against the identically-shaped
-    // text-run branch in favor of the condition at line starts; the
-    // token is not valid anywhere else.
-    condition: $ => token(prec(1, /\[[^ \t\r\n']*\]/)),
+    // charset mirrors the runtime's prefix/suffix bracket check with '#'
+    // excluded (an unquoted '#' splits the argument and starts a
+    // comment), so words like '[a]b]' match as conditions and '[a]b'
+    // falls through to a command name. prec resolves the tie against the
+    // identically-shaped text-run branch in favor of the condition at
+    // line starts; the token is not valid anywhere else.
+    condition: $ => token(prec(1, /\[[^ \t\r\n'#]*\]/)),
 
-    // The command name, as written: quoted or unquoted fragments.
-    command: $ => prec.right(repeat1(choice(
-      $.unquoted_fragment,
-      $.quoted_fragment,
-    ))),
+    // Arguments that precede the command name: quoted fragments, or
+    // several glued fragments — anything flushArg would not name as the
+    // command. Aliased to an argument node so consumers see one
+    // argument, not loose fragments.
+    _leading_argument: $ => field(
+      "argument",
+      alias($._leading_argument_content, $.argument),
+    ),
+
+    _leading_argument_content: $ => prec.right(seq(
+      choice(
+        $.quoted_fragment,
+        seq($.unquoted_fragment, $.quoted_fragment),
+      ),
+      repeat(choice($.unquoted_fragment, $.quoted_fragment)),
+    )),
 
     // Fragments of one argument concatenate: adjacent fragments (quoted or
     // not, with no whitespace between) form a single argument. prec.right:
@@ -189,14 +226,21 @@ module.exports = grammar({
     _text_run: $ => choice(
       token(/[^'\[!? \t\r\n#$][^' \t\r\n#$]*/),
       token(/[!?][^' \t\r\n#$]+/),
-      token(/\[[^\] \t\r\n']+/),
-      token(/\[[^\] \t\r\n']*\]/),
-      token(/\[[^\] \t\r\n']+\][^' \t\r\n#$]+/),
+      // Bracket-shaped words. '#' is excluded (an unquoted '#' starts a
+      // comment, splitting the argument exactly as the runtime's
+      // tokenizer does); '$' is included, so bracketed arguments keep
+      // their exact text but do not expose env_ref children.
+      token(/\[[^\]# \t\r\n']+/),
+      token(/\[[^\]# \t\r\n']*\]/),
+      token(/\[[^\]# \t\r\n']+\][^' \t\r\n#$]+/),
     ),
 
     env_ref: $ => choice(
       token(/\$[a-zA-Z0-9_]+/),
-      token(/\$\{[^}\r\n]*\}/),
+      // Braced references exclude argument separators and quotes: the
+      // runtime's tokenizer splits '${a b}' into two arguments before
+      // expansion ever sees it.
+      token(/\$\{[^} \t\r\n']*\}/),
     ),
 
     _dollar: $ => token("$"),
@@ -213,11 +257,12 @@ module.exports = grammar({
     line_comment: $ => token(/#[^\n\r]*/),
 
     // The final line of a file may lack its newline; these alias to the
-    // same node names as their newline-terminated counterparts.
+    // same node names as their newline-terminated counterparts. The
+    // indented form requires its separator, keeping the two disjoint.
     _final_script_element: $ => choice(
       alias($._statement_body, $.statement),
       alias(token(/#[^\n\r]*/), $.section_comment),
-      alias(token(/[ \t]+#[^\n\r]*/), $.comment),
+      alias(seq($._sep, token(/#[^\n\r]*/)), $.comment),
     ),
 
     // prec.right on the fragment runs only: the body itself must stay
@@ -225,12 +270,16 @@ module.exports = grammar({
     // resolved by the declared conflict and dynamic precedence, and a
     // static precedence here would force every separator into the
     // argument path, making trailing markers unreachable.
+    // The statement body: leading expectation prefixes and conditions,
+    // then any arguments that cannot serve as a command name (quoted, or
+    // several glued fragments), then the command, then the rest. The
+    // runtime names the command from the first single unquoted fragment,
+    // so a quoted '[ ]' before 'echo' is an argument, not the command.
     _statement_body: $ => seq(
       optional($._sep),
-      // Leading expectation prefixes and conditions, in any order, each
-      // followed by a separator.
       repeat(seq(choice($.outcome_prefix, $.condition), $._sep)),
-      field("command", $.command),
+      repeat(seq($._leading_argument, $._sep)),
+      field("command", $.unquoted_fragment),
       repeat(seq($._sep, field("argument", $.argument))),
       optional(seq(optional($._sep), $.line_comment)),
     ),

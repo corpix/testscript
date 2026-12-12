@@ -1,5 +1,7 @@
 echo hi
 stdout 'content'
+--foo --
+echo still script
 -- hello.txt --
 hello world
 -- empty.txt --
