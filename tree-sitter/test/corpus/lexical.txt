@@ -7,7 +7,8 @@ echo hello world
 
 (source_file
   (statement
-    command: (unquoted_fragment)
+    command: (command
+      (unquoted_fragment))
     argument: (argument
       (unquoted_fragment))
     argument: (argument
@@ -22,7 +23,8 @@ echo	a	b
 
 (source_file
   (statement
-    command: (unquoted_fragment)
+    command: (command
+      (unquoted_fragment))
     argument: (argument
       (unquoted_fragment))
     argument: (argument
@@ -37,7 +39,8 @@ echo 'hello  world'
 
 (source_file
   (statement
-    command: (unquoted_fragment)
+    command: (command
+      (unquoted_fragment))
     argument: (argument
       (quoted_fragment))))
 
@@ -50,7 +53,8 @@ echo 'Don''t'
 
 (source_file
   (statement
-    command: (unquoted_fragment)
+    command: (command
+      (unquoted_fragment))
     argument: (argument
       (quoted_fragment))))
 
@@ -63,7 +67,8 @@ echo '' x
 
 (source_file
   (statement
-    command: (unquoted_fragment)
+    command: (command
+      (unquoted_fragment))
     argument: (argument
       (quoted_fragment))
     argument: (argument
@@ -78,7 +83,8 @@ echo pre'foo'post
 
 (source_file
   (statement
-    command: (unquoted_fragment)
+    command: (command
+      (unquoted_fragment))
     argument: (argument
       (unquoted_fragment)
       (quoted_fragment)
@@ -93,7 +99,8 @@ echo pre 'foo' post
 
 (source_file
   (statement
-    command: (unquoted_fragment)
+    command: (command
+      (unquoted_fragment))
     argument: (argument
       (unquoted_fragment))
     argument: (argument
@@ -112,7 +119,8 @@ echo hi
 (source_file
   (section_comment)
   (statement
-    command: (unquoted_fragment)
+    command: (command
+      (unquoted_fragment))
     argument: (argument
       (unquoted_fragment))))
 
@@ -127,12 +135,14 @@ echo bye
 
 (source_file
   (statement
-    command: (unquoted_fragment)
+    command: (command
+      (unquoted_fragment))
     argument: (argument
       (unquoted_fragment))
     (line_comment))
   (statement
-    command: (unquoted_fragment)
+    command: (command
+      (unquoted_fragment))
     argument: (argument
       (unquoted_fragment))))
 
@@ -145,7 +155,8 @@ echo x # trailing comment
 
 (source_file
   (statement
-    command: (unquoted_fragment)
+    command: (command
+      (unquoted_fragment))
     argument: (argument
       (unquoted_fragment))
     (line_comment)))
@@ -159,7 +170,8 @@ echo x#y
 
 (source_file
   (statement
-    command: (unquoted_fragment)
+    command: (command
+      (unquoted_fragment))
     argument: (argument
       (unquoted_fragment))
     (line_comment)))
@@ -173,7 +185,8 @@ echo '#' x
 
 (source_file
   (statement
-    command: (unquoted_fragment)
+    command: (command
+      (unquoted_fragment))
     argument: (argument
       (quoted_fragment))
     argument: (argument
@@ -191,11 +204,13 @@ echo two
 
 (source_file
   (statement
-    command: (unquoted_fragment)
+    command: (command
+      (unquoted_fragment))
     argument: (argument
       (unquoted_fragment)))
   (statement
-    command: (unquoted_fragment)
+    command: (command
+      (unquoted_fragment))
     argument: (argument
       (unquoted_fragment))))
 
@@ -208,7 +223,8 @@ echo last
 
 (source_file
   (statement
-    command: (unquoted_fragment)
+    command: (command
+      (unquoted_fragment))
     argument: (argument
       (unquoted_fragment))))
 
@@ -221,7 +237,8 @@ echo win
 
 (source_file
   (statement
-    command: (unquoted_fragment)
+    command: (command
+      (unquoted_fragment))
     argument: (argument
       (unquoted_fragment))))
 
@@ -234,7 +251,8 @@ echo 'oops
 
 (source_file
   (statement
-    command: (unquoted_fragment))
+    command: (command
+      (unquoted_fragment)))
   (ERROR))
 
 ==================
@@ -254,6 +272,7 @@ leading whitespace before a command
 
 (source_file
   (statement
-    command: (unquoted_fragment)
+    command: (command
+      (unquoted_fragment))
     argument: (argument
       (unquoted_fragment))))

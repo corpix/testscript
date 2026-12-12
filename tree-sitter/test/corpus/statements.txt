@@ -1,0 +1,245 @@
+==================
+negation prefix
+==================
+! cat missing.txt
+
+---
+
+(source_file
+  (statement
+    (outcome_prefix)
+    command: (command
+      (unquoted_fragment))
+    argument: (argument
+      (unquoted_fragment))))
+
+==================
+tolerance prefix
+==================
+? exec false
+
+---
+
+(source_file
+  (statement
+    (outcome_prefix)
+    command: (command
+      (unquoted_fragment))
+    argument: (argument
+      (unquoted_fragment))))
+
+==================
+prefix glued to a word is a command name
+==================
+!echo x
+
+---
+
+(source_file
+  (statement
+    command: (command
+      (unquoted_fragment))
+    argument: (argument
+      (unquoted_fragment))))
+
+==================
+condition gates a command
+==================
+[GOOS:plan9] echo x
+
+---
+
+(source_file
+  (statement
+    (condition)
+    command: (command
+      (unquoted_fragment))
+    argument: (argument
+      (unquoted_fragment))))
+
+==================
+negated condition
+==================
+[!GOOS:plan9] echo x
+
+---
+
+(source_file
+  (statement
+    (condition)
+    command: (command
+      (unquoted_fragment))
+    argument: (argument
+      (unquoted_fragment))))
+
+==================
+multiple conditions with a prefix, any order
+==================
+[root] ! [!GOOS:plan9] echo x
+
+---
+
+(source_file
+  (statement
+    (condition)
+    (outcome_prefix)
+    (condition)
+    command: (command
+      (unquoted_fragment))
+    argument: (argument
+      (unquoted_fragment))))
+
+==================
+condition with a suffix
+==================
+[exec:sh] echo one
+
+---
+
+(source_file
+  (statement
+    (condition)
+    command: (command
+      (unquoted_fragment))
+    argument: (argument
+      (unquoted_fragment))))
+
+==================
+bracketed word after the command is an argument
+==================
+echo [x] y
+
+---
+
+(source_file
+  (statement
+    command: (command
+      (unquoted_fragment))
+    argument: (argument
+      (unquoted_fragment))
+    argument: (argument
+      (unquoted_fragment))))
+
+==================
+bracketed word not ending in a bracket is a command name
+==================
+[a]b echo x
+
+---
+
+(source_file
+  (statement
+    command: (command
+      (unquoted_fragment))
+    argument: (argument
+      (unquoted_fragment))
+    argument: (argument
+      (unquoted_fragment))))
+
+==================
+quoted bracketed word is a command name
+==================
+'[ ]' echo
+
+---
+
+(source_file
+  (statement
+    command: (command
+      (quoted_fragment))
+    argument: (argument
+      (unquoted_fragment))))
+
+==================
+environment variable reference
+==================
+echo $HOME
+
+---
+
+(source_file
+  (statement
+    command: (command
+      (unquoted_fragment))
+    argument: (argument
+      (unquoted_fragment
+        (env_ref)))))
+
+==================
+braced environment variable reference
+==================
+echo ${HOME}x
+
+---
+
+(source_file
+  (statement
+    command: (command
+      (unquoted_fragment))
+    argument: (argument
+      (unquoted_fragment
+        (env_ref)))))
+
+==================
+special braced references
+==================
+echo ${:}${/}
+
+---
+
+(source_file
+  (statement
+    command: (command
+      (unquoted_fragment))
+    argument: (argument
+      (unquoted_fragment
+        (env_ref)
+        (env_ref)))))
+
+==================
+quoted text holds no references
+==================
+echo '$HOME'
+
+---
+
+(source_file
+  (statement
+    command: (command
+      (unquoted_fragment))
+    argument: (argument
+      (quoted_fragment))))
+
+==================
+reference inside a concatenated fragment
+==================
+echo pre$VAR$post
+
+---
+
+(source_file
+  (statement
+    command: (command
+      (unquoted_fragment))
+    argument: (argument
+      (unquoted_fragment
+        (env_ref)
+        (env_ref)))))
+
+==================
+lone dollar is literal
+==================
+echo $ $$ ${oops
+
+---
+
+(source_file
+  (statement
+    command: (command
+      (unquoted_fragment))
+    argument: (argument
+      (unquoted_fragment))
+    argument: (argument
+      (unquoted_fragment))
+    argument: (argument
+      (unquoted_fragment))))
