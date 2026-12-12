@@ -91,9 +91,48 @@
     "fields": {}
   },
   {
+    "type": "content_line",
+    "named": true,
+    "fields": {}
+  },
+  {
     "type": "env_ref",
     "named": true,
     "fields": {}
+  },
+  {
+    "type": "file_content",
+    "named": true,
+    "fields": {},
+    "children": {
+      "multiple": true,
+      "required": true,
+      "types": [
+        {
+          "type": "content_line",
+          "named": true
+        }
+      ]
+    }
+  },
+  {
+    "type": "file_section",
+    "named": true,
+    "fields": {},
+    "children": {
+      "multiple": true,
+      "required": true,
+      "types": [
+        {
+          "type": "file_content",
+          "named": true
+        },
+        {
+          "type": "file_marker",
+          "named": true
+        }
+      ]
+    }
   },
   {
     "type": "line_comment",
@@ -125,6 +164,10 @@
         },
         {
           "type": "comment",
+          "named": true
+        },
+        {
+          "type": "file_section",
           "named": true
         },
         {
@@ -227,6 +270,10 @@
   },
   {
     "type": "condition",
+    "named": true
+  },
+  {
+    "type": "file_marker",
     "named": true
   },
   {

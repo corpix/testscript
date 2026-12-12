@@ -24,7 +24,41 @@ module.exports = grammar({
   rules: {
     source_file: $ => seq(
       repeat($._script_element),
+      repeat($.file_section),
       optional($._final_script_element),
+    ),
+
+    // A txtar file section: the marker line ends the script (the
+    // archive's comment section) and everything up to the next marker is
+    // opaque file content, never parsed as testscript statements.
+    file_section: $ => seq($.file_marker, optional($.file_content)),
+
+    // '-- NAME --' with a non-empty trimmed name, consuming its newline.
+    // prec(2) resolves the same-length tie against a content line: inside
+    // a file body, a marker-shaped line always starts the next file, as
+    // in the runtime's txtar parser. The filename is the trimmed text
+    // between the dashes; it stays inside the marker token because a
+    // structural split would put a precedence'd '--' literal in
+    // competition with statement words.
+    file_marker: $ => token(
+      prec(2, /--[^\n]*[^\n \t\r\v\f][^\n]* --\r?\n/),
+    ),
+
+    // One opaque line of embedded file content. prec(1) keeps content
+    // lines ahead of the final-element fallback at EOF; the no-newline
+    // variant covers a file whose last line has none. The star form
+    // '[^\n]*\n' is deliberately avoided: the generated lexer's loop
+    // state for a negated star loses the newline exclusion and swallows
+    // following lines. A final marker line without a trailing newline
+    // stays content (the runtime would start a new empty file) — the
+    // variant that could match it would also match statement prefixes
+    // mid-line, so it is left out.
+    file_content: $ => repeat1($.content_line),
+
+    content_line: $ => choice(
+      token(prec(1, /[^\n]+\n/)),
+      token(prec(1, /\n/)),
+      token(prec(1, /[^\n]+/)),
     ),
 
     _script_element: $ => choice(
