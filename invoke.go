@@ -98,6 +98,13 @@ func (inv *Invocation) Value(key any) (any, bool) {
 	return inv.scope.Value(key)
 }
 
+// errNotRef is the rejection for an argument a handler resolved as a
+// reference that is not one: star-shaped but invalid, or not star-shaped at
+// all.
+func errNotRef() error {
+	return Usage(errors.New("not an operation reference; write *name"))
+}
+
 // ResolveRef resolves an operation reference — an argument of the form
 // *name ([Arg.Ref]) — to the operation it names, through the invocation's
 // scope chain. A non-reference argument is a usage error; an unknown
@@ -107,7 +114,7 @@ func (inv *Invocation) Value(key any) (any, bool) {
 func (inv *Invocation) ResolveRef(arg Arg) (*Operation, error) {
 	name, ok := arg.Ref()
 	if !ok {
-		return nil, Usage(errors.New("not an operation reference; write *name"))
+		return nil, errNotRef()
 	}
 	op := inv.lookupOperation(name)
 	if op == nil {
@@ -120,7 +127,8 @@ func (inv *Invocation) ResolveRef(arg Arg) (*Operation, error) {
 // the statement works, and msg names the replacement. The warning is
 // rendered into the transcript once per statement — however often a block
 // re-executes it — and is available to the host through [State.Warnings].
-// Deprecate never fails the statement.
+// Deprecate never fails the statement. Call it from the handler, on the
+// script goroutine: it is a State write, like every other access.
 func (inv *Invocation) Deprecate(msg string) {
 	inv.State.deprecate(inv.stmt.file, inv.stmt.line, msg)
 }
@@ -775,6 +783,7 @@ func (e *Engine) runBackground(inv *Invocation, impl Cmd, st *stmt, f *frame) Re
 		// handler's execution context for the rest of its statement.
 		op.mu.Lock()
 		prevCtx, prevCancel := op.ctx, op.cancel
+		prevValue, prevPublished := op.value, op.published
 		op.mu.Unlock()
 		if err := op.refine(inv.ctx); err != nil {
 			return Result{Err: st.locate(internal(err))}
@@ -792,12 +801,16 @@ func (e *Engine) runBackground(inv *Invocation, impl Cmd, st *stmt, f *frame) Re
 				op.mu.Unlock()
 				return
 			}
-			// The forward failed: restore the reservation's context,
-			// release the refinement's timer, and drop any value the
-			// failed producer published — its error path closed the
-			// resource, and a retry's publication or a fallback task must
-			// not serve it.
+			// The forward failed: restore the reservation's state as it
+			// was before the attempt — context, refinement timer, and
+			// publication. The failed producer closed its resource on its
+			// own error path, so its publication must not serve a retry or
+			// a fallback; what the delegating handler published before
+			// forwarding is restored untouched.
 			op.clearValueLocked()
+			if prevPublished {
+				op.value, op.published = prevValue, true
+			}
 			refined := op.cancel
 			op.ctx, op.cancel = prevCtx, prevCancel
 			op.mu.Unlock()

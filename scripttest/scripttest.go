@@ -88,7 +88,7 @@ func Run(t testing.TB, e *testscript.Engine, s *testscript.State, filename strin
 			// Surface recorded warnings: the host never fails because of
 			// them, but a migration should see them in the test log.
 			for _, w := range s.Warnings() {
-				t.Logf("%s: %s", filename, w)
+				t.Log(w)
 			}
 
 			if log.Len() > 0 {

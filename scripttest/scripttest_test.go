@@ -102,6 +102,13 @@ type tbRecorder struct {
 	logs     []string
 }
 
+func (r *tbRecorder) Log(args ...any) {
+	r.TB.Log(args...)
+	for _, a := range args {
+		r.logs = append(r.logs, fmt.Sprint(a))
+	}
+}
+
 func (r *tbRecorder) Logf(format string, args ...any) {
 	r.TB.Logf(format, args...)
 	r.logs = append(r.logs, fmt.Sprintf(format, args...))

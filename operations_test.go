@@ -2278,4 +2278,28 @@ func TestPublishForwardFailureRollsBack(t *testing.T) {
 	if want := []string{"serves fresh", "running op"}; strings.Join(h.log, "|") != strings.Join(want, "|") {
 		t.Errorf("log = %q; want %q", h.log, want)
 	}
+
+	// What the delegating handler published before forwarding is its own:
+	// the failed attempt does not strip it, and the fallback task serves it.
+	h = newH(t)
+	mustRegister(t, h, "chainpub", testscript.Command(
+		testscript.CmdUsage{Summary: "publish, then forward to each named command in turn", Args: "<command>...", Async: true, Delegates: true},
+		func(inv *testscript.Invocation) (testscript.Task, error) {
+			if err := inv.Publish(&res{name: "chainval"}); err != nil {
+				return nil, err
+			}
+			for _, name := range inv.Args {
+				if res := inv.Forward(testscript.Call{Name: name}); res.Err == nil {
+					return nil, nil
+				}
+			}
+			return func(ctx context.Context) (string, string, error) {
+				<-ctx.Done()
+				return "", "", ctx.Err()
+			}, nil
+		}))
+	h.run(t, "chainpub producer &op\npeek *op\nprobe op\n")
+	if want := []string{"serves chainval", "running op"}; strings.Join(h.log, "|") != strings.Join(want, "|") {
+		t.Errorf("log = %q; want %q", h.log, want)
+	}
 }

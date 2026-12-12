@@ -113,6 +113,13 @@ func TestWaitAndCancelTakeReferences(t *testing.T) {
 		t.Errorf("log = %q; want %q", h.log, want)
 	}
 
+	// A star-shaped token whose expansion is not a reference was meant as
+	// one: a usage error, not a bare-name fallback.
+	err := refHarness(t).runErr(t, "env x=*a\nwait *$x\n")
+	if !errors.Is(err, testscript.ErrUsage) || !strings.Contains(err.Error(), "not an operation reference") {
+		t.Errorf("error = %v; want the star-shaped expansion rejected", err)
+	}
+
 	// A bare name still works and warns per statement; the reference form
 	// warns nothing. Cancel is idempotent on a completed operation, so the
 	// same bare statement runs twice — on distinct lines, so two warnings.

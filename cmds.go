@@ -1125,10 +1125,10 @@ func Wait() Cmd {
 			for i, arg := range inv.Raw {
 				name, ok := arg.Ref()
 				if !ok {
-					if strings.HasPrefix(arg.text(), "*") {
+					if strings.HasPrefix(arg.text(), "*") || strings.HasPrefix(inv.Args[i], "*") {
 						// A star-shaped token that is not a reference (an
 						// invalid name, or an expansion) was meant as one.
-						return nil, Usage(fmt.Errorf("not an operation reference; write *name"))
+						return nil, errNotRef()
 					}
 					// A bare operation name still works; the reference
 					// notation is the recommended spelling.
@@ -1161,8 +1161,8 @@ func Cancel() Cmd {
 			}
 			name, ok := inv.Raw[0].Ref()
 			if !ok {
-				if strings.HasPrefix(inv.Raw[0].text(), "*") {
-					return nil, Usage(fmt.Errorf("not an operation reference; write *name"))
+				if strings.HasPrefix(inv.Raw[0].text(), "*") || strings.HasPrefix(inv.Args[0], "*") {
+					return nil, errNotRef()
 				}
 				name = inv.Args[0]
 				inv.Deprecate(fmt.Sprintf("bare operation name %q; write *%s", name, name))
