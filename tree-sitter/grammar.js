@@ -7,11 +7,19 @@
 //   - There are no extras: whitespace is explicit, because argument
 //     boundaries, column-zero section comments and indented comments are
 //     all whitespace-sensitive.
-//   - Every line element consumes its newline. Only the final element of
-//     the file may lack one; it aliases to the same node name. This keeps
-//     a statement's leading condition and prefix tokens valid only at
-//     real line starts, so they can never hijack bracket-shaped or
-//     '!'-shaped arguments mid-line.
+//   - Terminal markers (background markers, 'do'/'end' forms and
+//     conditions) are external tokens scanned with end-of-line lookahead
+//     in src/scanner.c: each spans its candidate through the end of the
+//     line and recognizes EOF as a boundary, so a marker on the final
+//     line of a file without a trailing newline still parses, while
+//     '!echo', '[a]b', '&file.txt' and 'echo do x' stay ordinary words.
+//     The scanner tokens win their same-length word ties because the
+//     generic word token below is demoted to prec(-1): tree-sitter
+//     compares lexical precedence before length, so any external token
+//     (precedence 0) beats a demoted word at equal length. Content lines
+//     carry dynamic precedence so the opaque-content reading of a file
+//     body outranks the error-recovery statement readings the condition
+//     token makes available.
 //   - Unquoted text never contains '#': an unquoted '#' starts a line
 //     comment, even when glued to the preceding word.
 //   - Single quotes delimit quoted fragments; '' inside a quoted fragment
@@ -26,6 +34,29 @@ module.exports = grammar({
   // the preceding statement.
   extras: $ => [],
 
+  // Boundary-aware tokens scanned in src/scanner.c, in scanner enum
+  // order.
+  externals: $ => [
+    $.background_marker,
+    $.block_opener,
+    $.block_background,
+    $.marker_block,
+    $.block_end,
+    $.condition,
+    $.content_line,
+  ],
+
+  // The argument-versus-terminator fork (see _statement_body), the
+  // identical '!'-or-'?' tokens (prefix at line start, argument content
+  // elsewhere), the final-element slot (a statement can start both
+  // inside the element repeat and as the file's final element) all need
+  // GLR; maximal munch and the dynamic precedences pick the surviving
+  // readings.
+  conflicts: $ => [
+    [$._statement_body],
+    [$.outcome_prefix, $._text_run],
+  ],
+
   rules: {
     source_file: $ => seq(
       repeat($._script_element),
@@ -39,33 +70,24 @@ module.exports = grammar({
     file_section: $ => seq($.file_marker, optional($.file_content)),
 
     // '-- NAME --' with a non-empty trimmed name, consuming its newline.
-    // The three-byte '-- ' prefix is mandatory, exactly as in the
-    // runtime's txtar parser, so '--foo --' is an argument line, not a
-    // marker. prec(2) resolves the same-length tie against a content
+    // The three-byte '-- ' prefix is mandatory and the suffix check is
+    // byte-exact with no CR trim — the pinned txtar (v0.14.0) does not
+    // accept CRLF markers, so '--foo --' is an argument line and a
+    // CRLF-terminated marker line is an ordinary statement. prec(2) resolves the same-length tie against a content
     // line: inside a file body, a marker-shaped line always starts the
     // next file. The filename is the trimmed text between the dashes; it
     // stays inside the marker token because a structural split would put
     // a precedence'd '--' literal in competition with statement words.
     file_marker: $ => token(
-      prec(2, /-- [^\n]*[^\n \t\r\v\f][^\n]* --\r?\n/),
+      prec(2, /-- [^\n]*[^\n \t\v\f][^\n]* --\n/),
     ),
 
-    // One opaque line of embedded file content. prec(1) keeps content
-    // lines ahead of the final-element fallback at EOF; the no-newline
-    // variant covers a file whose last line has none. The star form
-    // '[^\n]*\n' is deliberately avoided: the generated lexer's loop
-    // state for a negated star loses the newline exclusion and swallows
-    // following lines. A final marker line without a trailing newline
-    // stays content (the runtime would start a new empty file) — the
-    // variant that could match it would also match statement prefixes
-    // mid-line, so it is left out.
+    // One opaque line of embedded file content, scanned in
+    // src/scanner.c: as an external token the scanner can keep the
+    // opaque-content reading of a file body ahead of the statement
+    // readings that stay grammatically alive around file sections. The
+    // no-newline variant covers a file whose last line has none.
     file_content: $ => repeat1($.content_line),
-
-    content_line: $ => choice(
-      token(prec(1, /[^\n]+\n/)),
-      token(prec(1, /\n/)),
-      token(prec(1, /[^\n]+/)),
-    ),
 
     _script_element: $ => choice(
       $.section_comment,
@@ -123,46 +145,6 @@ module.exports = grammar({
       $.block_statement,
     ),
 
-    // 'end' closes the innermost open block. Leading indentation is
-    // part of the token, mirroring the runtime's line-based read (which
-    // does not care about indentation), and prec breaks the tie against
-    // an identical word at a body line start; the shape requires
-    // whitespace-or-comment-then-newline right after 'end', so longer
-    // words ('ends') still win by maximal munch. An 'end' as the final
-    // line without a trailing newline is not covered — it stays an
-    // ordinary statement (documented divergence).
-    block_end: $ => token(
-      prec(1, /[ \t\r]*end[ \t\r]*(\r?\n|#[^\n\r]*\r?\n)/),
-    ),
-
-    // Trailing background and block markers, each consuming the rest of
-    // its line (a trailing '#' comment included): 'do' opens a block;
-    // 'do &name' opens one owned by the named background operation;
-    // '&name do' starts the operation and opens its block. The operation
-    // name is optional, so the anonymous forms like 'inspect & do' work
-    // too. The comment variants keep 'cmd do # note' a header.
-    block_opener: $ => token(/do[ \t\r]*(\r?\n|#[^\n\r]*\r?\n)/),
-
-    block_background: $ => token(
-      /do[ \t\r]+&([a-zA-Z_-][a-zA-Z0-9_-]*)?[ \t\r]*(\r?\n|#[^\n\r]*\r?\n)/,
-    ),
-
-    marker_block: $ => token(
-      /&([a-zA-Z_-][a-zA-Z0-9_-]*)?[ \t\r]+do[ \t\r]*(\r?\n|#[^\n\r]*\r?\n)/,
-    ),
-
-    // A trailing background marker: anonymous '&' or '&' plus a valid
-    // operation name, at the end of the line. Consumes the newline (and
-    // any trailing comment), so it is strictly longer than an identical
-    // argument word and wins by maximal munch; mid-line '&name' and
-    // shapes like '&&', '&1x' or '&file.txt' stay ordinary arguments.
-    // Dynamic precedence over the plain statement keeps the marker
-    // reading when both survive.
-    background_marker: $ => choice(
-      token(/&[ \t\r]*(\r?\n|#[^\n\r]*\r?\n)/),
-      token(/&[a-zA-Z_-][a-zA-Z0-9_-]*[ \t\r]*(\r?\n|#[^\n\r]*\r?\n)/),
-    ),
-
     _statement_terminator: $ => choice(
       $._newline,
       prec.dynamic(1, seq($._sep, $.background_marker)),
@@ -174,15 +156,6 @@ module.exports = grammar({
     // '!echo' stays one word while a bare '!' is a prefix at line start
     // and an argument after a command.
     outcome_prefix: $ => token(prec(1, /[!?]/)),
-
-    // A whole-word bracketed condition, optionally negated inside. The
-    // charset mirrors the runtime's prefix/suffix bracket check with '#'
-    // excluded (an unquoted '#' splits the argument and starts a
-    // comment), so words like '[a]b]' match as conditions and '[a]b'
-    // falls through to a command name. prec resolves the tie against the
-    // identically-shaped text-run branch in favor of the condition at
-    // line starts; the token is not valid anywhere else.
-    condition: $ => token(prec(1, /\[[^ \t\r\n'#]*\]/)),
 
     // Arguments that precede the command name: quoted fragments, or
     // several glued fragments — anything flushArg would not name as the
@@ -213,25 +186,45 @@ module.exports = grammar({
     // environment references, a lone '$' is literal. prec.right: runs
     // and references extend greedily within the fragment. The text-run
     // branches enumerate the word shapes by first character, so that
-    // '!echo', '[a]b' and '[x]]' stay single words while bare '!', '?'
-    // and '[...]' fall out to the prefix and condition tokens.
+    // '!echo' stays a single word while bare '!' and '?' fall out to the
+    // prefix token.
     unquoted_fragment: $ => prec.right(repeat1(choice(
       $._text_run,
+      // A bracket-shaped word: '[' plus runs, environment references
+      // and lone dollars, optionally closed by ']'. Condition
+      // recognition lives in the external scanner and is only valid at
+      // leading positions, so this rule owns bracket words everywhere
+      // else — and environment references inside brackets stay visible
+      // as env_ref children. '#' is excluded (an unquoted '#' starts a
+      // comment, splitting the argument exactly as the runtime's
+      // tokenizer does).
+      $._bracket_word,
       $.env_ref,
       $._dollar,
     ))),
 
+    _bracket_word: $ => prec.right(seq(
+      token("["),
+      repeat(choice(
+        token(/[^\]# \t\r\n'$]+/),
+        $.env_ref,
+        $._dollar,
+      )),
+      optional(token("]")),
+    )),
+
     _text_run: $ => choice(
-      token(/[^'\[!? \t\r\n#$][^' \t\r\n#$]*/),
+      // Demoted below the external scanner tokens' precedence 0:
+      // tree-sitter compares lexical precedence before length, so a
+      // marker token ('do', 'end', '&name') wins its same-length word
+      // tie — including at EOF, where there is no newline to make the
+      // marker longer. The demotion never takes a word away from a word
+      // reading: the scanner only fires when the runtime would also
+      // strip the marker, and declines everywhere else ('!echo',
+      // 'endless', '&file.txt').
+      token(prec(-1, /[^'\[!? \t\r\n#$][^' \t\r\n#$]*/)),
       token(prec(1, /[!?][^' \t\r\n#$]+/)),
       token(prec(1, /[!?]/)),
-      // Bracket-shaped words. '#' is excluded (an unquoted '#' starts a
-      // comment, splitting the argument exactly as the runtime's
-      // tokenizer does); '$' is included, so bracketed arguments keep
-      // their exact text but do not expose env_ref children.
-      token(/\[[^\]# \t\r\n']+/),
-      token(/\[[^\]# \t\r\n']*\]/),
-      token(/\[[^\]# \t\r\n']+\][^' \t\r\n#$]+/),
     ),
 
     env_ref: $ => choice(
@@ -264,7 +257,7 @@ module.exports = grammar({
       alias($._statement_body, $.statement),
       alias($._final_section_comment, $.section_comment),
       alias($._final_comment, $.comment),
-      alias(token(/[ \t\r]+/), $._trailing_space),
+      $._sep,
     ),
 
     _final_section_comment: $ => token(/#[^\n\r]*/),
@@ -307,10 +300,4 @@ module.exports = grammar({
 
     _blank_line: $ => token(/[ \t\r]*\n/),
   },
-
-  // The argument-versus-terminator fork (see _statement_body) and the
-  // identical '!'-or-'?' tokens (prefix at line start, argument content
-  // elsewhere) both need GLR; maximal munch and the dynamic precedences
-  // pick the surviving readings.
-  conflicts: $ => [[$._statement_body], [$.outcome_prefix, $._text_run]],
 });

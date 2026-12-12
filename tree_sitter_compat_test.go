@@ -458,7 +458,6 @@ func markerTail(text string) []string {
 	text, _, _ = strings.Cut(text, "#")
 	var do, named bool
 	name := ""
-fields:
 	for _, f := range strings.Fields(text) {
 		switch {
 		case f == "do" && !do:
@@ -466,8 +465,6 @@ fields:
 		case strings.HasPrefix(f, "&") && !named:
 			named = true
 			name = strings.TrimPrefix(f, "&")
-		case strings.HasPrefix(f, "#"):
-			break fields
 		}
 	}
 	var tail []string
@@ -682,8 +679,12 @@ end
 			wantTSShape = "statement prefixes=0 cmd=\"!\"" // Go: missing command error
 		case 4:
 			wantTSShape = "condition node" // Go: missing command error
-		case 5, 6, 7:
-			wantTSShape = "ERROR region" // Go: unterminated quote, tokens around end, unexpected end
+		case 5:
+			wantTSShape = "ERROR region" // Go: unterminated quote error
+		case 6:
+			wantTSShape = `statement prefixes=0 cmd="extra"` // Go: tokens around 'end' error
+		case 7:
+			wantTSShape = `statement prefixes=0 cmd="end"` // Go: unexpected end error
 		default:
 			wantTSShape = ""
 		}

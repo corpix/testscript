@@ -19,11 +19,6 @@
     }
   },
   {
-    "type": "background_marker",
-    "named": true,
-    "fields": {}
-  },
-  {
     "type": "block_statement",
     "named": true,
     "fields": {},
@@ -68,11 +63,6 @@
   },
   {
     "type": "comment",
-    "named": true,
-    "fields": {}
-  },
-  {
-    "type": "content_line",
     "named": true,
     "fields": {}
   },
@@ -144,10 +134,6 @@
       "multiple": true,
       "required": false,
       "types": [
-        {
-          "type": "_trailing_space",
-          "named": true
-        },
         {
           "type": "block_statement",
           "named": true
@@ -247,7 +233,15 @@
     "named": false
   },
   {
-    "type": "_trailing_space",
+    "type": "[",
+    "named": false
+  },
+  {
+    "type": "]",
+    "named": false
+  },
+  {
+    "type": "background_marker",
     "named": true
   },
   {
@@ -264,6 +258,10 @@
   },
   {
     "type": "condition",
+    "named": true
+  },
+  {
+    "type": "content_line",
     "named": true
   },
   {

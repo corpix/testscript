@@ -252,8 +252,8 @@ echo 'oops
 
 (source_file
   (statement
-    command: (unquoted_fragment))
-  (ERROR))
+    command: (unquoted_fragment)
+    (ERROR)))
 
 ==================
 empty input

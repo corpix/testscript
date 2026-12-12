@@ -266,7 +266,8 @@ echo [$VAR] y
   (statement
     command: (unquoted_fragment)
     argument: (argument
-      (unquoted_fragment))
+      (unquoted_fragment
+        (env_ref)))
     argument: (argument
       (unquoted_fragment))))
 

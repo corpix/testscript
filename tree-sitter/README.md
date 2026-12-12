@@ -68,20 +68,20 @@ the intended syntactic/semantic split:
   (`!`, `[root]`), tokens around `end` (`end extra`) and a top-level
   bare `end` parse as statements, conditions or ERROR nodes instead of
   failing.
-- An unterminated quote surfaces as an ERROR node, mirroring the
-  runtime's parse error.
+- An unterminated quote surfaces as an ERROR node (inside the
+  statement that contains it), mirroring the runtime's parse error.
 - Recovery folds runs of broken lines into one ERROR region.
 - A header ending in `do` whose block is never closed parses as plain
   statements; the runtime errors on the missing `end`.
-- An `end` as the final line without a trailing newline stays an
-  ordinary statement; the runtime closes the block.
-- A trailing background marker as the final line without a trailing
-  newline stays an ordinary argument; the runtime starts the
-  operation.
 - A final `-- NAME --` line without a trailing newline stays content;
   the runtime would start a new empty file.
-- Bracket-shaped arguments keep their exact text but do not expose
-  `env_ref` children for `$name` references inside the brackets.
+
+Terminal markers are boundary-aware external tokens (src/scanner.c):
+`do`, `end`, `&name` markers and conditions each look to the end of
+the line, so `!echo`, `[a]b`, `&file.txt` and `echo do x` stay
+ordinary words, markers and conditions work on the final line of a
+file without a trailing newline, and environment references inside
+bracket arguments stay visible as `env_ref` children.
 
 ## Development
 
