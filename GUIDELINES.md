@@ -56,6 +56,8 @@ just test    just vet    just fmt
 - Function signatures take at most four parameters; more needs strong
   reasoning. Where sound, factor the parameters into a struct — the resulting
   shape must be idiomatic Go.
+- Use an enum — a named type with constants and a `String` method — where a
+  fixed set of values has enum semantics; strings are for free-form text.
 
 ## Tests
 
