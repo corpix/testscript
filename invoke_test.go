@@ -643,7 +643,7 @@ func (m *resourceCmd) Run(inv *testscript.Invocation) (testscript.Task, error) {
 		}); err != nil {
 			return err
 		}
-		if err := s.Invoke(testscript.Call{Name: inv.Args[1], Args: inv.Raw[2:]}).Err; err != nil {
+		if err := inv.Invoke(testscript.Call{Scope: s, Name: inv.Args[1], Args: inv.Raw[2:]}).Err; err != nil {
 			return err
 		}
 		if cleanupCtx != nil && cleanupCtx.Err() != nil {
@@ -827,7 +827,7 @@ func TestPlainInvokeContinuesTheScopeChain(t *testing.T) {
 				if err := s.SetValue("handle", "thing"); err != nil {
 					return err
 				}
-				return s.Invoke(testscript.Call{Name: inv.Args[0], Args: inv.Raw[1:]}).Err
+				return inv.Invoke(testscript.Call{Scope: s, Name: inv.Args[0], Args: inv.Raw[1:]}).Err
 			})
 		}))
 	mustRegister(t, h, "forward", testscript.Command(
@@ -872,7 +872,7 @@ func TestNestedScopes(t *testing.T) {
 				if err := s2.Bind("describe", rec("inner-binding")); err != nil {
 					return err
 				}
-				return s2.Invoke(testscript.Call{Name: "describe"}).Err
+				return inv.Invoke(testscript.Call{Scope: s2, Name: "describe"}).Err
 			})
 		}))
 	mustRegister(t, h, "nest2", testscript.Command(
@@ -882,7 +882,7 @@ func TestNestedScopes(t *testing.T) {
 				if err := s1.Bind("describe", rec("outer-binding")); err != nil {
 					return err
 				}
-				return s1.Invoke(testscript.Call{Name: "middle"}).Err
+				return inv.Invoke(testscript.Call{Scope: s1, Name: "middle"}).Err
 			})
 		}))
 

@@ -41,7 +41,7 @@ func TestSkipWithCleanupFailureFailsTheScript(t *testing.T) {
 					// dispatch the skip through the scope: the real path
 					// frames it in a command error. All raw arguments are
 					// the skip command's arguments.
-					return s.Invoke(testscript.Call{Name: "skip", Args: inv.Raw}).Err
+					return inv.Invoke(testscript.Call{Scope: s, Name: "skip", Args: inv.Raw}).Err
 				})
 			})); err != nil {
 			t.Fatal(err)

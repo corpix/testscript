@@ -46,7 +46,7 @@ func (b *blockRecorder) Run(inv *testscript.Invocation) (testscript.Task, error)
 	}
 	b.h.appendLog(fmt.Sprintf("blocky %s %s", strings.Join(inv.Args, ","), verdict))
 	for i := 0; i < b.times && inv.Block() != nil; i++ {
-		if err := inv.Invoke(testscript.Call{Block: inv.Block()}).Err; err != nil {
+		if err := inv.InvokeBlock().Err; err != nil {
 			return nil, err
 		}
 	}
@@ -119,7 +119,7 @@ func TestBlockDirectInvocationCannotBeBackground(t *testing.T) {
 			if blk == nil {
 				return nil, errors.New("want a block")
 			}
-			res := inv.Invoke(testscript.Call{Block: blk, Background: true})
+			res := inv.Start(testscript.Call{Block: blk}, "")
 			if res.Err == nil {
 				return nil, errors.New("want the background block rejected")
 			}
@@ -127,12 +127,12 @@ func TestBlockDirectInvocationCannotBeBackground(t *testing.T) {
 			return nil, nil
 		}))
 
-	// The same rejection on the Scope.Invoke path.
+	// The same rejection when the execution is governed by a selected scope.
 	mustRegister(t, h, "bgscoped", testscript.Command(
 		testscript.CmdUsage{Summary: "invoke the block directly in the background through a scope", Block: "<action...>"},
 		func(inv *testscript.Invocation) (testscript.Task, error) {
 			return nil, inv.InScope(func(s *testscript.Scope) error {
-				res := s.Invoke(testscript.Call{Block: inv.Block(), Background: true})
+				res := inv.Start(testscript.Call{Scope: s, Block: inv.Block()}, "")
 				if res.Err == nil {
 					return errors.New("want the background block rejected")
 				}
@@ -247,7 +247,7 @@ func TestBlockDynamicResolution(t *testing.T) {
 						if err := inner.Bind("act", shadow); err != nil {
 							return err
 						}
-						return inner.Invoke(testscript.Call{Block: inv.Block()}).Err
+						return inv.Invoke(testscript.Call{Scope: inner, Block: inv.Block()}).Err
 					}); err != nil {
 						return err
 					}
@@ -336,7 +336,7 @@ func TestBlockBackgroundOwnership(t *testing.T) {
 				}); err != nil {
 					return err
 				}
-				return inv.Invoke(testscript.Call{Block: inv.Block()}).Err
+				return inv.Invoke(testscript.Call{Scope: s, Block: inv.Block()}).Err
 			})
 		}))
 
@@ -371,7 +371,7 @@ func TestBlockCaptureAndControl(t *testing.T) {
 	mustRegister(t, h, "stoppy", testscript.Command(
 		testscript.CmdUsage{Summary: "run the block and propagate its outcome", Block: "<action...>"},
 		func(inv *testscript.Invocation) (testscript.Task, error) {
-			return nil, inv.Invoke(testscript.Call{Block: inv.Block()}).Err
+			return nil, inv.InvokeBlock().Err
 		}))
 
 	out := h.run(t, "capture do\nemitter\nend\nstoppy do\nstop\nnote unreachable\nend\nnote unreachable\n")
@@ -382,6 +382,54 @@ func TestBlockCaptureAndControl(t *testing.T) {
 	// ended cleanly at the stop, before the unreachable statements.
 	if strings.Contains(out, "unreachable") {
 		t.Errorf("transcript = %q; want execution to stop inside the block", out)
+	}
+}
+
+// TestCaptureParityAcrossEntryPoints pins that capture finalization is
+// uniform across execution boundaries: a block executed through a selected
+// scope returns its captured output in the Result exactly like a direct
+// invocation, and the capture is closed when the invocation returns.
+//
+// This pins the contract the unified invocation pipeline established; before
+// it, the scope-selected path dropped both finalization steps.
+func TestCaptureParityAcrossEntryPoints(t *testing.T) {
+	h := newHarness(t, context.Background(), nil, nil)
+	mustRegister(t, h, "emitter", testscript.Command(
+		testscript.CmdUsage{Summary: "emit output"},
+		func(inv *testscript.Invocation) (testscript.Task, error) {
+			return func(context.Context) (string, string, error) {
+				return "emitted\n", "", nil
+			}, nil
+		}))
+	var invRes, scopeRes testscript.Result
+	mustRegister(t, h, "captureviainvoke", testscript.Command(
+		testscript.CmdUsage{Summary: "capture the block through Invocation.Invoke", Block: "<action...>"},
+		func(inv *testscript.Invocation) (testscript.Task, error) {
+			invRes = inv.Invoke(testscript.Call{Block: inv.Block(), CaptureOutput: true})
+			return nil, invRes.Err
+		}))
+	mustRegister(t, h, "captureviasscope", testscript.Command(
+		testscript.CmdUsage{Summary: "capture the block through a selected scope", Block: "<action...>"},
+		func(inv *testscript.Invocation) (testscript.Task, error) {
+			return nil, inv.InScope(func(s *testscript.Scope) error {
+				scopeRes = inv.Invoke(testscript.Call{Scope: s, Block: inv.Block(), CaptureOutput: true})
+				return scopeRes.Err
+			})
+		}))
+
+	h.run(t, "captureviainvoke do\nemitter\nend\ncaptureviasscope do\nemitter\nend\n")
+
+	if invRes.Err != nil {
+		t.Fatalf("Invocation.Invoke: %v", invRes.Err)
+	}
+	if want := "emitted\n"; invRes.Stdout != want {
+		t.Errorf("Invocation.Invoke Stdout = %q; want %q", invRes.Stdout, want)
+	}
+	if scopeRes.Err != nil {
+		t.Fatalf("scope-selected invoke: %v", scopeRes.Err)
+	}
+	if want := "emitted\n"; scopeRes.Stdout != want {
+		t.Errorf("scope-selected invoke Stdout = %q; want %q", scopeRes.Stdout, want)
 	}
 }
 
@@ -398,7 +446,7 @@ func TestConcurrentBlockExecutions(t *testing.T) {
 		testscript.CmdUsage{Summary: "execute the block three times", Block: "<action...>"},
 		func(inv *testscript.Invocation) (testscript.Task, error) {
 			for range 3 {
-				if err := inv.Invoke(testscript.Call{Block: inv.Block()}).Err; err != nil {
+				if err := inv.InvokeBlock().Err; err != nil {
 					return nil, err
 				}
 			}

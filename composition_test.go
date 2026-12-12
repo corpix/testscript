@@ -25,23 +25,20 @@ func TestCompositionScopedExecution(t *testing.T) {
 	mustRegister(t, h, "with", testscript.Command(
 		testscript.CmdUsage{Summary: "run the block with a resource bound", Args: "name", Block: "<action...>"},
 		func(inv *testscript.Invocation) (testscript.Task, error) {
-			return nil, inv.InScope(func(s *testscript.Scope) error {
+			return nil, inv.InvokeScopedBlock(func(s *testscript.Scope) error {
 				if err := s.OnCleanup(func(context.Context) error {
 					h.appendLog("release " + inv.Args[0])
 					return nil
 				}); err != nil {
 					return err
 				}
-				if err := s.Bind("inspect", testscript.Command(
+				return s.Bind("inspect", testscript.Command(
 					testscript.CmdUsage{Summary: "inspect the resource"},
 					func(inv *testscript.Invocation) (testscript.Task, error) {
 						h.appendLog("inspect:" + inv.Args[0])
 						return nil, nil
-					})); err != nil {
-					return err
-				}
-				return s.Invoke(testscript.Call{Block: inv.Block()}).Err
-			})
+					}))
+			}).Err
 		}))
 
 	// The binding and the resource are scoped: a later inspect does not
@@ -120,7 +117,7 @@ func TestCompositionResultSupervision(t *testing.T) {
 					return nil, err
 				}
 				for attempt := 0; ; attempt++ {
-					res := inv.Invoke(testscript.Call{Block: inv.Block()})
+					res := inv.InvokeBlock()
 					if res.Err == nil {
 						return nil, nil
 					}
@@ -195,7 +192,7 @@ func TestCompositionCleanupOnPanic(t *testing.T) {
 							bodyErr = fmt.Errorf("body panicked: %v", r)
 						}
 					}()
-					bodyErr = inv.Invoke(testscript.Call{Block: inv.Block()}).Err
+					bodyErr = inv.InvokeBlock().Err
 				}()
 				return bodyErr
 			})
@@ -240,7 +237,7 @@ func TestCompositionBackgroundOwnership(t *testing.T) {
 				}); err != nil {
 					return err
 				}
-				return inv.Invoke(testscript.Call{Block: inv.Block()}).Err
+				return inv.Invoke(testscript.Call{Scope: s, Block: inv.Block()}).Err
 			})
 		}))
 	mustRegister(t, h, "bounded", testscript.Command(

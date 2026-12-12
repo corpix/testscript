@@ -21,9 +21,9 @@ import (
 // function with a fresh child scope and disposes it when the function
 // returns, on every path including panics. A scope is not an execution
 // context and an invocation is not a scope: deriving a context never creates
-// one, and a nested [Invocation.Invoke] never creates one; a scope exists
-// only where the extension opens one and dispatches through it with
-// [Scope.Invoke].
+// one, and a nested invocation never creates one; a scope exists only where
+// the extension opens one, and nested executions govern themselves by it
+// through [Call.Scope].
 //
 // Resolution walks the scope chain from the innermost scope to its parents
 // and falls back to the engine-level registry, so a binding in a scope
@@ -44,7 +44,6 @@ type Scope struct {
 
 	cmds   map[string]Cmd
 	values map[any]any
-	sink   *outputSink
 
 	// lineage carries the scope's cancellation ancestry: derived from the
 	// parent scope's lineage — the root's from the state's base context —
@@ -56,11 +55,6 @@ type Scope struct {
 	// the opening invocation's context: operations deliberately outlive it.
 	lineage       context.Context
 	cancelLineage context.CancelFunc
-
-	// origin is the invocation that opened the scope. It is used only to
-	// account background intent delegated through [Scope.Invoke]: the
-	// operations themselves are owned by this scope.
-	origin *Invocation
 
 	cleanups []func(context.Context) error
 
@@ -104,9 +98,7 @@ func (inv *Invocation) InScope(fn func(*Scope) error) (err error) {
 		engine: inv.engine,
 		state:  inv.State,
 		parent: inv.scope,
-		origin: inv,
 		ctx:    inv.Context(),
-		sink:   inv.sink,
 		file:   inv.stmt.file,
 		line:   inv.stmt.line,
 	}
@@ -394,61 +386,17 @@ func (s *Scope) Value(key any) (any, bool) {
 	return nil, false
 }
 
-// Invoke runs the command named in call as a nested invocation governed by
-// the scope: resolution walks this scope and its parents before the
-// engine-level registry. Everything else behaves like [Invocation.Invoke];
-// a nested invocation never creates a scope of its own.
-//
-// A background call through the scope produces an operation owned by the
-// scope: the operation is canceled and reported when the scope is disposed.
-// A wrapper that wants the operation to outlive its statement dispatches it
-// through the enclosing scope instead; a wrapper that collects the operation
-// inside the scope may delegate the statement's background intent here.
-func (s *Scope) Invoke(call Call) Result {
-	if err := s.live(); err != nil {
-		return Result{Err: internal(err)}
+// usableBy reports whether the scope may govern a nested execution dispatched
+// by an invocation of the given state: the scope must belong to that execution
+// state — a handle from another script's scope chain is rejected — and it must
+// be live. Selection is not restricted to descendants of the invoking
+// invocation's scope: ownership and visibility follow the scope itself, while
+// context and capture remain the invocation's.
+func (s *Scope) usableBy(state *State) error {
+	if s.state != state {
+		return errors.New("scope belongs to a different execution state")
 	}
-	if s.origin.undeclaredBackgroundForward(call) {
-		return Result{Err: internal(errors.New("command does not declare background delegation"))}
-	}
-	f, err := newFrame(call, s.ctx, s, s.sink)
-	if err != nil {
-		return Result{Err: err}
-	}
-	if err := checkBlockCall(call); err != nil {
-		if f.cancel != nil {
-			f.cancel()
-		}
-		return Result{Err: err}
-	}
-	// The opening statement's pending operation travels with nested
-	// invocations: a background call made inside the scope continues it
-	// and marks the opening invocation as having participated in
-	// background initiation. A forward whose operation was already
-	// started would begin a second one: rejected before anything runs.
-	if s.origin != nil {
-		if s.origin.backgroundIntentSatisfied(call) {
-			if f.cancel != nil {
-				f.cancel()
-			}
-			return Result{Err: internal(errors.New("the background intent has already been satisfied"))}
-		}
-		f.operation = s.origin.operation
-		f.delegated = call.Background
-		if call.Background {
-			s.origin.forwardedBackground = true
-		}
-	}
-	st := &stmt{
-		file:       s.file,
-		line:       s.line,
-		name:       call.Name,
-		args:       call.Args,
-		background: call.Background,
-		opName:     call.OperationName,
-		body:       call.Block,
-	}
-	return s.engine.dispatch(s.state, st, f)
+	return s.live()
 }
 
 // reserve creates an operation for a background statement: the name is
@@ -515,15 +463,6 @@ func (s *Scope) reserve(name string, want expectedStatus, inv *Invocation) (*Ope
 		})
 	}
 	return op, nil
-}
-
-// checkBlockCall rejects a direct block invocation that carries background
-// intent: block execution is synchronous under the supervising handler.
-func checkBlockCall(call Call) error {
-	if call.Block != nil && call.Name == "" && (call.Background || call.OperationName != "") {
-		return internal(errors.New("a block invocation cannot run in the background"))
-	}
-	return nil
 }
 
 // detach removes this scope from its parent's closing list.

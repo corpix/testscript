@@ -40,18 +40,15 @@ func TestDownstreamComposedScenario(t *testing.T) {
 	register("with", testscript.Command(
 		testscript.CmdUsage{Summary: "acquire a resource for the block", Args: "name", Block: "<action...>"},
 		func(inv *testscript.Invocation) (testscript.Task, error) {
-			return nil, inv.InScope(func(s *testscript.Scope) error {
+			return nil, inv.InvokeScopedBlock(func(s *testscript.Scope) error {
 				if err := s.SetValue("resource", inv.Args[0]); err != nil {
 					return err
 				}
-				if err := s.OnCleanup(func(context.Context) error {
+				return s.OnCleanup(func(context.Context) error {
 					h.appendLog("release " + inv.Args[0])
 					return nil
-				}); err != nil {
-					return err
-				}
-				return s.Invoke(testscript.Call{Block: inv.Block()}).Err
-			})
+				})
+			}).Err
 		}))
 	register("use", testscript.Command(
 		testscript.CmdUsage{Summary: "use the scoped resource"},
@@ -71,7 +68,7 @@ func TestDownstreamComposedScenario(t *testing.T) {
 			// execution stays on it for the whole body.
 			runtime.LockOSThread()
 			defer runtime.UnlockOSThread()
-			return nil, inv.Invoke(testscript.Call{Block: inv.Block()}).Err
+			return nil, inv.InvokeBlock().Err
 		}))
 	register("timeout", testscript.Command(
 		testscript.CmdUsage{Summary: "run the block under a deadline", Args: "duration", Block: "<action...>"},
@@ -117,7 +114,7 @@ func TestDownstreamComposedScenario(t *testing.T) {
 				return nil, err
 			}
 			for attempt := 0; ; attempt++ {
-				res := inv.Invoke(testscript.Call{Block: inv.Block()})
+				res := inv.InvokeBlock()
 				if res.Err == nil {
 					return nil, nil
 				}
@@ -188,7 +185,7 @@ func TestDownstreamAffinity(t *testing.T) {
 			defer runtime.UnlockOSThread()
 			// The pin is active for the whole body: signal after it returns.
 			defer close(inside)
-			return nil, inv.Invoke(testscript.Call{Block: inv.Block()}).Err
+			return nil, inv.InvokeBlock().Err
 		}))
 	mustRegister(t, h, "act", testscript.Command(
 		testscript.CmdUsage{Summary: "run inside the pinned body"},
@@ -218,19 +215,16 @@ func TestDownstreamSession(t *testing.T) {
 		mustRegister(t, h, "connect", testscript.Command(
 			testscript.CmdUsage{Summary: "open a session for the block", Block: "<action...>"},
 			func(inv *testscript.Invocation) (testscript.Task, error) {
-				return nil, inv.InScope(func(s *testscript.Scope) error {
+				return nil, inv.InvokeScopedBlock(func(s *testscript.Scope) error {
 					if err := s.SetValue("conn", "db1"); err != nil {
 						return err
 					}
 					h.appendLog("open")
-					if err := s.OnCleanup(func(context.Context) error {
+					return s.OnCleanup(func(context.Context) error {
 						h.appendLog("close")
 						return nil
-					}); err != nil {
-						return err
-					}
-					return s.Invoke(testscript.Call{Block: inv.Block()}).Err
-				})
+					})
+				}).Err
 			}))
 		mustRegister(t, h, "query", testscript.Command(
 			testscript.CmdUsage{Summary: "run a query on the session", Args: "what"},

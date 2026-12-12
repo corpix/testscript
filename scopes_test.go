@@ -34,7 +34,7 @@ func (m *scopedCmd) Run(inv *testscript.Invocation) (testscript.Task, error) {
 		if err := s.Bind(inv.Args[0], m.inner); err != nil {
 			return err
 		}
-		return s.Invoke(testscript.Call{Name: inv.Args[1], Args: inv.Raw[2:]}).Err
+		return inv.Invoke(testscript.Call{Scope: s, Name: inv.Args[1], Args: inv.Raw[2:]}).Err
 	})
 }
 
@@ -94,14 +94,14 @@ func TestScopeValues(t *testing.T) {
 				// run the rest inside a nested scope: it reads the value
 				// through its parent. The whole raw argument list names the
 				// nested command and its arguments.
-				return s.Invoke(testscript.Call{Name: "nested", Args: inv.Raw}).Err
+				return inv.Invoke(testscript.Call{Scope: s, Name: "nested", Args: inv.Raw}).Err
 			})
 		}))
 	mustRegister(t, h, "nested", testscript.Command(
 		testscript.CmdUsage{Summary: "run the named command in a nested scope"},
 		func(inv *testscript.Invocation) (testscript.Task, error) {
 			return nil, inv.InScope(func(s *testscript.Scope) error {
-				return s.Invoke(testscript.Call{Name: inv.Args[0], Args: inv.Raw[1:]}).Err
+				return inv.Invoke(testscript.Call{Scope: s, Name: inv.Args[0], Args: inv.Raw[1:]}).Err
 			})
 		}))
 	mustRegister(t, h, "use", testscript.Command(
@@ -132,7 +132,15 @@ func TestDisposedScopeIsInert(t *testing.T) {
 				return nil
 			})
 		}))
-	h.run(t, "keep\n")
+	var invokeErr error
+	mustRegister(t, h, "invokekept", testscript.Command(
+		testscript.CmdUsage{Summary: "execute a command governed by the retained scope"},
+		func(inv *testscript.Invocation) (testscript.Task, error) {
+			// The outcome is asserted below; the script continues either way.
+			invokeErr = inv.Invoke(testscript.Call{Scope: kept, Name: "describe"}).Err
+			return nil, nil
+		}))
+	h.run(t, "keep\ninvokekept\n")
 
 	if err := kept.Bind("describe", recorder(h, "late")); err == nil {
 		t.Error("Bind on a disposed scope succeeded")
@@ -140,8 +148,8 @@ func TestDisposedScopeIsInert(t *testing.T) {
 	if err := kept.SetValue("k", "v"); err == nil {
 		t.Error("SetValue on a disposed scope succeeded")
 	}
-	if res := kept.Invoke(testscript.Call{Name: "describe"}); res.Err == nil {
-		t.Error("Invoke on a disposed scope succeeded")
+	if invokeErr == nil {
+		t.Error("execution governed by a disposed scope succeeded")
 	}
 	if names := kept.Names(); names != nil {
 		t.Errorf("Names on a disposed scope = %q; want nil", names)
