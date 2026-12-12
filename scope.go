@@ -39,9 +39,6 @@ type Scope struct {
 	parent *Scope
 	ctx    context.Context
 
-	file string
-	line int
-
 	cmds   map[string]Cmd
 	values map[any]any
 
@@ -99,8 +96,6 @@ func (inv *Invocation) InScope(fn func(*Scope) error) (err error) {
 		state:  inv.State,
 		parent: inv.scope,
 		ctx:    inv.Context(),
-		file:   inv.stmt.file,
-		line:   inv.stmt.line,
 	}
 	if s.parent != nil {
 		// A child scope whose disposal fails stays in its parent's closing

@@ -388,7 +388,10 @@ func TestBlockCaptureAndControl(t *testing.T) {
 // TestCaptureParityAcrossEntryPoints pins that capture finalization is
 // uniform across execution boundaries: a block executed through a selected
 // scope returns its captured output in the Result exactly like a direct
-// invocation, and the capture is closed when the invocation returns.
+// invocation, the captures keep the output out of the state's buffers and
+// transcript, and output after them routes to the state (a capture left open
+// past its invocation would strand later output; its closure on panic paths
+// is pinned by TestCaptureClosedOnPanic).
 //
 // This pins the contract the unified invocation pipeline established; before
 // it, the scope-selected path dropped both finalization steps.
@@ -417,7 +420,7 @@ func TestCaptureParityAcrossEntryPoints(t *testing.T) {
 			})
 		}))
 
-	h.run(t, "captureviainvoke do\nemitter\nend\ncaptureviasscope do\nemitter\nend\nemitter\n")
+	out := h.run(t, "captureviainvoke do\nemitter\nend\ncaptureviasscope do\nemitter\nend\n")
 
 	if invRes.Err != nil {
 		t.Fatalf("Invocation.Invoke: %v", invRes.Err)
@@ -431,11 +434,20 @@ func TestCaptureParityAcrossEntryPoints(t *testing.T) {
 	if want := "emitted\n"; scopeRes.Stdout != want {
 		t.Errorf("scope-selected invoke Stdout = %q; want %q", scopeRes.Stdout, want)
 	}
-	// The captures kept the output out of the state's buffers, and the
-	// final uncaptured emission routes to the state: the captures were
-	// closed when their invocations returned, not left swallowing output.
-	if got := h.state.Stdout(); got != "emitted\n" {
-		t.Errorf("stdout buffer = %q; want only the post-capture emission", got)
+	// The captures held the output: the state's buffers stay empty, and no
+	// captured section routed its output to the transcript.
+	if got := h.state.Stdout(); got != "" {
+		t.Errorf("stdout buffer = %q; want it untouched by the captured output", got)
+	}
+	if strings.Contains(out, "[stdout]") {
+		t.Errorf("transcript = %q; want no captured output routed to the log", out)
+	}
+
+	// After the captured invocations returned, an uncaptured emission
+	// routes to the state again.
+	h.run(t, "emitter\n")
+	if want := "emitted\n"; h.state.Stdout() != want {
+		t.Errorf("stdout buffer = %q; want the post-capture emission", h.state.Stdout())
 	}
 }
 

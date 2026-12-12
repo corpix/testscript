@@ -274,7 +274,7 @@ func (inv *Invocation) Forward(call Call) Result {
 // InvokeBlock executes the invocation's own block once. It is equivalent to
 // invoking Call{Block: inv.Block()} — the block runs under the invocation's
 // context, scope, and capture state — with the block's presence checked
-// explicitly. A command without a block is an engine-classified error.
+// explicitly: a command without a block is a usage error ([ErrUsage]).
 //
 // Blocks are immutable and may be executed any number of times: repetition
 // and retry modifiers call InvokeBlock in loops and guards. Output policy and
@@ -464,6 +464,11 @@ func newFrame(call Call, parentCtx context.Context, scope *Scope, inherited *out
 	if call.Derive != nil {
 		f.ctx, f.cancel = call.Derive(parentCtx)
 		if f.ctx == nil || f.cancel == nil {
+			if f.cancel != nil {
+				// The derivation handed over a cancel for a context the
+				// engine will not use: release it rather than leak it.
+				f.cancel()
+			}
 			return nil, internal(errors.New("Derive must return a context and a cancel function"))
 		}
 	}

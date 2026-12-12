@@ -9,6 +9,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"strconv"
 	"strings"
 	"testing"
@@ -179,20 +180,19 @@ func TestPreparationDuringPendingReservation(t *testing.T) {
 // TestForwardIntoAnotherScope pins the ownership split across a scope
 // selection: resolution follows the selected scope — the forwarded target
 // resolves to a binding that exists only there — while the forwarded
-// reservation keeps its original owner. The operation outlives the selected
-// scope's disposal and its statement, is left uncollected, and is reported
-// by the state's teardown.
+// reservation keeps its original owner. After the selected scope's disposal
+// the operation is still running, and left uncollected it is reported by the
+// state's teardown.
 func TestForwardIntoAnotherScope(t *testing.T) {
 	h := newOperationHarness(t)
-	var reported string
 	mustRegister(t, h, "shortlived", testscript.Command(
 		testscript.CmdUsage{Summary: "open a scope and delegate through it", Delegates: true},
 		func(inv *testscript.Invocation) (testscript.Task, error) {
-			return nil, inv.InScope(func(s *testscript.Scope) error {
+			err := inv.InScope(func(s *testscript.Scope) error {
 				// The target is bound only in the selected scope: if the
 				// forward resolved anywhere else, it would fail as unknown.
-				if err := s.Bind("worker", testscript.Command(
-					testscript.CmdUsage{Summary: "record the selected scope", Async: true},
+				if err := s.Bind("scopedworker", testscript.Command(
+					testscript.CmdUsage{Summary: "run in the selected scope", Async: true},
 					func(inv *testscript.Invocation) (testscript.Task, error) {
 						return func(ctx context.Context) (string, string, error) {
 							<-ctx.Done()
@@ -201,23 +201,24 @@ func TestForwardIntoAnotherScope(t *testing.T) {
 					})); err != nil {
 					return err
 				}
-				if err := inv.Forward(testscript.Call{Scope: s, Name: "worker"}).Err; err != nil {
-					return err
-				}
-				// The selected scope is disposed; the forwarded operation is
-				// not owned by it and stays running.
-				op, ok := inv.Operation(inv.OperationName)
-				if !ok {
-					return errors.New("the forwarded reservation went missing")
-				}
-				select {
-				case <-op.Done():
-					return errors.New("the selected scope's disposal canceled the forwarded operation")
-				default:
-				}
-				h.appendLog("survived scope")
-				return nil
+				return inv.Forward(testscript.Call{Scope: s, Name: "scopedworker"}).Err
 			})
+			if err != nil {
+				return nil, err
+			}
+			// The selected scope is disposed now; the forwarded operation is
+			// not owned by it and stays running.
+			op, ok := inv.Operation(inv.OperationName)
+			if !ok {
+				return nil, errors.New("the forwarded reservation went missing")
+			}
+			select {
+			case <-op.Done():
+				return nil, errors.New("the selected scope's disposal canceled the forwarded operation")
+			default:
+			}
+			h.appendLog("survived scope")
+			return nil, nil
 		}))
 
 	h.run(t, "shortlived &op\nprobe op\n")
@@ -232,9 +233,8 @@ func TestForwardIntoAnotherScope(t *testing.T) {
 	if err := h.state.CloseAndWait(&log); err == nil || !strings.Contains(err.Error(), `"op"`) {
 		t.Fatalf("close = %v; want the forwarded operation reported", err)
 	}
-	reported = log.String()
-	if !strings.Contains(reported, "background op completed") {
-		t.Errorf("teardown log = %q; want the operation's completion report", reported)
+	if !strings.Contains(log.String(), "background op completed") {
+		t.Errorf("teardown log = %q; want the operation's completion report", log.String())
 	}
 }
 
@@ -257,25 +257,33 @@ func TestStartIntoSelectedScopeIsOwnedByIt(t *testing.T) {
 	}
 }
 
-// scopeKey marks the derivation a nested invocation carries into a scope
-// selected by Call.Scope.
+// scopeKey marks the context value carried by the scope's opening context in
+// TestScopeSelectionInheritsContext.
 type scopeKey struct{}
 
 // TestScopeSelectionInheritsContext pins that context remains an invocation
-// concern under a scope selection. The scope is opened by one command under
-// the state's base context; a deeper invocation carries its own derivation
-// and dispatches into that scope: the target must observe the invoking
-// invocation's derived context, not the scope's opening context — with the
-// derivation removed, the same dispatch sees no value.
+// concern under a scope selection. The scope's opening context carries one
+// value for the key; an intermediate invocation derives a different value for
+// the same key and dispatches into the scope: the target must observe the
+// invoking invocation's derived value, not the scope's. With the intermediate
+// derivation clearing the key, the target observes no value at all — a scope
+// selection adds no context of its own.
 func TestScopeSelectionInheritsContext(t *testing.T) {
-	newH := func(t *testing.T, derive bool) (*harness, string) {
+	newH := func(t *testing.T, intermediateValue string) (*harness, string) {
 		h := newHarness(t, context.Background(), nil, nil)
 		var selected *testscript.Scope
-		want := "ctx=\"derived\""
-		if !derive {
-			want = "ctx=\"\""
-		}
 		mustRegister(t, h, "opener", testscript.Command(
+			testscript.CmdUsage{Summary: "derive the scope's opening context and open the scope", Block: "<action...>"},
+			func(inv *testscript.Invocation) (testscript.Task, error) {
+				return nil, inv.Invoke(testscript.Call{
+					Name:  "scopedsetup",
+					Block: inv.Block(),
+					Derive: func(p context.Context) (context.Context, context.CancelFunc) {
+						return context.WithValue(p, scopeKey{}, "scope"), func() {}
+					},
+				}).Err
+			}))
+		mustRegister(t, h, "scopedsetup", testscript.Command(
 			testscript.CmdUsage{Summary: "open the scope and run the dispatcher in it", Block: "<action...>"},
 			func(inv *testscript.Invocation) (testscript.Task, error) {
 				return nil, inv.InScope(func(s *testscript.Scope) error {
@@ -284,35 +292,40 @@ func TestScopeSelectionInheritsContext(t *testing.T) {
 				})
 			}))
 		mustRegister(t, h, "dispatcher", testscript.Command(
-			testscript.CmdUsage{Summary: "derive a context, then dispatch into the scope", Delegates: true},
+			testscript.CmdUsage{Summary: "derive the invocation context, then dispatch into the scope", Delegates: true},
 			func(inv *testscript.Invocation) (testscript.Task, error) {
-				call := testscript.Call{Scope: selected, Name: "probe"}
-				if derive {
-					call.Derive = func(p context.Context) (context.Context, context.CancelFunc) {
-						return context.WithValue(p, scopeKey{}, "derived"), func() {}
-					}
-				}
-				return nil, inv.Forward(call).Err
+				return nil, inv.Invoke(testscript.Call{
+					Name: "forwarder",
+					Derive: func(p context.Context) (context.Context, context.CancelFunc) {
+						return context.WithValue(p, scopeKey{}, intermediateValue), func() {}
+					},
+				}).Err
+			}))
+		mustRegister(t, h, "forwarder", testscript.Command(
+			testscript.CmdUsage{Summary: "dispatch into the scope without a derivation", Delegates: true},
+			func(inv *testscript.Invocation) (testscript.Task, error) {
+				return nil, inv.Forward(testscript.Call{Scope: selected, Name: "probe"}).Err
 			}))
 		mustRegister(t, h, "probe", testscript.Command(
 			testscript.CmdUsage{Summary: "report the invocation context"},
 			func(inv *testscript.Invocation) (testscript.Task, error) {
-				v, _ := inv.Context().Value(scopeKey{}).(string)
-				h.appendLog("ctx=" + strconv.Quote(v))
+				h.appendLog("ctx=" + strconv.Quote(fmt.Sprint(inv.Context().Value(scopeKey{}))))
 				return nil, nil
 			}))
-		return h, want
+		// The observed value is the intermediate invocation's derivation.
+		return h, "ctx=" + strconv.Quote(intermediateValue)
 	}
 
-	h, want := newH(t, true)
+	// The dispatch observes the invoking invocation's derivation.
+	h, want := newH(t, "invoker")
 	h.run(t, "opener do\ndispatcher\nend\n")
 	if len(h.log) != 1 || h.log[0] != want {
 		t.Errorf("log = %q; want %q: the dispatch must run under the invoking invocation's context", h.log, want)
 	}
 
-	// Without the derivation the dispatch observes the absence: the value
-	// comes from the invocation, never from the scope's opening context.
-	h, want = newH(t, false)
+	// With the intermediate derivation clearing the key, the dispatch
+	// observes no value: the scope's opening context is not consulted.
+	h, want = newH(t, "")
 	h.run(t, "opener do\ndispatcher\nend\n")
 	if len(h.log) != 1 || h.log[0] != want {
 		t.Errorf("log = %q; want %q: a scope selection adds no context of its own", h.log, want)
@@ -320,8 +333,8 @@ func TestScopeSelectionInheritsContext(t *testing.T) {
 }
 
 // TestInvokeBlockWithoutBlock pins the block helpers' presence validation:
-// executing a command's own block without a block is an engine-classified
-// error, not an obscure resolution failure.
+// executing a command's own block without a block is a usage error, not an
+// obscure resolution failure.
 func TestInvokeBlockWithoutBlock(t *testing.T) {
 	h := newHarness(t, context.Background(), nil, nil)
 	mustRegister(t, h, "blockless", testscript.Command(
@@ -330,6 +343,9 @@ func TestInvokeBlockWithoutBlock(t *testing.T) {
 			res := inv.InvokeBlock()
 			if res.Err == nil {
 				return nil, errors.New("want the missing block rejected")
+			}
+			if !errors.Is(res.Err, testscript.ErrUsage) {
+				return nil, fmt.Errorf("res.Err = %v; want a usage error", res.Err)
 			}
 			h.appendLog("rejected: " + res.Err.Error())
 			return nil, nil
@@ -340,6 +356,9 @@ func TestInvokeBlockWithoutBlock(t *testing.T) {
 			res := inv.InvokeScopedBlock(func(*testscript.Scope) error { return nil })
 			if res.Err == nil {
 				return nil, errors.New("want the missing block rejected")
+			}
+			if !errors.Is(res.Err, testscript.ErrUsage) {
+				return nil, fmt.Errorf("res.Err = %v; want a usage error", res.Err)
 			}
 			h.appendLog("rejected: " + res.Err.Error())
 			return nil, nil
