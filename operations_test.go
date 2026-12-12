@@ -1631,56 +1631,80 @@ func TestFailedForwardKeepsTheReservation(t *testing.T) {
 	}
 }
 
-// TestDelegationContractMatrix pins what the declared capabilities permit:
-// forwarding requires Delegates, starting a task in the background requires
-// Async, and a Delegates command may do nothing in the foreground.
-func TestDelegationContractMatrix(t *testing.T) {
-	worker := testscript.Command(
-		testscript.CmdUsage{Summary: "run in the background until canceled"}, testscript.Both(func(inv *testscript.Invocation) (testscript.Task, error) {
-			return func(ctx context.Context) (string, string, error) {
-				<-ctx.Done()
-				return "", "", ctx.Err()
-			}, nil
-		}))
-	failing := testscript.Command(
-		testscript.CmdUsage{Summary: "fail inside Run"}, testscript.Both(func(*testscript.Invocation) (testscript.Task, error) {
-			return nil, errors.New("no work")
-		}))
-	ownTask := func(ctx context.Context) (string, string, error) { return "", "", ctx.Err() }
-
-	// Async without Delegates: a background forward is rejected.
+// TestExecutionModeMatrix pins what the structural handlers permit: a
+// command without a Background handler cannot serve a background statement
+// and vice versa — usage-classified, before the handler runs — a background
+// handler answering without a task must satisfy the reservation or the
+// intent is reported as discarded, and returning a task needs no
+// declaration.
+func TestExecutionModeMatrix(t *testing.T) {
+	// A command without a Background handler cannot serve a background
+	// statement: nothing in the handler has executed.
 	h := newOperationHarness(t)
-	mustRegister(t, h, "worker", worker)
-	mustRegister(t, h, "asyncforward", testscript.Command(
-		testscript.CmdUsage{Summary: "forward without declaring it"}, testscript.Both(func(inv *testscript.Invocation) (testscript.Task, error) {
-			return nil, inv.Forward(testscript.Call{Name: "worker"}).Err
-		})))
-	err := h.runErr(t, "asyncforward &op\n")
-	if !strings.Contains(err.Error(), "does not declare background delegation") {
-		t.Fatalf("error = %v; want the undeclared forward rejected", err)
+	mustRegister(t, h, "fgonly", testscript.Command(
+		testscript.CmdUsage{Summary: "foreground only"},
+		testscript.Handlers{Foreground: testscript.Inline(func(inv *testscript.Invocation) error {
+			h.appendLog("fg ran")
+			return nil
+		})}))
+	err := h.runErr(t, "fgonly &op\n")
+	if !errors.Is(err, testscript.ErrUsage) || !strings.Contains(err.Error(), "command cannot be run in background") {
+		t.Fatalf("error = %v; want the foreground-only command rejected in the background", err)
+	}
+	if slices.Contains(h.log, "fg ran") {
+		t.Errorf("log = %q; want the handler not to run", h.log)
 	}
 
-	// Delegates without Async: a background task of its own is rejected.
+	// A command without a Foreground handler cannot serve a foreground
+	// statement.
 	h = newOperationHarness(t)
-	mustRegister(t, h, "failing", failing)
-	mustRegister(t, h, "delegatesown", testscript.Command(
-		testscript.CmdUsage{Summary: "forward, then start its own task"}, testscript.Both(func(inv *testscript.Invocation) (testscript.Task, error) {
-			res := inv.Forward(testscript.Call{Name: "failing"})
-			if res.Err == nil {
-				return nil, res.Err
+	mustRegister(t, h, "bgonly", testscript.Command(
+		testscript.CmdUsage{Summary: "background only"},
+		testscript.Handlers{Background: func(inv *testscript.Invocation) (testscript.Task, error) {
+			return func(ctx context.Context) (string, string, error) { return "", "", nil }, nil
+		}}))
+	err = h.runErr(t, "bgonly\n")
+	if !errors.Is(err, testscript.ErrUsage) || !strings.Contains(err.Error(), "command cannot be run in foreground") {
+		t.Fatalf("error = %v; want the background-only command rejected in the foreground", err)
+	}
+
+	// A background handler answering without a task must satisfy the
+	// reservation: a silent handler reports the intent as discarded.
+	h = newOperationHarness(t)
+	mustRegister(t, h, "silent", testscript.Command(
+		testscript.CmdUsage{Summary: "answer without a task"},
+		testscript.Handlers{Background: testscript.Inline(func(inv *testscript.Invocation) error { return nil })}))
+	err = h.runErr(t, "silent &op\n")
+	if !strings.Contains(err.Error(), "the command discarded the background intent") {
+		t.Fatalf("error = %v; want the silent background handler reported", err)
+	}
+
+	// A command serving both modes answers inline in the foreground and
+	// initiates the reserved operation in the background.
+	h = newOperationHarness(t)
+	mustRegister(t, h, "wait", testscript.Wait())
+	mustRegister(t, h, "dual", testscript.Command(
+		testscript.CmdUsage{Summary: "answer inline or initiate"},
+		testscript.Both(func(inv *testscript.Invocation) (testscript.Task, error) {
+			if inv.Background {
+				return func(ctx context.Context) (string, string, error) {
+					<-ctx.Done()
+					return "", "", ctx.Err()
+				}, nil
 			}
-			return ownTask, nil
+			return testscript.Inline(func(inv *testscript.Invocation) error {
+				h.appendLog("inline ran")
+				return nil
+			})(inv)
 		})))
-	err = h.runErr(t, "delegatesown &op\n")
-	if !strings.Contains(err.Error(), "command cannot be run in background") {
-		t.Fatalf("error = %v; want the undeclared own task rejected", err)
+	h.run(t, "dual\n")
+	if want := []string{"inline ran"}; strings.Join(h.log, "|") != strings.Join(want, "|") {
+		t.Errorf("log = %q; want %q", h.log, want)
 	}
-
-	// A pure modifier may do nothing in the foreground: it is silent.
-	h = newOperationHarness(t)
-	mustRegister(t, h, "noop", testscript.Command(
-		testscript.CmdUsage{Summary: "do nothing in the foreground"}, testscript.Both(func(*testscript.Invocation) (testscript.Task, error) { return nil, nil })))
-	h.run(t, "noop\nprobe nothing\n")
+	h.run(t, "dual &x\nprobe x\ncancel *x\nwait *x\n")
+	if want := []string{"inline ran", "running x"}; strings.Join(h.log, "|") != strings.Join(want, "|") {
+		t.Errorf("log = %q; want %q", h.log, want)
+	}
 }
 
 // TestRefineRestoresAfterFailedForward pins that a failed forward's
