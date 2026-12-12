@@ -31,8 +31,7 @@ func TestSkipWithCleanupFailureFailsTheScript(t *testing.T) {
 			t.Fatal(err)
 		}
 		if err := engine.Register("scopedskip", testscript.Command(
-			testscript.CmdUsage{Summary: "skip next to a failing cleanup"},
-			func(inv *testscript.Invocation) (testscript.Task, error) {
+			testscript.CmdUsage{Summary: "skip next to a failing cleanup"}, testscript.Handlers{Foreground: func(inv *testscript.Invocation) (testscript.Task, error) {
 				return nil, inv.InScope(func(s *testscript.Scope) error {
 					if err := s.OnCleanup(func(context.Context) error {
 						return errors.New("release failed")
@@ -44,7 +43,7 @@ func TestSkipWithCleanupFailureFailsTheScript(t *testing.T) {
 					// the skip command's arguments.
 					return inv.Invoke(testscript.Call{Scope: s, Name: "skip", Args: inv.Raw}).Err
 				})
-			})); err != nil {
+			}})); err != nil {
 			t.Fatal(err)
 		}
 
@@ -153,11 +152,10 @@ func TestRunSurfacesWarnings(t *testing.T) {
 		t.Fatal(err)
 	}
 	if err := engine.Register("oldway", testscript.Command(
-		testscript.CmdUsage{Summary: "use the deprecated form"},
-		func(inv *testscript.Invocation) (testscript.Task, error) {
+		testscript.CmdUsage{Summary: "use the deprecated form"}, testscript.Handlers{Foreground: func(inv *testscript.Invocation) (testscript.Task, error) {
 			inv.Deprecate("write newway instead")
 			return nil, nil
-		})); err != nil {
+		}})); err != nil {
 		t.Fatal(err)
 	}
 
@@ -203,10 +201,8 @@ func registerResourceExtension(t *testing.T, engine *testscript.Engine) {
 			Args:    "open <name> | inspect *ref | execute *ref <action>",
 			// The background form starts a task; the foreground forms
 			// answer inline, which the delegating declaration permits.
-			Async:     true,
-			Delegates: true,
-		},
-		func(inv *testscript.Invocation) (testscript.Task, error) {
+
+		}, testscript.Both(func(inv *testscript.Invocation) (testscript.Task, error) {
 			if len(inv.Args) == 0 {
 				return nil, testscript.ErrUsage
 			}
@@ -217,12 +213,19 @@ func registerResourceExtension(t *testing.T, engine *testscript.Engine) {
 				}
 				res := &demoResource{name: inv.Args[1]}
 				if inv.Background {
+					// Operation-owned: the engine runs the registered
+					// cleanup at the operation's end, after cancellation.
+					if err := inv.OnCleanup(func(context.Context) {
+						res.close()
+					}); err != nil {
+						res.close()
+						return nil, err
+					}
 					if err := inv.Publish(res); err != nil {
 						return nil, err
 					}
 					return func(ctx context.Context) (string, string, error) {
 						<-ctx.Done()
-						res.close()
 						return "", "", ctx.Err()
 					}, nil
 				}
@@ -239,20 +242,18 @@ func registerResourceExtension(t *testing.T, engine *testscript.Engine) {
 					return nil, err
 				}
 				if err := s.Bind("inspect", testscript.Command(
-					testscript.CmdUsage{Summary: "inspect the session"},
-					func(inv *testscript.Invocation) (testscript.Task, error) {
+					testscript.CmdUsage{Summary: "inspect the session"}, testscript.Handlers{Foreground: func(inv *testscript.Invocation) (testscript.Task, error) {
 						return inline("inspect " + res.name)
-					})); err != nil {
+					}})); err != nil {
 					return nil, err
 				}
 				return nil, s.Bind("execute", testscript.Command(
-					testscript.CmdUsage{Summary: "execute an action on the session", Args: "<action>"},
-					func(inv *testscript.Invocation) (testscript.Task, error) {
+					testscript.CmdUsage{Summary: "execute an action on the session", Args: "<action>"}, testscript.Handlers{Foreground: func(inv *testscript.Invocation) (testscript.Task, error) {
 						if len(inv.Args) != 1 {
 							return nil, testscript.ErrUsage
 						}
 						return inline("execute " + res.name + ": " + inv.Args[0])
-					}))
+					}}))
 			case "inspect":
 				if len(inv.Args) != 2 {
 					return nil, testscript.ErrUsage
@@ -284,7 +285,7 @@ func registerResourceExtension(t *testing.T, engine *testscript.Engine) {
 			default:
 				return nil, testscript.ErrUsage
 			}
-		}))
+		})))
 	if err != nil {
 		t.Fatal(err)
 	}
