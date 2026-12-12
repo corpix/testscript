@@ -1,0 +1,107 @@
+# tree-sitter-testscript
+
+A standalone [Tree-sitter](https://tree-sitter.github.io/) grammar for
+the testscript scripting language used by this repository (the
+script-tests extracted from the go command's script language), including
+txtar archives with embedded files.
+
+The grammar is general-purpose and has no dependency on the Go runtime;
+editors, structural-search tools and language servers integrate it as
+downstream consumers.
+
+## Language summary
+
+A script is a sequence of lines. Each statement is a command name with
+space-separated arguments, optionally prefixed by outcome prefixes
+(`!` expects failure, `?` tolerates either) and bracketed conditions
+(`[GOOS:linux]`, `[!root]`) in any order. Unquoted text expands
+`$name` and `${name}` at execution time; single quotes suppress
+splitting and expansion, with `''` escaping a quote inside a quoted
+fragment. A trailing unquoted `#` starts a comment. A trailing `&` or
+`&name` runs the command as a background operation; a trailing `do`
+opens a block closed by a bare `end`. A `#` at column zero delimits a
+transcript section; an indented `#` line is an inert comment.
+
+In a txtar archive the comment section is the script and `-- NAME --`
+markers begin embedded files whose contents are opaque data — they are
+never parsed as testscript statements.
+
+## Syntax tree
+
+```
+source_file
+├─ section_comment          '#' at column zero
+├─ comment                  indented full-line '#'
+├─ statement
+│  ├─ outcome_prefix        '!' | '?'
+│  ├─ condition             '[name:suffix]', optionally negated inside
+│  ├─ command: unquoted_fragment   (may contain env_ref children)
+│  ├─ argument: argument    fragments: unquoted_fragment | quoted_fragment
+│  │    └─ env_ref          '$name', '${name}'
+│  ├─ line_comment          unquoted '#' to end of line
+│  └─ background_marker     trailing '&' or '&name'
+├─ block_statement
+│  ├─ statement             the header (with its own arguments)
+│  ├─ block_opener          trailing 'do'
+│  ├─ block_background      trailing 'do &name'
+│  ├─ marker_block          trailing '&name do'
+│  ├─ … body statements and nested blocks …
+│  └─ block_end             bare 'end'
+└─ file_section
+   ├─ file_marker           '-- NAME --' (filename is the trimmed middle)
+   └─ file_content          opaque content_line children
+```
+
+Quoted fragments keep their quotes in the node text; `''` inside is the
+escape for a literal quote. Environment references appear as `env_ref`
+children of unquoted fragments. Filenames stay inside `file_marker`
+text (trimmed between the dashes).
+
+## Known divergences from the runtime parser
+
+The Go parser (`parse.go`) is the source of truth; the corpus tests and
+the compatibility suite pin the agreement. On malformed input the
+grammar reports structure where the runtime reports errors, which is
+the intended syntactic/semantic split:
+
+- `!`/`?` duplicates, empty conditions (`[]`), prefix-only lines
+  (`!`, `[root]`), tokens around `end` (`end extra`) and a top-level
+  bare `end` parse as statements, conditions or ERROR nodes instead of
+  failing.
+- An unterminated quote surfaces as an ERROR node, mirroring the
+  runtime's parse error.
+- Recovery folds runs of broken lines into one ERROR region.
+- A header ending in `do` whose block is never closed parses as plain
+  statements; the runtime errors on the missing `end`.
+- A final `-- NAME --` line without a trailing newline stays content;
+  the runtime would start a new empty file.
+
+## Development
+
+All commands run inside `nix develop` from the repository root:
+
+```sh
+just ts-generate        # evaluate grammar.js, regenerate src/
+just ts-build           # compile the native parser
+just ts-test            # corpus tests
+just ts-parse FILE      # print a syntax tree
+just ts-compat          # differential tests against the Go parser
+just ts-check           # regenerate and diff committed sources
+```
+
+Generated sources (`src/parser.c`, `src/grammar.json`,
+`src/node-types.json`, `src/tree_sitter/*.h`) are committed; compiled
+libraries are not. Regenerating with a different CLI version than the
+committed output will fail `just ts-check` and the flake check.
+
+## Packaging
+
+`nix build .#tree-sitter-testscript` builds the grammar through
+`tree-sitter.buildGrammar` from the committed generated sources — no
+Node.js or regeneration at build time. The result contains the compiled
+parser and `queries/highlights.scm`. `nix flake check` additionally
+runs the corpus tests and a generated-source drift check.
+
+Downstream consumers call the package with `callPackage` and load
+`parser/libtree-sitter-testscript.so` with their tree-sitter runtime;
+the highlighting queries are at `queries/highlights.scm`.
