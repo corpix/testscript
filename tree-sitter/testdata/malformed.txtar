@@ -1,0 +1,6 @@
+! ? echo duplicated
+[!] empty-condition
+!
+[root]
+echo 'unterminated
+end extra

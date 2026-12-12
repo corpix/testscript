@@ -10,13 +10,11 @@ hello world
 
 (source_file
   (statement
-    command: (command
-      (unquoted_fragment))
+    command: (unquoted_fragment)
     argument: (argument
       (unquoted_fragment)))
   (statement
-    command: (command
-      (unquoted_fragment))
+    command: (unquoted_fragment)
     argument: (argument
       (quoted_fragment)))
   (file_section
@@ -69,8 +67,7 @@ more
 
 (source_file
   (statement
-    command: (command
-      (unquoted_fragment))
+    command: (unquoted_fragment)
     argument: (argument
       (unquoted_fragment)))
   (file_section
@@ -198,18 +195,15 @@ still script
 
 (source_file
   (statement
-    command: (command
-      (unquoted_fragment))
+    command: (unquoted_fragment)
     argument: (argument
       (unquoted_fragment)))
   (statement
-    command: (command
-      (unquoted_fragment))
+    command: (unquoted_fragment)
     argument: (argument
       (unquoted_fragment)))
   (statement
-    command: (command
-      (unquoted_fragment))
+    command: (unquoted_fragment)
     argument: (argument
       (unquoted_fragment))))
 
@@ -224,8 +218,7 @@ content
 
 (source_file
   (statement
-    command: (command
-      (unquoted_fragment))
+    command: (unquoted_fragment)
     argument: (argument
       (unquoted_fragment)))
   (file_section

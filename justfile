@@ -30,6 +30,10 @@ ts-build:
 ts-test:
   cd {{tsdir}} && tree-sitter test
 
+# run the parser compatibility tests against the Go parser
+ts-compat:
+  go test -run 'TestTreeSitterCompat' -v .
+
 # parse a file and print its syntax tree
 ts-parse file:
   cd {{tsdir}} && tree-sitter parse "{{file}}"

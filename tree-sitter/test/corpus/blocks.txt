@@ -8,14 +8,12 @@ stdout 'a'
 
 (source_file
   (statement
-    command: (command
-      (unquoted_fragment))
+    command: (unquoted_fragment)
     argument: (argument
       (unquoted_fragment))
     (background_marker))
   (statement
-    command: (command
-      (unquoted_fragment))
+    command: (unquoted_fragment)
     argument: (argument
       (quoted_fragment))))
 
@@ -28,8 +26,7 @@ worker &first
 
 (source_file
   (statement
-    command: (command
-      (unquoted_fragment))
+    command: (unquoted_fragment)
     (background_marker)))
 
 ==================
@@ -45,17 +42,14 @@ end
 (source_file
   (block_statement
     (statement
-      command: (command
-        (unquoted_fragment)))
+      command: (unquoted_fragment))
     (block_opener)
     (statement
-      command: (command
-        (unquoted_fragment))
+      command: (unquoted_fragment)
       argument: (argument
         (unquoted_fragment)))
     (statement
-      command: (command
-        (unquoted_fragment))
+      command: (unquoted_fragment)
       argument: (argument
         (unquoted_fragment)))
     (block_end)))
@@ -71,8 +65,7 @@ end
 (source_file
   (block_statement
     (statement
-      command: (command
-        (unquoted_fragment)))
+      command: (unquoted_fragment))
     (block_opener)
     (block_end)))
 
@@ -88,12 +81,10 @@ end
 (source_file
   (block_statement
     (statement
-      command: (command
-        (unquoted_fragment)))
+      command: (unquoted_fragment))
     (marker_block)
     (statement
-      command: (command
-        (unquoted_fragment))
+      command: (unquoted_fragment)
       argument: (argument
         (unquoted_fragment)))
     (block_end)))
@@ -110,12 +101,10 @@ end
 (source_file
   (block_statement
     (statement
-      command: (command
-        (unquoted_fragment)))
+      command: (unquoted_fragment))
     (block_background)
     (statement
-      command: (command
-        (unquoted_fragment))
+      command: (unquoted_fragment)
       argument: (argument
         (unquoted_fragment)))
     (block_end)))
@@ -135,23 +124,19 @@ end
 (source_file
   (block_statement
     (statement
-      command: (command
-        (unquoted_fragment)))
+      command: (unquoted_fragment))
     (block_opener)
     (block_statement
       (statement
-        command: (command
-          (unquoted_fragment)))
+        command: (unquoted_fragment))
       (block_opener)
       (statement
-        command: (command
-          (unquoted_fragment))
+        command: (unquoted_fragment)
         argument: (argument
           (unquoted_fragment)))
       (block_end))
     (statement
-      command: (command
-        (unquoted_fragment))
+      command: (unquoted_fragment)
       argument: (argument
         (unquoted_fragment)))
     (block_end)))
@@ -168,12 +153,10 @@ end
 (source_file
   (block_statement
     (statement
-      command: (command
-        (unquoted_fragment)))
+      command: (unquoted_fragment))
     (block_opener)
     (statement
-      command: (command
-        (unquoted_fragment))
+      command: (unquoted_fragment)
       argument: (argument
         (unquoted_fragment)))
     (block_end)))
@@ -190,12 +173,10 @@ end # done
 (source_file
   (block_statement
     (statement
-      command: (command
-        (unquoted_fragment)))
+      command: (unquoted_fragment))
     (block_opener)
     (statement
-      command: (command
-        (unquoted_fragment))
+      command: (unquoted_fragment)
       argument: (argument
         (unquoted_fragment)))
     (block_end)))
@@ -214,17 +195,14 @@ end
 (source_file
   (block_statement
     (statement
-      command: (command
-        (unquoted_fragment)))
+      command: (unquoted_fragment))
     (block_opener)
     (statement
-      command: (command
-        (unquoted_fragment))
+      command: (unquoted_fragment)
       argument: (argument
         (unquoted_fragment)))
     (statement
-      command: (command
-        (unquoted_fragment))
+      command: (unquoted_fragment)
       argument: (argument
         (unquoted_fragment)))
     (block_end)))
@@ -238,8 +216,7 @@ echo 'do'
 
 (source_file
   (statement
-    command: (command
-      (unquoted_fragment))
+    command: (unquoted_fragment)
     argument: (argument
       (quoted_fragment))))
 
@@ -252,8 +229,7 @@ echo do x
 
 (source_file
   (statement
-    command: (command
-      (unquoted_fragment))
+    command: (unquoted_fragment)
     argument: (argument
       (unquoted_fragment))
     argument: (argument
@@ -270,8 +246,7 @@ end
 (source_file
   (block_statement
     (statement
-      command: (command
-        (unquoted_fragment)))
+      command: (unquoted_fragment))
     (block_opener)
     (block_end)))
 
@@ -284,8 +259,7 @@ do
 
 (source_file
   (statement
-    command: (command
-      (unquoted_fragment))))
+    command: (unquoted_fragment)))
 
 ==================
 double ampersand stays an argument
@@ -296,8 +270,7 @@ echo a &&
 
 (source_file
   (statement
-    command: (command
-      (unquoted_fragment))
+    command: (unquoted_fragment)
     argument: (argument
       (unquoted_fragment))
     argument: (argument
@@ -312,8 +285,7 @@ echo &1x
 
 (source_file
   (statement
-    command: (command
-      (unquoted_fragment))
+    command: (unquoted_fragment)
     argument: (argument
       (unquoted_fragment))))
 
@@ -326,8 +298,7 @@ cat &file.txt
 
 (source_file
   (statement
-    command: (command
-      (unquoted_fragment))
+    command: (unquoted_fragment)
     argument: (argument
       (unquoted_fragment))))
 
@@ -340,8 +311,7 @@ echo & x
 
 (source_file
   (statement
-    command: (command
-      (unquoted_fragment))
+    command: (unquoted_fragment)
     argument: (argument
       (unquoted_fragment))
     argument: (argument
@@ -356,8 +326,7 @@ echo &first x
 
 (source_file
   (statement
-    command: (command
-      (unquoted_fragment))
+    command: (unquoted_fragment)
     argument: (argument
       (unquoted_fragment))
     argument: (argument
@@ -374,8 +343,7 @@ end
 (source_file
   (block_statement
     (statement
-      command: (command
-        (unquoted_fragment))
+      command: (unquoted_fragment)
       argument: (argument
         (unquoted_fragment)))
     (block_opener)
@@ -391,14 +359,12 @@ echo two
 
 (source_file
   (statement
-    command: (command
-      (unquoted_fragment))
+    command: (unquoted_fragment)
     argument: (argument
       (unquoted_fragment))
     (background_marker))
   (statement
-    command: (command
-      (unquoted_fragment))
+    command: (unquoted_fragment)
     argument: (argument
       (unquoted_fragment))))
 
@@ -412,8 +378,7 @@ background marker after a condition
 (source_file
   (statement
     (condition)
-    command: (command
-      (unquoted_fragment))
+    command: (unquoted_fragment)
     argument: (argument
       (unquoted_fragment))
     argument: (argument
@@ -432,13 +397,11 @@ echo one
 
 (source_file
   (statement
-    command: (command
-      (unquoted_fragment))
+    command: (unquoted_fragment)
     argument: (argument
       (unquoted_fragment)))
   (statement
-    command: (command
-      (unquoted_fragment))
+    command: (unquoted_fragment)
     argument: (argument
       (unquoted_fragment))))
 
@@ -451,7 +414,6 @@ echo do
 
 (source_file
   (statement
-    command: (command
-      (unquoted_fragment))
+    command: (unquoted_fragment)
     argument: (argument
       (unquoted_fragment))))

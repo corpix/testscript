@@ -1,0 +1,30 @@
+echo plain
+! cat missing.txt
+? exec false
+[GOOS:plan9] echo gated
+[!GOOS:plan9] echo portable
+[root] [!GOOS:plan9] echo multi
+[exec:sh] echo suffixed
+[a]b echo c
+echo [x] y
+'[ ]' echo
+
+# a section at column zero
+   # an indented comment
+echo x # trailing comment
+echo x#y
+echo '#' x
+
+env A=first
+echo $A
+echo ${A}x
+echo ${:}${/}
+echo '$HOME'
+echo pre$VAR$post
+echo $ $$ ${oops
+
+echo pre'foo'post
+echo pre 'foo' post
+echo 'Don''t'
+echo '' x
+echo 'hello  world'

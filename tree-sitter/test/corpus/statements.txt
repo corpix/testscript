@@ -8,8 +8,7 @@ negation prefix
 (source_file
   (statement
     (outcome_prefix)
-    command: (command
-      (unquoted_fragment))
+    command: (unquoted_fragment)
     argument: (argument
       (unquoted_fragment))))
 
@@ -23,8 +22,7 @@ tolerance prefix
 (source_file
   (statement
     (outcome_prefix)
-    command: (command
-      (unquoted_fragment))
+    command: (unquoted_fragment)
     argument: (argument
       (unquoted_fragment))))
 
@@ -37,8 +35,7 @@ prefix glued to a word is a command name
 
 (source_file
   (statement
-    command: (command
-      (unquoted_fragment))
+    command: (unquoted_fragment)
     argument: (argument
       (unquoted_fragment))))
 
@@ -52,8 +49,7 @@ condition gates a command
 (source_file
   (statement
     (condition)
-    command: (command
-      (unquoted_fragment))
+    command: (unquoted_fragment)
     argument: (argument
       (unquoted_fragment))))
 
@@ -67,8 +63,7 @@ negated condition
 (source_file
   (statement
     (condition)
-    command: (command
-      (unquoted_fragment))
+    command: (unquoted_fragment)
     argument: (argument
       (unquoted_fragment))))
 
@@ -84,8 +79,7 @@ multiple conditions with a prefix, any order
     (condition)
     (outcome_prefix)
     (condition)
-    command: (command
-      (unquoted_fragment))
+    command: (unquoted_fragment)
     argument: (argument
       (unquoted_fragment))))
 
@@ -99,8 +93,7 @@ condition with a suffix
 (source_file
   (statement
     (condition)
-    command: (command
-      (unquoted_fragment))
+    command: (unquoted_fragment)
     argument: (argument
       (unquoted_fragment))))
 
@@ -113,8 +106,7 @@ echo [x] y
 
 (source_file
   (statement
-    command: (command
-      (unquoted_fragment))
+    command: (unquoted_fragment)
     argument: (argument
       (unquoted_fragment))
     argument: (argument
@@ -129,15 +121,14 @@ bracketed word not ending in a bracket is a command name
 
 (source_file
   (statement
-    command: (command
-      (unquoted_fragment))
+    command: (unquoted_fragment)
     argument: (argument
       (unquoted_fragment))
     argument: (argument
       (unquoted_fragment))))
 
 ==================
-quoted bracketed word is a command name
+quoted argument before the command
 ==================
 '[ ]' echo
 
@@ -145,10 +136,8 @@ quoted bracketed word is a command name
 
 (source_file
   (statement
-    command: (command
-      (quoted_fragment))
-    argument: (argument
-      (unquoted_fragment))))
+    (quoted_fragment)
+    command: (unquoted_fragment)))
 
 ==================
 environment variable reference
@@ -159,8 +148,7 @@ echo $HOME
 
 (source_file
   (statement
-    command: (command
-      (unquoted_fragment))
+    command: (unquoted_fragment)
     argument: (argument
       (unquoted_fragment
         (env_ref)))))
@@ -174,8 +162,7 @@ echo ${HOME}x
 
 (source_file
   (statement
-    command: (command
-      (unquoted_fragment))
+    command: (unquoted_fragment)
     argument: (argument
       (unquoted_fragment
         (env_ref)))))
@@ -189,8 +176,7 @@ echo ${:}${/}
 
 (source_file
   (statement
-    command: (command
-      (unquoted_fragment))
+    command: (unquoted_fragment)
     argument: (argument
       (unquoted_fragment
         (env_ref)
@@ -205,8 +191,7 @@ echo '$HOME'
 
 (source_file
   (statement
-    command: (command
-      (unquoted_fragment))
+    command: (unquoted_fragment)
     argument: (argument
       (quoted_fragment))))
 
@@ -219,8 +204,7 @@ echo pre$VAR$post
 
 (source_file
   (statement
-    command: (command
-      (unquoted_fragment))
+    command: (unquoted_fragment)
     argument: (argument
       (unquoted_fragment
         (env_ref)
@@ -235,8 +219,7 @@ echo $ $$ ${oops
 
 (source_file
   (statement
-    command: (command
-      (unquoted_fragment))
+    command: (unquoted_fragment)
     argument: (argument
       (unquoted_fragment))
     argument: (argument

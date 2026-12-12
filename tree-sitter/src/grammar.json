@@ -136,34 +136,38 @@
       ]
     },
     "section_comment": {
-      "type": "SEQ",
-      "members": [
-        {
-          "type": "TOKEN",
-          "content": {
-            "type": "PATTERN",
-            "value": "#[^\\n\\r]*"
-          }
-        },
-        {
-          "type": "SYMBOL",
-          "name": "_newline"
-        }
-      ]
+      "type": "SYMBOL",
+      "name": "_hash_line"
     },
     "comment": {
       "type": "SEQ",
       "members": [
         {
-          "type": "TOKEN",
-          "content": {
-            "type": "PATTERN",
-            "value": "[ \\t]+#[^\\n\\r]*"
-          }
+          "type": "SYMBOL",
+          "name": "_sep"
         },
         {
           "type": "SYMBOL",
-          "name": "_newline"
+          "name": "_hash_line"
+        }
+      ]
+    },
+    "_hash_line": {
+      "type": "CHOICE",
+      "members": [
+        {
+          "type": "TOKEN",
+          "content": {
+            "type": "PATTERN",
+            "value": "#[^\\n\\r]+\\n"
+          }
+        },
+        {
+          "type": "TOKEN",
+          "content": {
+            "type": "PATTERN",
+            "value": "#\\n"
+          }
         }
       ]
     },
@@ -359,24 +363,51 @@
         }
       }
     },
-    "command": {
+    "_leading_argument": {
       "type": "PREC_RIGHT",
       "value": 0,
       "content": {
-        "type": "REPEAT1",
-        "content": {
-          "type": "CHOICE",
-          "members": [
-            {
-              "type": "SYMBOL",
-              "name": "unquoted_fragment"
-            },
-            {
-              "type": "SYMBOL",
-              "name": "quoted_fragment"
+        "type": "SEQ",
+        "members": [
+          {
+            "type": "CHOICE",
+            "members": [
+              {
+                "type": "SYMBOL",
+                "name": "quoted_fragment"
+              },
+              {
+                "type": "SEQ",
+                "members": [
+                  {
+                    "type": "SYMBOL",
+                    "name": "unquoted_fragment"
+                  },
+                  {
+                    "type": "SYMBOL",
+                    "name": "unquoted_fragment"
+                  }
+                ]
+              }
+            ]
+          },
+          {
+            "type": "REPEAT",
+            "content": {
+              "type": "CHOICE",
+              "members": [
+                {
+                  "type": "SYMBOL",
+                  "name": "unquoted_fragment"
+                },
+                {
+                  "type": "SYMBOL",
+                  "name": "quoted_fragment"
+                }
+              ]
             }
-          ]
-        }
+          }
+        ]
       }
     },
     "argument": {
@@ -555,7 +586,7 @@
             "type": "TOKEN",
             "content": {
               "type": "PATTERN",
-              "value": "#[^\\n\\r]*"
+              "value": "#[^\\n\\r]"
             }
           },
           "named": true,
@@ -564,11 +595,20 @@
         {
           "type": "ALIAS",
           "content": {
-            "type": "TOKEN",
-            "content": {
-              "type": "PATTERN",
-              "value": "[ \\t]+#[^\\n\\r]*"
-            }
+            "type": "SEQ",
+            "members": [
+              {
+                "type": "SYMBOL",
+                "name": "_sep"
+              },
+              {
+                "type": "TOKEN",
+                "content": {
+                  "type": "PATTERN",
+                  "value": "#[^\\n\\r]"
+                }
+              }
+            ]
           },
           "named": true,
           "value": "comment"
@@ -616,11 +656,27 @@
           }
         },
         {
+          "type": "REPEAT",
+          "content": {
+            "type": "SEQ",
+            "members": [
+              {
+                "type": "SYMBOL",
+                "name": "_leading_argument"
+              },
+              {
+                "type": "SYMBOL",
+                "name": "_sep"
+              }
+            ]
+          }
+        },
+        {
           "type": "FIELD",
           "name": "command",
           "content": {
             "type": "SYMBOL",
-            "name": "command"
+            "name": "unquoted_fragment"
           }
         },
         {

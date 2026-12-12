@@ -1,0 +1,13 @@
+echo hi
+stdout 'content'
+-- hello.txt --
+hello world
+-- empty.txt --
+-- notes.txt --
+-- not a marker -- trailing text
+$HOME is opaque
+# comments are opaque
+-- a b.txt --
+data
+-- a/b/c.txt --
+more
