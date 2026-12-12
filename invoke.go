@@ -66,10 +66,6 @@ type Invocation struct {
 	// Forward from this statement continues it; foreground statements hold
 	// none and start independent operations through Start.
 	operation *Operation
-
-	// delegates reports that this invocation's command may forward a
-	// background reservation, per its declared usage.
-	delegates bool
 }
 
 // Block returns the block supplied to the command, or nil when the command
@@ -310,7 +306,9 @@ func (inv *Invocation) Start(call Call, name string) Result {
 // retried. A handler that hides a forward failure and returns without
 // satisfying the reservation is rejected at the statement.
 //
-// Forward requires [CmdUsage.Delegates] on the calling command's usage.
+// Any command may forward in the foreground. In a background statement,
+// Forward transfers the statement's reservation and requires the calling
+// command to have a Background handler.
 func (inv *Invocation) Forward(call Call) Result {
 	return inv.invoke(call, modeForward, "")
 }
@@ -435,9 +433,6 @@ func (inv *Invocation) validateCall(call Call, mode entryMode) error {
 			return internal(errors.New("a block invocation cannot run in the background"))
 		}
 	case modeForward:
-		if !inv.delegates {
-			return internal(errors.New("command does not declare background delegation"))
-		}
 		if call.Block != nil && call.Name == "" && inv.Background {
 			return internal(errors.New("a block invocation cannot run in the background"))
 		}
@@ -641,8 +636,6 @@ func (e *Engine) dispatch(s *State, st *stmt, f *frame) Result {
 	}
 
 	if impl := e.resolve(st.name, inv.scope); impl != nil {
-		usage := impl.Usage()
-		inv.delegates = usage.Delegates
 		if st.body != nil && impl.Usage().Block == "" {
 			// The command's declared usage does not cover a block.
 			return Result{Err: st.locate(internal(errors.New("command does not accept a block")))}
@@ -654,13 +647,21 @@ func (e *Engine) dispatch(s *State, st *stmt, f *frame) Result {
 			regexpArgs = usage.RegexpArgs(argTexts(st.args)...)
 		}
 		inv.Args = expandArgs(s, st.args, regexpArgs)
+		// The available handlers declare the supported execution modes: an
+		// unsupported mode is a usage error, rejected before the handler
+		// runs — nothing a handler acquired can precede it.
+		handler := impl.Handlers().Foreground
 		if st.background {
-			if !usage.Async && !usage.Delegates {
-				return Result{Err: inv.fail(internal(errors.New("command cannot be run in background")))}
+			handler = impl.Handlers().Background
+			if handler == nil {
+				return Result{Err: inv.fail(Usage(errors.New("command cannot be run in background")))}
 			}
-			return e.runBackground(inv, impl, st, f)
+			return e.runBackground(inv, handler, st, f)
 		}
-		return inv.run(impl)
+		if handler == nil {
+			return Result{Err: inv.fail(Usage(errors.New("command cannot be run in foreground")))}
+		}
+		return inv.run(handler)
 	}
 
 	// Unknown command: expand the arguments anyway, so that the error names
@@ -688,16 +689,16 @@ func (e *Engine) runBlock(inv *Invocation, body *Block) Result {
 // run invokes the command implementation in the foreground and evaluates its
 // outcome: the task runs synchronously in the calling goroutine under the
 // invocation's context.
-func (inv *Invocation) run(impl Cmd) Result {
-	task, runErr := impl.Run(inv)
+func (inv *Invocation) run(handler Handler) Result {
+	task, runErr := handler(inv)
 	if task == nil {
-		if impl.Usage().Async && !impl.Usage().Delegates && runErr == nil {
-			return Result{Err: inv.fail(internal(errors.New("internal error: async command returned no task")))}
-		}
 		return Result{Err: evaluateLogged(inv, runErr)}
 	}
 	if runErr != nil {
-		return Result{Err: inv.fail(internal(errors.New("internal error: command returned both a task and an error")))}
+		// A handler that reports an error does not get its task run: the
+		// underlying error is preserved for diagnostics, and the
+		// classification stays terminal.
+		return Result{Err: inv.fail(internal(fmt.Errorf("command returned both a task and an error: %v", runErr)))}
 	}
 
 	s := inv.State
@@ -744,7 +745,7 @@ func (inv *Invocation) run(impl Cmd) Result {
 // never moves a reservation to the dispatched scope.
 //
 // Initiation is synchronous in the calling goroutine.
-func (e *Engine) runBackground(inv *Invocation, impl Cmd, st *stmt, f *frame) Result {
+func (e *Engine) runBackground(inv *Invocation, handler Handler, st *stmt, f *frame) Result {
 	op := inv.operation
 	continueReserved := f.forward && op != nil && op.pending()
 	if !continueReserved {
@@ -784,6 +785,7 @@ func (e *Engine) runBackground(inv *Invocation, impl Cmd, st *stmt, f *frame) Re
 		op.mu.Lock()
 		prevCtx, prevCancel := op.ctx, op.cancel
 		prevValue, prevPublished := op.value, op.published
+		prevCleanups := len(op.cleanups)
 		op.mu.Unlock()
 		if err := op.refine(inv.ctx); err != nil {
 			return Result{Err: st.locate(internal(err))}
@@ -798,6 +800,15 @@ func (e *Engine) runBackground(inv *Invocation, impl Cmd, st *stmt, f *frame) Re
 				// complete mid-handler through wait — but a deadline it
 				// carries releases itself when it fires, like every
 				// context deadline.
+				//
+				// A reservation the lineage discarded during the attempt
+				// was never initiated: its refined context was canceled by
+				// the watcher, and the pre-attempt reservation context is a
+				// dead end — cancel it rather than leaving a context that
+				// can never be canceled again.
+				if op.discarded {
+					prevCancel(context.Canceled)
+				}
 				op.mu.Unlock()
 				return
 			}
@@ -811,10 +822,15 @@ func (e *Engine) runBackground(inv *Invocation, impl Cmd, st *stmt, f *frame) Re
 			if prevPublished {
 				op.value, op.published = prevValue, true
 			}
+			attempt := op.cleanups[prevCleanups:]
+			op.cleanups = op.cleanups[:prevCleanups]
 			refined := op.cancel
 			op.ctx, op.cancel = prevCtx, prevCancel
 			op.mu.Unlock()
+			// Cancellation precedes the attempt's cleanups, which complete
+			// before the delegating handler sees the failure.
 			refined(context.Canceled)
+			op.runCleanups(attempt)
 		}()
 	}
 	// The command binds the operation's context: scope disposal, lineage
@@ -831,7 +847,7 @@ func (e *Engine) runBackground(inv *Invocation, impl Cmd, st *stmt, f *frame) Re
 
 	defer releaseIfOwned() // also release on a panic through Run
 
-	task, runErr := impl.Run(inv)
+	task, runErr := handler(inv)
 	if task == nil {
 		if runErr != nil {
 			releaseIfOwned()
@@ -844,14 +860,10 @@ func (e *Engine) runBackground(inv *Invocation, impl Cmd, st *stmt, f *frame) Re
 			return Result{}
 		}
 		releaseIfOwned()
-		if inv.delegates {
-			// The command may forward but left the reservation
-			// unsatisfied: a hidden forward failure, or a delegating
-			// command that did nothing — either way the background intent
-			// would silently do nothing.
-			return Result{Err: inv.fail(internal(errors.New("the command discarded the background intent")))}
-		}
-		return Result{Err: inv.fail(internal(errors.New("internal error: async command returned no task")))}
+		// The handler neither returned a task nor satisfied the reservation
+		// with a forwarded operation: the background intent would silently
+		// do nothing.
+		return Result{Err: inv.fail(internal(errors.New("the command discarded the background intent")))}
 	}
 	if runErr != nil {
 		releaseIfOwned()
@@ -863,10 +875,6 @@ func (e *Engine) runBackground(inv *Invocation, impl Cmd, st *stmt, f *frame) Re
 		// must not start another. A discarded, unsatisfied reservation falls
 		// through, and starting a task on it is rejected by start itself.
 		return Result{Err: inv.fail(internal(errors.New("delegating command started its own operation")))}
-	}
-	if !impl.Usage().Async {
-		releaseIfOwned()
-		return Result{Err: inv.fail(internal(errors.New("command cannot be run in background")))}
 	}
 
 	// Start only against a live scope: a handler that tore the execution
