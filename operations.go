@@ -171,7 +171,7 @@ func (op *Operation) Cancel() {
 	op.mu.Lock()
 	if op.state == opReserved {
 		cleanups, done := op.releaseLocked()
-		if cleanupErr := op.runCleanups(context.WithoutCancel(op.ctx), cleanups); cleanupErr != nil {
+		if cleanupErr := op.runCleanups(op.ctx, cleanups); cleanupErr != nil {
 			op.cleanupErr = joinErr(op.cleanupErr, cleanupErr)
 		}
 		op.mu.Unlock()
@@ -287,32 +287,37 @@ func (op *Operation) cleanupFailure() error {
 
 // cancelIfStarted cancels a started operation with the given cause; a
 // reserved operation — never initiated — is released instead.
-func (op *Operation) cancelIfStarted(cause error) {
+func (op *Operation) cancelIfStarted(cause error) error {
 	op.mu.Lock()
 	if op.state == opReserved {
 		cleanups, done := op.releaseLocked()
-		if cleanupErr := op.runCleanups(context.WithoutCancel(op.ctx), cleanups); cleanupErr != nil {
+		if cleanupErr := op.runCleanups(op.ctx, cleanups); cleanupErr != nil {
 			op.cleanupErr = joinErr(op.cleanupErr, cleanupErr)
 		}
 		op.mu.Unlock()
 		done()
-		return
+		return op.cleanupFailure()
 	}
 	if op.cancel != nil {
 		op.cancel(cause)
 	}
 	op.mu.Unlock()
+	return nil
 }
 
 func (op *Operation) release() error {
 	op.mu.Lock()
 	cleanups, done := op.releaseLocked()
 	op.mu.Unlock()
-	cleanupErr := op.runCleanups(context.WithoutCancel(op.ctx), cleanups)
+	if cleanupErr := op.runCleanups(op.ctx, cleanups); cleanupErr != nil {
+		op.mu.Lock()
+		op.cleanupErr = joinErr(op.cleanupErr, cleanupErr)
+		op.mu.Unlock()
+	}
 	if done != nil {
 		done()
 	}
-	return cleanupErr
+	return op.cleanupFailure()
 }
 
 // releaseLocked ends a reserved or lineage-discarded reservation: the name
@@ -501,7 +506,7 @@ func (op *Operation) start(task Task) error {
 			// cleanups run after it and complete before the operation is
 			// observed as complete.
 			op.cancel(context.Canceled)
-			if cleanupErr := op.runCleanups(context.WithoutCancel(op.ctx), cleanups); cleanupErr != nil {
+			if cleanupErr := op.runCleanups(op.ctx, cleanups); cleanupErr != nil {
 				op.mu.Lock()
 				op.cleanupErr = joinErr(op.cleanupErr, cleanupErr)
 				op.mu.Unlock()

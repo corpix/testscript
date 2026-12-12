@@ -145,16 +145,18 @@ func (s *Scope) finalize(deadline time.Time) error {
 	// bounds the whole join — a stuck operation does not consume the budget
 	// of its cooperative siblings. The remainder of the bound is shared
 	// with the child scopes drained afterwards.
+	var opErr error
 	for _, op := range s.ops {
 		// A reserved operation was never initiated: its statement released
 		// it, or a panicking handler left it behind — either way there is
 		// no live work to cancel.
-		op.cancelIfStarted(errScopeClosing)
+		if cleanupErr := op.cancelIfStarted(errScopeClosing); cleanupErr != nil {
+			opErr = joinErr(opErr, cleanupErr)
+		}
 	}
 	timer := time.NewTimer(time.Until(deadline))
 	defer timer.Stop()
 	var stuck []string
-	var opErr error
 	expired := false
 	for _, op := range s.ops {
 		if op.collected {
@@ -456,7 +458,7 @@ func (s *Scope) reserve(name string, want expectedStatus, inv *Invocation) (*Ope
 				op.state = opDone
 				op.err = context.Canceled
 				op.collected = true
-				if cleanupErr := op.runCleanups(context.WithoutCancel(op.ctx), cleanups); cleanupErr != nil {
+				if cleanupErr := op.runCleanups(op.ctx, cleanups); cleanupErr != nil {
 					op.cleanupErr = joinErr(op.cleanupErr, cleanupErr)
 				}
 				done = func() { close(op.done) }
