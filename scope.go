@@ -347,8 +347,9 @@ func (s *Scope) SetValue(key, value any) error {
 }
 
 // Operation returns the named operation owned by this scope or one of its
-// parents: the handle a wrapper uses to wait for or collect an operation it
-// delegated through [Scope.Invoke]. Operations that were already collected
+// parents: the handle a wrapper uses to wait for or collect an operation
+// started under this scope's boundary, through [Invocation.Start] or a
+// forward selected with [Call.Scope]. Operations that were already collected
 // are no longer named and are not reported.
 func (s *Scope) Operation(name string) (*Operation, bool) {
 	op := s.lookupOperation(name)

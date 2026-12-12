@@ -63,8 +63,8 @@ type Invocation struct {
 
 	// operation is the operation this background statement reserved, when
 	// the statement carries a & marker and a nested call has been made. A
-	// nested background call from this statement continues it; foreground
-	// statements hold none and start independent operations.
+	// Forward from this statement continues it; foreground statements hold
+	// none and start independent operations through Start.
 	operation *Operation
 
 	// delegates reports that this invocation's command may forward a
@@ -184,7 +184,7 @@ type Call struct {
 }
 
 // A Result reports the outcome of a nested invocation started with
-// [Invocation.Invoke].
+// [Invocation.Invoke], [Invocation.Start], or [Invocation.Forward].
 type Result struct {
 	// Stdout and Stderr hold the nested command's output as its task
 	// reported it. They are populated for every invocation; with
@@ -282,7 +282,7 @@ func (inv *Invocation) Forward(call Call) Result {
 // them.
 func (inv *Invocation) InvokeBlock() Result {
 	if inv.block == nil {
-		return Result{Err: internal(errors.New("command has no block"))}
+		return Result{Err: Usage(errors.New("command has no block"))}
 	}
 	return inv.invoke(Call{Block: inv.block}, modeInvoke, "")
 }
@@ -303,7 +303,7 @@ func (inv *Invocation) InvokeBlock() Result {
 // arbitrary block composition.
 func (inv *Invocation) InvokeScopedBlock(setup func(*Scope) error) Result {
 	if inv.block == nil {
-		return Result{Err: internal(errors.New("command has no block"))}
+		return Result{Err: Usage(errors.New("command has no block"))}
 	}
 	var res Result
 	err := inv.InScope(func(s *Scope) error {
@@ -520,6 +520,11 @@ type outputSink struct {
 //
 // Handlers run synchronously in the calling goroutine.
 func (e *Engine) dispatch(s *State, st *stmt, f *frame) Result {
+	if f == nil {
+		// Script statements dispatch with the zero frame; every caller may
+		// pass nil for it.
+		f = &frame{}
+	}
 	// The nesting bound lives on the state, not on the frames, so it holds
 	// even when a handler invokes through a frame it retained from an
 	// earlier execution. The frame is released on every path, including the
@@ -565,18 +570,19 @@ func (e *Engine) dispatch(s *State, st *stmt, f *frame) Result {
 		OperationName: st.opName,
 		block:         st.body,
 	}
-	if f != nil {
-		if f.ctx != nil {
-			inv.ctx = f.ctx
-		}
-		if f.scope != nil {
-			inv.scope = f.scope
-		}
-		if st.background {
-			// A delegated forward continues the operation the delegating
-			// statement reserved; body statements reserve their own.
-			inv.operation = f.operation
-		}
+	// The frame carries the dispatch settings: the nested execution runs
+	// under the frame's context and scope, and a background statement
+	// continues a forwarded reservation.
+	if f.ctx != nil {
+		inv.ctx = f.ctx
+	}
+	if f.scope != nil {
+		inv.scope = f.scope
+	}
+	if st.background {
+		// A delegated forward continues the operation the delegating
+		// statement reserved; body statements reserve their own.
+		inv.operation = f.operation
 	}
 
 	if st.body != nil && st.name == "" {
@@ -807,8 +813,10 @@ func (e *Engine) runBackground(inv *Invocation, impl Cmd, st *stmt, f *frame) Re
 
 	// Start only against a live scope: a handler that tore the execution
 	// down during Run must not leave behind an operation the disposal would
-	// neither cancel nor report.
-	if err := inv.scope.live(); err != nil {
+	// neither cancel nor report. The owning scope is checked, not the
+	// dispatched one: a forward selected a different boundary, but the
+	// disposal that would cancel and report the operation is the owner's.
+	if err := op.scope.live(); err != nil {
 		releaseIfOwned()
 		return Result{Err: inv.fail(internal(err))}
 	}

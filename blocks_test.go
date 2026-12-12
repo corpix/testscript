@@ -417,7 +417,7 @@ func TestCaptureParityAcrossEntryPoints(t *testing.T) {
 			})
 		}))
 
-	h.run(t, "captureviainvoke do\nemitter\nend\ncaptureviasscope do\nemitter\nend\n")
+	h.run(t, "captureviainvoke do\nemitter\nend\ncaptureviasscope do\nemitter\nend\nemitter\n")
 
 	if invRes.Err != nil {
 		t.Fatalf("Invocation.Invoke: %v", invRes.Err)
@@ -430,6 +430,12 @@ func TestCaptureParityAcrossEntryPoints(t *testing.T) {
 	}
 	if want := "emitted\n"; scopeRes.Stdout != want {
 		t.Errorf("scope-selected invoke Stdout = %q; want %q", scopeRes.Stdout, want)
+	}
+	// The captures kept the output out of the state's buffers, and the
+	// final uncaptured emission routes to the state: the captures were
+	// closed when their invocations returned, not left swallowing output.
+	if got := h.state.Stdout(); got != "emitted\n" {
+		t.Errorf("stdout buffer = %q; want only the post-capture emission", got)
 	}
 }
 

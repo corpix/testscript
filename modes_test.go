@@ -9,9 +9,9 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"strconv"
 	"strings"
 	"testing"
-	"time"
 
 	"git.tatikoma.dev/corpix/testscript"
 )
@@ -177,44 +177,64 @@ func TestPreparationDuringPendingReservation(t *testing.T) {
 }
 
 // TestForwardIntoAnotherScope pins the ownership split across a scope
-// selection: visibility follows the selected scope, while the forwarded
-// reservation keeps its original owner — the operation survives the selected
-// scope's disposal and its statement, and is reported at the teardown.
+// selection: resolution follows the selected scope — the forwarded target
+// resolves to a binding that exists only there — while the forwarded
+// reservation keeps its original owner. The operation outlives the selected
+// scope's disposal and its statement, is left uncollected, and is reported
+// by the state's teardown.
 func TestForwardIntoAnotherScope(t *testing.T) {
 	h := newOperationHarness(t)
-	mustRegister(t, h, "wait", testscript.Wait())
+	var reported string
 	mustRegister(t, h, "shortlived", testscript.Command(
 		testscript.CmdUsage{Summary: "open a scope and delegate through it", Delegates: true},
 		func(inv *testscript.Invocation) (testscript.Task, error) {
-			if err := inv.InScope(func(s *testscript.Scope) error {
-				return inv.Forward(testscript.Call{Scope: s, Name: "worker"}).Err
-			}); err != nil {
-				return nil, err
-			}
-			// The selected scope is disposed; the forwarded operation is
-			// not owned by it and stays running.
-			op, ok := inv.Operation(inv.OperationName)
-			if !ok {
-				return nil, errors.New("the forwarded reservation went missing")
-			}
-			select {
-			case <-op.Done():
-				return nil, errors.New("the selected scope's disposal canceled the forwarded operation")
-			default:
-			}
-			h.appendLog("survived scope")
-			return nil, nil
+			return nil, inv.InScope(func(s *testscript.Scope) error {
+				// The target is bound only in the selected scope: if the
+				// forward resolved anywhere else, it would fail as unknown.
+				if err := s.Bind("worker", testscript.Command(
+					testscript.CmdUsage{Summary: "record the selected scope", Async: true},
+					func(inv *testscript.Invocation) (testscript.Task, error) {
+						return func(ctx context.Context) (string, string, error) {
+							<-ctx.Done()
+							return "", "", ctx.Err()
+						}, nil
+					})); err != nil {
+					return err
+				}
+				if err := inv.Forward(testscript.Call{Scope: s, Name: "worker"}).Err; err != nil {
+					return err
+				}
+				// The selected scope is disposed; the forwarded operation is
+				// not owned by it and stays running.
+				op, ok := inv.Operation(inv.OperationName)
+				if !ok {
+					return errors.New("the forwarded reservation went missing")
+				}
+				select {
+				case <-op.Done():
+					return errors.New("the selected scope's disposal canceled the forwarded operation")
+				default:
+				}
+				h.appendLog("survived scope")
+				return nil
+			})
 		}))
 
-	h.run(t, "shortlived &op\nprobe op\ncancel op\nwait op\nprobe op\n")
-	want := []string{"start op", "survived scope", "running op", "cause canceled by request", "unknown op"}
+	h.run(t, "shortlived &op\nprobe op\n")
+	want := []string{"survived scope", "running op"}
 	if got := strings.Join(h.log, "|"); got != strings.Join(want, "|") {
 		t.Errorf("log = %q; want %q", got, strings.Join(want, "|"))
 	}
 
+	// The operation was never collected: the teardown cancels and reports
+	// it under the reserved name.
 	var log bytes.Buffer
-	if err := h.state.CloseAndWait(&log); err != nil {
-		t.Fatalf("close: %v", err)
+	if err := h.state.CloseAndWait(&log); err == nil || !strings.Contains(err.Error(), `"op"`) {
+		t.Fatalf("close = %v; want the forwarded operation reported", err)
+	}
+	reported = log.String()
+	if !strings.Contains(reported, "background op completed") {
+		t.Errorf("teardown log = %q; want the operation's completion report", reported)
 	}
 }
 
@@ -237,60 +257,65 @@ func TestStartIntoSelectedScopeIsOwnedByIt(t *testing.T) {
 	}
 }
 
-// TestScopeSelectionInheritsContext pins that context remains an invocation
-// concern under a scope selection: the call's derivation governs the nested
-// execution, the operation is owned by — and reported through — the selected
-// scope, and its output reaches the caller without touching the state's
-// buffers.
-func TestScopeSelectionInheritsContext(t *testing.T) {
-	h := newOperationHarness(t)
-	mustRegister(t, h, "deadline", testscript.Command(
-		testscript.CmdUsage{Summary: "run until canceled", Async: true},
-		func(inv *testscript.Invocation) (testscript.Task, error) {
-			return func(ctx context.Context) (string, string, error) {
-				<-ctx.Done()
-				return "deadline output\n", "", ctx.Err()
-			}, nil
-		}))
-	mustRegister(t, h, "launchbounded", testscript.Command(
-		testscript.CmdUsage{Summary: "start a worker in a scope, under a derivation"},
-		func(inv *testscript.Invocation) (testscript.Task, error) {
-			return nil, inv.InScope(func(s *testscript.Scope) error {
-				res := inv.Start(testscript.Call{
-					Scope: s,
-					Name:  "deadline",
-					Derive: func(p context.Context) (context.Context, context.CancelFunc) {
-						return context.WithTimeout(p, 50*time.Millisecond)
-					},
-				}, "dl")
-				if res.Err != nil {
-					return res.Err
-				}
-				op, ok := s.Operation("dl")
-				if !ok {
-					return errors.New("operation dl missing from the selected scope")
-				}
-				opRes, resErr := op.Collect(context.Background())
-				if resErr != nil {
-					return resErr
-				}
-				if opRes.Err == nil {
-					return errors.New("want the deadline to interrupt the operation")
-				}
-				if opRes.Stdout != "deadline output\n" {
-					return errors.New("the operation's output went missing")
-				}
-				h.appendLog("collected under derivation")
-				return nil
-			})
-		}))
+// scopeKey marks the derivation a nested invocation carries into a scope
+// selected by Call.Scope.
+type scopeKey struct{}
 
-	h.run(t, "launchbounded\n")
-	if len(h.log) != 1 || h.log[0] != "collected under derivation" {
-		t.Errorf("log = %q; want the collected confirmation", h.log)
+// TestScopeSelectionInheritsContext pins that context remains an invocation
+// concern under a scope selection. The scope is opened by one command under
+// the state's base context; a deeper invocation carries its own derivation
+// and dispatches into that scope: the target must observe the invoking
+// invocation's derived context, not the scope's opening context — with the
+// derivation removed, the same dispatch sees no value.
+func TestScopeSelectionInheritsContext(t *testing.T) {
+	newH := func(t *testing.T, derive bool) (*harness, string) {
+		h := newHarness(t, context.Background(), nil, nil)
+		var selected *testscript.Scope
+		want := "ctx=\"derived\""
+		if !derive {
+			want = "ctx=\"\""
+		}
+		mustRegister(t, h, "opener", testscript.Command(
+			testscript.CmdUsage{Summary: "open the scope and run the dispatcher in it", Block: "<action...>"},
+			func(inv *testscript.Invocation) (testscript.Task, error) {
+				return nil, inv.InScope(func(s *testscript.Scope) error {
+					selected = s
+					return inv.Invoke(testscript.Call{Scope: s, Block: inv.Block()}).Err
+				})
+			}))
+		mustRegister(t, h, "dispatcher", testscript.Command(
+			testscript.CmdUsage{Summary: "derive a context, then dispatch into the scope", Delegates: true},
+			func(inv *testscript.Invocation) (testscript.Task, error) {
+				call := testscript.Call{Scope: selected, Name: "probe"}
+				if derive {
+					call.Derive = func(p context.Context) (context.Context, context.CancelFunc) {
+						return context.WithValue(p, scopeKey{}, "derived"), func() {}
+					}
+				}
+				return nil, inv.Forward(call).Err
+			}))
+		mustRegister(t, h, "probe", testscript.Command(
+			testscript.CmdUsage{Summary: "report the invocation context"},
+			func(inv *testscript.Invocation) (testscript.Task, error) {
+				v, _ := inv.Context().Value(scopeKey{}).(string)
+				h.appendLog("ctx=" + strconv.Quote(v))
+				return nil, nil
+			}))
+		return h, want
 	}
-	if h.state.Stdout() != "" {
-		t.Errorf("stdout buffer = %q; want it untouched by the operation's output", h.state.Stdout())
+
+	h, want := newH(t, true)
+	h.run(t, "opener do\ndispatcher\nend\n")
+	if len(h.log) != 1 || h.log[0] != want {
+		t.Errorf("log = %q; want %q: the dispatch must run under the invoking invocation's context", h.log, want)
+	}
+
+	// Without the derivation the dispatch observes the absence: the value
+	// comes from the invocation, never from the scope's opening context.
+	h, want = newH(t, false)
+	h.run(t, "opener do\ndispatcher\nend\n")
+	if len(h.log) != 1 || h.log[0] != want {
+		t.Errorf("log = %q; want %q: a scope selection adds no context of its own", h.log, want)
 	}
 }
 
@@ -333,37 +358,59 @@ func TestInvokeBlockWithoutBlock(t *testing.T) {
 
 // TestInvokeScopedBlockSetupFailure pins the scoped-block lifecycle under a
 // partial setup: a setup failure disposes the scope — cleanups run — and the
-// block never executes, with the setup's classification preserved and any
-// cleanup failure joined as a terminal outcome.
+// block never executes. The setup's own classification is preserved (a
+// negated statement absorbs it, exactly like a command failure), while a
+// cleanup failure joins it as an engine-classified terminal outcome no
+// expectation absorbs.
 func TestInvokeScopedBlockSetupFailure(t *testing.T) {
-	h := newHarness(t, context.Background(), nil, nil)
-	mustRegister(t, h, "inside", testscript.Command(
-		testscript.CmdUsage{Summary: "record a body execution"},
-		func(inv *testscript.Invocation) (testscript.Task, error) {
-			h.appendLog("body ran")
-			return nil, nil
-		}))
-	mustRegister(t, h, "withsetup", testscript.Command(
-		testscript.CmdUsage{Summary: "acquire, then run the block", Block: "<action...>"},
-		func(inv *testscript.Invocation) (testscript.Task, error) {
-			return nil, inv.InvokeScopedBlock(func(s *testscript.Scope) error {
-				if err := s.OnCleanup(func(context.Context) error {
-					h.appendLog("cleanup")
-					return nil
-				}); err != nil {
-					return err
-				}
-				return testscript.OperationFailed(errors.New("setup boom"))
-			}).Err
-		}))
+	newH := func(t *testing.T, cleanupErr error) *harness {
+		h := newHarness(t, context.Background(), nil, nil)
+		mustRegister(t, h, "inside", testscript.Command(
+			testscript.CmdUsage{Summary: "record a body execution"},
+			func(inv *testscript.Invocation) (testscript.Task, error) {
+				h.appendLog("body ran")
+				return nil, nil
+			}))
+		mustRegister(t, h, "withsetup", testscript.Command(
+			testscript.CmdUsage{Summary: "acquire, then run the block", Block: "<action...>"},
+			func(inv *testscript.Invocation) (testscript.Task, error) {
+				return nil, inv.InvokeScopedBlock(func(s *testscript.Scope) error {
+					if err := s.OnCleanup(func(context.Context) error {
+						h.appendLog("cleanup")
+						return cleanupErr
+					}); err != nil {
+						return err
+					}
+					return testscript.OperationFailed(errors.New("setup boom"))
+				}).Err
+			}))
+		return h
+	}
 
+	// The block never runs and the cleanup does.
+	h := newH(t, nil)
 	err := h.runErr(t, "withsetup do\ninside\nend\nnote unreachable\n")
 	if !strings.Contains(err.Error(), "setup boom") {
 		t.Fatalf("error = %v; want the setup failure classified", err)
 	}
-	want := []string{"cleanup"}
-	if got := strings.Join(h.log, "|"); got != strings.Join(want, "|") {
-		t.Errorf("log = %q; want the disposal's cleanup and no body execution", got)
+	if got, want := strings.Join(h.log, "|"), "cleanup"; got != want {
+		t.Errorf("log = %q; want %q", got, want)
+	}
+
+	// The setup's classification is preserved: a negated statement absorbs
+	// the operation failure exactly like a command's own.
+	h = newH(t, nil)
+	h.run(t, "! withsetup do\nend\nnote reached\n")
+	if !slicesContainsPrefix(h.log, "reached") {
+		t.Errorf("log = %q; want the negated scoped block to absorb its setup failure", h.log)
+	}
+
+	// A cleanup failure joins the outcome and is terminal: no expectation
+	// absorbs it.
+	h = newH(t, errors.New("release boom"))
+	err = h.runErr(t, "! withsetup do\nend\n")
+	if !strings.Contains(err.Error(), "setup boom") || !strings.Contains(err.Error(), "cleanup: release boom") {
+		t.Fatalf("error = %v; want the setup failure and the cleanup failure joined", err)
 	}
 }
 
