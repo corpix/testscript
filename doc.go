@@ -98,6 +98,33 @@
 // [Invocation.Raw] fragments so the invoked command's own expansion rules
 // apply, and use [Literal] for computed arguments; nothing is expanded twice.
 //
+// A command declares its execution modes structurally, through
+// [Handlers]: [Handlers.Foreground] serves foreground statements, and
+// [Handlers.Background] serves background statements and the targets of
+// Start and Forward. An unsupported mode is a usage error rejected before
+// the handler runs. The handler outcomes are uniform:
+//
+//	handler result      foreground                        background
+//	nil, nil            success                           success only if the reservation is satisfied
+//	task, nil           task runs synchronously           task initiates the reserved operation
+//	nil, error          classified outcome propagated     same
+//	task, error         internal error in both modes      same
+//
+// Context cancellation is the authoritative lifetime termination signal for
+// resources associated with that context: cancellation initiates the
+// cleanup, and a task returns only after the cleanup it is responsible for
+// has completed. During a background handler, [Invocation.Context] is the
+// operation context — the same value the task receives — and the engine
+// cancels it on every terminal path: completion, explicit cancellation,
+// scope disposal, lineage discard, deadline, failed initiation, failed
+// forward, and a task rejected after the handler ran. A foreground
+// invocation context does not necessarily terminate when the handler
+// returns: handler-local resources follow ordinary Go scoping, scope-owned
+// resources use [Scope.OnCleanup], and operation-owned resources use
+// [Invocation.OnCleanup] — registered cleanups the engine runs
+// synchronously at the operation's end, after cancellation and before the
+// operation is observed as complete.
+//
 // [Invocation.Invoke] adds a dispatcher frame only: no state isolation, no
 // resource ownership, no cleanup boundaries. Nesting depth is bounded. An
 // outstanding background reservation does not restrict Invoke: independent
@@ -108,9 +135,8 @@
 // [Invocation.Forward] delegates the calling statement's execution, in the
 // foreground and the background alike: in the foreground it runs the target
 // synchronously, in a background statement it transfers the statement's
-// reservation. Delegation requires [CmdUsage.Delegates]; a forward cannot
-// rename an operation, because the reserved name travels with the
-// reservation.
+// reservation. A forward cannot rename an operation, because the reserved
+// name travels with the reservation.
 //
 // A command classifies its failures with [OperationFailed], [Assertion] or [Usage].
 // Unclassified errors, usage errors, engine errors and cancellation are
@@ -167,13 +193,13 @@
 //	fetch &data
 //	sleep 1s &
 //
-// A background command that declares [CmdUsage.Delegates] hands its statement
-// to another command with [Invocation.Forward]: in the foreground the target
-// runs synchronously, and in a background statement the reserved operation is
+// Any command with a Background handler hands its statement to another
+// command with [Invocation.Forward]: in the foreground the target runs
+// synchronously, and in a background statement the reserved operation is
 // continued — under the reserved name and expectation, however deep the
 // modifiers nest. A reservation is satisfied at most once; a failed forward
 // restores it, and the handler may retry the forward or fall back to its own
-// task where its declaration permits one. An
+// task. An
 // operation outlives its initiating invocation and
 // is canceled when its owner scope is disposed, or when the state's base
 // context is canceled: every scope derives a cancellation lineage from its
