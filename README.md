@@ -39,7 +39,7 @@ func TestService(t *testing.T) {
 	// that releases the resource afterwards.
 	register("with", testscript.Command(
 		testscript.CmdUsage{Summary: "acquire a resource", Args: "name", Block: "<action...>"},
-		func(inv *testscript.Invocation) (testscript.Task, error) {
+		testscript.Handlers{Foreground: func(inv *testscript.Invocation) (testscript.Task, error) {
 			return nil, inv.InScope(func(s *testscript.Scope) error {
 				if err := s.SetValue("res", inv.Args[0]); err != nil {
 					return err
@@ -57,7 +57,7 @@ func TestService(t *testing.T) {
 		}))
 	register("note", testscript.Command(
 		testscript.CmdUsage{Summary: "record a message", Args: "what..."},
-		func(inv *testscript.Invocation) (testscript.Task, error) {
+		testscript.Handlers{Foreground: func(inv *testscript.Invocation) (testscript.Task, error) {
 			t.Log(strings.Join(inv.Args, " "))
 			return nil, nil
 		}))
