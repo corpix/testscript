@@ -4,8 +4,8 @@
 // TestTreeSitterCompat dumps a normalized interpretation of each fixture
 // from the Go parser (parseStmt is the source of truth) and from the
 // tree-sitter CLI's S-expression tree, and compares the two sequences.
-// The CLI is looked up on PATH; when it is absent the tests are skipped,
-// so a plain `go test` outside the nix devshell stays green.
+// The CLI is part of the development environment and its absence fails
+// the tests rather than skipping them.
 //
 // TestTreeSitterCompatDivergences pins the sanctioned differences on
 // malformed input: places where the Go parser reports an error that
@@ -483,8 +483,8 @@ fields:
 
 func TestTreeSitterCompat(t *testing.T) {
 	cli, err := exec.LookPath("tree-sitter")
-	if err != nil || testing.Short() {
-		t.Skip("tree-sitter CLI not available")
+	if err != nil {
+		t.Fatalf("tree-sitter CLI not found on PATH: %v", err)
 	}
 
 	// Build the parser once, serially: concurrent CLI invocations would
@@ -578,8 +578,8 @@ func abs(t *testing.T, path string) string {
 // region coverage rather than per-line shapes.
 func TestTreeSitterCompatDivergences(t *testing.T) {
 	cli, err := exec.LookPath("tree-sitter")
-	if err != nil || testing.Short() {
-		t.Skip("tree-sitter CLI not available")
+	if err != nil {
+		t.Fatalf("tree-sitter CLI not found on PATH: %v", err)
 	}
 
 	script := `! ? echo duplicated
