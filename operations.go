@@ -295,7 +295,7 @@ func (op *Operation) releaseLocked() {
 	// closed the completion channel. Both paths release the watch and name.
 	discarded := op.discarded
 	op.discarded = false
-	op.value, op.published = nil, false
+	op.clearValueLocked()
 	if !discarded {
 		op.state = opDone
 		op.err = context.Canceled
@@ -382,7 +382,10 @@ func (op *Operation) publish(value any) error {
 func (op *Operation) Resource() (any, bool) {
 	op.mu.Lock()
 	defer op.mu.Unlock()
-	return op.value, op.published && op.state != opDone
+	if !op.published || op.state == opDone {
+		return nil, false
+	}
+	return op.value, true
 }
 
 // setSuccessor records next as this operation's replacement: the operation a
@@ -448,7 +451,7 @@ func (op *Operation) start(task Task) error {
 				op.err = internal(errors.New("operation exited without returning"))
 			}
 			op.mu.Lock()
-			op.value, op.published = nil, false
+			op.clearValueLocked()
 			op.mu.Unlock()
 			op.elapsed = time.Since(op.startedAt)
 			op.cancel(context.Canceled)
@@ -539,6 +542,15 @@ func (s *Scope) lookupOperation(name string) *Operation {
 		}
 	}
 	return nil
+}
+
+// clearValueLocked drops the published value: called when the operation
+// completes, when its reservation is released or discarded, and when a
+// failed forward restores the reservation — the producer that published
+// closed the value on its error path, so a retry's publication or a fallback
+// task must not serve it. The caller holds op.mu.
+func (op *Operation) clearValueLocked() {
+	op.value, op.published = nil, false
 }
 
 // pendingOps returns the scope's operations that have not been collected

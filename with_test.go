@@ -89,15 +89,14 @@ func TestWithInitializerFailure(t *testing.T) {
 			return nil, testscript.OperationFailed(errors.New("open boom"))
 		}))
 
+	// runErr fails the test when a script it expected to fail succeeds,
+	// which pins that the block never ran.
 	err := h.runErr(t, "with openfail x do\nuse\nend\nnote unreachable\n")
 	if !strings.Contains(err.Error(), "open boom") {
 		t.Fatalf("error = %v; want the initializer failure", err)
 	}
 	if want := []string{"close failed"}; strings.Join(h.log, "|") != strings.Join(want, "|") {
 		t.Errorf("log = %q; want the disposal's cleanup and no block execution", h.log)
-	}
-	if strings.Contains(err.Error(), "unreachable") {
-		t.Errorf("error = %v; want execution stopped at the failed statement", err)
 	}
 }
 

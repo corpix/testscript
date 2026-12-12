@@ -1111,6 +1111,9 @@ func Symlink() Cmd {
 // deadline — names the operation it was interrupted on and leaves it and the
 // remaining operations untouched, running and uncollected, for a later wait
 // or collection. The interruption is an engine-classified failure.
+//
+// Operation arguments are references (*name). A bare name still works and
+// records a deprecation warning.
 func Wait() Cmd {
 	return Command(
 		CmdUsage{
@@ -1122,6 +1125,11 @@ func Wait() Cmd {
 			for i, arg := range inv.Raw {
 				name, ok := arg.Ref()
 				if !ok {
+					if strings.HasPrefix(arg.text(), "*") {
+						// A star-shaped token that is not a reference (an
+						// invalid name, or an expansion) was meant as one.
+						return nil, Usage(fmt.Errorf("not an operation reference; write *name"))
+					}
 					// A bare operation name still works; the reference
 					// notation is the recommended spelling.
 					name = inv.Args[i]
@@ -1136,10 +1144,11 @@ func Wait() Cmd {
 		})
 }
 
-// Cancel asks a background operation to stop. Cancellation is a request:
-// the operation terminates by observing its context, and the wait command
-// reports how it ended. Canceling an operation that has already completed
-// does nothing.
+// Cancel asks a background operation to stop. The argument is an operation
+// reference (*name); a bare name still works and records a deprecation
+// warning. Cancellation is a request: the operation terminates by observing
+// its context, and the wait command reports how it ended. Canceling an
+// operation that has already completed does nothing.
 func Cancel() Cmd {
 	return Command(
 		CmdUsage{
@@ -1152,6 +1161,9 @@ func Cancel() Cmd {
 			}
 			name, ok := inv.Raw[0].Ref()
 			if !ok {
+				if strings.HasPrefix(inv.Raw[0].text(), "*") {
+					return nil, Usage(fmt.Errorf("not an operation reference; write *name"))
+				}
 				name = inv.Args[0]
 				inv.Deprecate(fmt.Sprintf("bare operation name %q; write *%s", name, name))
 			}

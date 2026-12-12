@@ -2017,7 +2017,9 @@ func TestReservedOperationLifecycle(t *testing.T) {
 // TestOperationResource pins the publication contract: a background
 // statement's handler publishes synchronously during initiation, the next
 // statement observes the value without waiting for the background goroutine,
-// and the value is gone once the operation completes and is collected.
+// and the collected operation releases its name. The value's own
+// unavailability after completion is pinned below through a retained
+// handle.
 func TestOperationResource(t *testing.T) {
 	h := newOperationHarness(t)
 	mustRegister(t, h, "wait", testscript.Wait())
@@ -2127,44 +2129,153 @@ func TestPublishRejections(t *testing.T) {
 	if err2 := h.state.CloseAndWait(io.Discard); err2 != nil {
 		t.Fatalf("close: %v", err2)
 	}
+
+	// A discarded reservation is no longer pending: the late publication
+	// fails and the value never becomes observable.
+	discardH := newOperationHarness(t)
+	mustRegister(t, discardH, "discarder", testscript.Command(
+		testscript.CmdUsage{Summary: "cancel the reservation, then publish", Async: true},
+		func(inv *testscript.Invocation) (testscript.Task, error) {
+			if op, ok := inv.Operation(inv.OperationName); ok {
+				op.Cancel()
+			}
+			return nil, inv.Publish("late")
+		}))
+	err = discardH.runErr(t, "discarder &d\n")
+	if !strings.Contains(err.Error(), "no longer pending") {
+		t.Fatalf("error = %v; want the discarded reservation's publication rejected", err)
+	}
+	if err2 := discardH.state.CloseAndWait(io.Discard); err2 != nil {
+		t.Fatalf("close: %v", err2)
+	}
 }
 
 // TestPublishFailedInitiation pins the rollback contract: a producer that
 // publishes and then fails initiation leaves nothing published — the
-// reservation is released, the value is unreachable, and the producer closed
-// the resource on its own error path.
+// reservation is released, the producer closes the value on its own error
+// path, and a tolerable failure lets the same script observe the engine's
+// rollback through a retained handle.
 func TestPublishFailedInitiation(t *testing.T) {
-	type session struct{ name string }
+	type res struct{ name string }
 	var closed []string
+	var retained *testscript.Operation
 	h := newOperationHarness(t)
 	mustRegister(t, h, "openres", testscript.Command(
 		testscript.CmdUsage{Summary: "publish, then fail initiation", Async: true},
 		func(inv *testscript.Invocation) (testscript.Task, error) {
-			res := &session{name: "lost"}
-			if err := inv.Publish(res); err != nil {
+			r := &res{name: "lost"}
+			if err := inv.Publish(r); err != nil {
 				return nil, err
 			}
-			closed = append(closed, res.name)
-			return nil, errors.New("open failed after publishing")
+			retained, _ = inv.Operation(inv.OperationName)
+			closed = append(closed, r.name)
+			return nil, testscript.OperationFailed(errors.New("open failed after publishing"))
 		}))
-	mustRegister(t, h, "peek", testscript.Command(
-		testscript.CmdUsage{Summary: "read the published resource", Args: "name"},
+	mustRegister(t, h, "peeklost", testscript.Command(
+		testscript.CmdUsage{Summary: "read the retained operation's resource"},
 		func(inv *testscript.Invocation) (testscript.Task, error) {
-			op, ok := inv.Operation(inv.Args[0])
-			if !ok {
-				return nil, errors.New("operation missing")
+			_, ok := retained.Resource()
+			if ok {
+				return nil, errors.New("the failed producer's value is still published")
 			}
-			if _, ok := op.Resource(); !ok {
-				return nil, errors.New("resource unavailable")
-			}
+			h.appendLog("rolled back")
 			return nil, nil
 		}))
 
-	err := h.runErr(t, "openres &lost\npeek lost\n")
-	if !strings.Contains(err.Error(), "open failed after publishing") {
-		t.Fatalf("error = %v; want the failed initiation reported", err)
-	}
+	// The tolerable failure lets the script continue: the engine's rollback
+	// is observable in the same script.
+	h.run(t, "? openres &lost\npeeklost\n")
 	if len(closed) != 1 || closed[0] != "lost" {
 		t.Errorf("closed = %v; want the producer to have closed its resource", closed)
+	}
+	if want := []string{"rolled back"}; strings.Join(h.log, "|") != strings.Join(want, "|") {
+		t.Errorf("log = %q; want the engine's rollback observed", h.log)
+	}
+	if err := h.state.CloseAndWait(io.Discard); err != nil {
+		t.Fatalf("close: %v", err)
+	}
+}
+
+// TestPublishForwardFailureRollsBack pins the continuation-path rollback: a
+// producer that publishes and then fails behind a delegating modifier leaves
+// the reservation unpublished — a fallback task's operation serves no value,
+// and a retrying publisher may publish anew.
+func TestPublishForwardFailureRollsBack(t *testing.T) {
+	type res struct{ name string }
+	newH := func(t *testing.T) *harness {
+		h := newOperationHarness(t)
+		mustRegister(t, h, "wait", testscript.Wait())
+		mustRegister(t, h, "worker", testscript.Command(
+			testscript.CmdUsage{Summary: "run in the background until canceled", Async: true},
+			func(inv *testscript.Invocation) (testscript.Task, error) {
+				return func(ctx context.Context) (string, string, error) {
+					<-ctx.Done()
+					return "", "", ctx.Err()
+				}, nil
+			}))
+		mustRegister(t, h, "producer", testscript.Command(
+			testscript.CmdUsage{Summary: "publish the dead resource, then fail", Async: true, Delegates: true},
+			func(inv *testscript.Invocation) (testscript.Task, error) {
+				if err := inv.Publish(&res{name: "dead"}); err != nil {
+					return nil, err
+				}
+				return nil, errors.New("no work")
+			}))
+		mustRegister(t, h, "freshproducer", testscript.Command(
+			testscript.CmdUsage{Summary: "publish the fresh resource", Async: true, Delegates: true},
+			func(inv *testscript.Invocation) (testscript.Task, error) {
+				if err := inv.Publish(&res{name: "fresh"}); err != nil {
+					return nil, err
+				}
+				return func(ctx context.Context) (string, string, error) {
+					<-ctx.Done()
+					return "", "", ctx.Err()
+				}, nil
+			}))
+		mustRegister(t, h, "chain", testscript.Command(
+			testscript.CmdUsage{Summary: "forward to each named command in turn", Args: "<command>...", Async: true, Delegates: true},
+			func(inv *testscript.Invocation) (testscript.Task, error) {
+				for _, name := range inv.Args {
+					if res := inv.Forward(testscript.Call{Name: name}); res.Err == nil {
+						return nil, nil
+					}
+				}
+				return func(ctx context.Context) (string, string, error) {
+					<-ctx.Done()
+					return "", "", ctx.Err()
+				}, nil
+			}))
+		mustRegister(t, h, "peek", testscript.Command(
+			testscript.CmdUsage{Summary: "read the referenced resource", Args: "*ref"},
+			func(inv *testscript.Invocation) (testscript.Task, error) {
+				op, err := inv.ResolveRef(inv.Raw[0])
+				if err != nil {
+					return nil, err
+				}
+				v, ok := op.Resource()
+				if !ok {
+					h.appendLog("unpublished")
+					return nil, nil
+				}
+				h.appendLog("serves " + v.(*res).name)
+				return nil, nil
+			}))
+		return h
+	}
+
+	// The fallback task's operation serves no value: the failed producer's
+	// publication was rolled back with the reservation.
+	h := newH(t)
+	h.run(t, "chain producer &op\npeek *op\nprobe op\n")
+	if want := []string{"unpublished", "running op"}; strings.Join(h.log, "|") != strings.Join(want, "|") {
+		t.Errorf("log = %q; want %q", h.log, want)
+	}
+
+	// A retrying publisher publishes anew: the started operation serves the
+	// fresh value, not the dead producer's.
+	h = newH(t)
+	h.run(t, "chain producer freshproducer &op\npeek *op\nprobe op\n")
+	if want := []string{"serves fresh", "running op"}; strings.Join(h.log, "|") != strings.Join(want, "|") {
+		t.Errorf("log = %q; want %q", h.log, want)
 	}
 }

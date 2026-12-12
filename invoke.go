@@ -107,7 +107,7 @@ func (inv *Invocation) Value(key any) (any, bool) {
 func (inv *Invocation) ResolveRef(arg Arg) (*Operation, error) {
 	name, ok := arg.Ref()
 	if !ok {
-		return nil, internal(errors.New("not an operation reference; write *name"))
+		return nil, Usage(errors.New("not an operation reference; write *name"))
 	}
 	op := inv.lookupOperation(name)
 	if op == nil {
@@ -792,8 +792,12 @@ func (e *Engine) runBackground(inv *Invocation, impl Cmd, st *stmt, f *frame) Re
 				op.mu.Unlock()
 				return
 			}
-			// The forward failed: restore the reservation's context and
-			// release the refinement's timer.
+			// The forward failed: restore the reservation's context,
+			// release the refinement's timer, and drop any value the
+			// failed producer published — its error path closed the
+			// resource, and a retry's publication or a fallback task must
+			// not serve it.
+			op.clearValueLocked()
 			refined := op.cancel
 			op.ctx, op.cancel = prevCtx, prevCancel
 			op.mu.Unlock()

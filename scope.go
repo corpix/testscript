@@ -446,7 +446,9 @@ func (s *Scope) reserve(name string, want expectedStatus, inv *Invocation) (*Ope
 				// and discard it as an already-consumed outcome — nothing to
 				// report at the disposal. The registry entry and this watch
 				// are dropped by the statement's own release, which runs on
-				// the executing goroutine and recognizes the discard.
+				// the executing goroutine and recognizes the discard. The
+				// published value goes with the reservation.
+				op.clearValueLocked()
 				op.discarded = true
 				op.cancel(context.Canceled)
 				op.state = opDone

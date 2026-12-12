@@ -99,6 +99,12 @@ type tbRecorder struct {
 	testing.TB
 	failures []string
 	skipped  bool
+	logs     []string
+}
+
+func (r *tbRecorder) Logf(format string, args ...any) {
+	r.TB.Logf(format, args...)
+	r.logs = append(r.logs, fmt.Sprintf(format, args...))
 }
 
 func (r *tbRecorder) Error(args ...any) {
@@ -127,6 +133,38 @@ func (r *tbRecorder) Skipf(format string, args ...any) {
 
 func (r *tbRecorder) Skipped() bool {
 	return r.skipped
+}
+
+// TestRunSurfacesWarnings pins that scripttest.Run reports recorded
+// deprecation warnings through the test log: the transcript may be dropped
+// by quiet sections, but the host always sees what a migration would need.
+func TestRunSurfacesWarnings(t *testing.T) {
+	engine := scripttest.NewEngine()
+	s, err := testscript.NewState(context.Background(), t.TempDir(), os.Environ())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := engine.Register("oldway", testscript.Command(
+		testscript.CmdUsage{Summary: "use the deprecated form"},
+		func(inv *testscript.Invocation) (testscript.Task, error) {
+			inv.Deprecate("write newway instead")
+			return nil, nil
+		})); err != nil {
+		t.Fatal(err)
+	}
+
+	tb := &tbRecorder{TB: t}
+	scripttest.Run(tb, engine, s, "inline.txt", strings.NewReader("oldway\n"))
+
+	found := false
+	for _, entry := range tb.logs {
+		if strings.Contains(entry, "deprecated") && strings.Contains(entry, "write newway instead") {
+			found = true
+		}
+	}
+	if !found {
+		t.Errorf("logs = %q; want the deprecation warning surfaced", tb.logs)
+	}
 }
 
 func TestAll(t *testing.T) {

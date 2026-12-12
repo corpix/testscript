@@ -36,19 +36,17 @@ func TestDeprecationWarnings(t *testing.T) {
 	if len(warnings) != 3 {
 		t.Fatalf("warnings = %v; want one per distinct statement", warnings)
 	}
-	for i, w := range warnings {
+	for i, wantLine := range []int{1, 2, 4} {
+		w := warnings[i]
 		if w.Kind != testscript.Deprecated {
 			t.Errorf("warnings[%d].Kind = %v; want deprecated", i, w.Kind)
 		}
-		if w.File != "testscript.txt" || w.Line == 0 {
-			t.Errorf("warnings[%d] = %s:%d; want the emitting statement's location", i, w.File, w.Line)
+		if w.File != "testscript.txt" || w.Line != wantLine {
+			t.Errorf("warnings[%d] = %s:%d; want testscript.txt:%d", i, w.File, w.Line, wantLine)
 		}
 		if w.Message != "write newway instead" {
 			t.Errorf("warnings[%d].Message = %q", i, w.Message)
 		}
-	}
-	if warnings[0].Line >= warnings[1].Line {
-		t.Errorf("lines = %d, %d; want the block's inner statement last", warnings[0].Line, warnings[1].Line)
 	}
 	if n := strings.Count(out, "[deprecated]"); n != 3 {
 		t.Errorf("transcript renders the warning %d times; want once per statement:\n%s", n, out)

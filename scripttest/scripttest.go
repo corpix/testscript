@@ -85,6 +85,12 @@ func Run(t testing.TB, e *testscript.Engine, s *testscript.State, filename strin
 				err = closeErr
 			}
 
+			// Surface recorded warnings: the host never fails because of
+			// them, but a migration should see them in the test log.
+			for _, w := range s.Warnings() {
+				t.Logf("%s: %s", filename, w)
+			}
+
 			if log.Len() > 0 {
 				t.Log(strings.TrimSuffix(log.String(), "\n"))
 			}
@@ -245,9 +251,6 @@ func Test(t *testing.T, ctx context.Context, engine *testscript.Engine, env []st
 			// will work better seeing the full path relative to cmd/go
 			// (where the "go test" command is usually run).
 			Run(t, engine, s, file, bytes.NewReader(a.Comment))
-			for _, w := range s.Warnings() {
-				t.Logf("%s: %s", name, w)
-			}
 		})
 	}
 }

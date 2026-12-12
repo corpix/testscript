@@ -183,8 +183,8 @@
 // operations by name or in aggregate — respecting the waiting invocation's
 // context — and [Cancel] asks one to stop:
 //
-//	cancel data
-//	wait data
+//	cancel *data
+//	wait *data
 //	wait
 //
 // Cancellation is a request, not

@@ -74,8 +74,8 @@ exec serve --addr :8080 &server
 with db do
     note migrated
 end
-cancel server
-wait server
+cancel *server
+wait *server
 `))
 }
 ```
@@ -90,8 +90,8 @@ exec serve --addr :8080 &server     # background operation, named "server"
 with db do                          # user-defined block command
     note migrated                   #   the handler executes this body
 end
-cancel server                       # cooperative cancellation
-wait server                         # collect the outcome
+cancel *server                      # cooperative cancellation
+wait *server                        # collect the outcome
 ```
 
 Conditions guard statements and block headers; `!`/`?` set expectations that

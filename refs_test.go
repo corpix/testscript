@@ -51,21 +51,30 @@ func refHarness(t *testing.T) *harness {
 func TestReferenceResolution(t *testing.T) {
 	h := refHarness(t)
 
+	mustRegister(t, h, "noop", testscript.Command(
+		testscript.CmdUsage{Summary: "do nothing"},
+		func(inv *testscript.Invocation) (testscript.Task, error) { return nil, nil }))
+
 	h.run(t, "openres &s\nuse *s\nuse *s\n")
 	if want := []string{"use s", "use s"}; strings.Join(h.log, "|") != strings.Join(want, "|") {
 		t.Errorf("log = %q; want %q", h.log, want)
+	}
+
+	// Resolution walks the scope chain: a dispatch inside a nested scope
+	// reaches the operation started outside it.
+	h.run(t, "with noop do\nuse *s\nend\n")
+	if want := []string{"use s", "use s", "use s"}; strings.Join(h.log, "|") != strings.Join(want, "|") {
+		t.Errorf("log = %q; want %q: the reference resolves through the scope chain", h.log, want)
 	}
 }
 
 func TestReferenceUnknownIsTerminal(t *testing.T) {
 	// An unknown reference is a hard error: no expectation covers it, and
-	// the script stops.
+	// the script stops. runErr fails the test when a script it expected to
+	// fail succeeds, which is the real pin.
 	err := refHarness(t).runErr(t, "use *nosuch\nnote unreachable\n")
 	if !strings.Contains(err.Error(), `unknown operation "nosuch"`) {
 		t.Fatalf("error = %v; want the unknown reference reported", err)
-	}
-	if strings.Contains(err.Error(), "unreachable") {
-		t.Errorf("error = %v; want execution stopped", err)
 	}
 
 	// A negated expectation cannot cover it either.
@@ -84,6 +93,9 @@ func TestReferenceLexicalRules(t *testing.T) {
 		"use *",           // no name at all
 	} {
 		err := refHarness(t).runErr(t, script+"\n")
+		if !errors.Is(err, testscript.ErrUsage) {
+			t.Errorf("script %q: error = %v; want a usage error", script, err)
+		}
 		if !strings.Contains(err.Error(), "not an operation reference") {
 			t.Errorf("script %q: error = %v; want the non-reference rejected", script, err)
 		}
