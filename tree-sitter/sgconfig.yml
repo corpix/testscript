@@ -1,0 +1,18 @@
+# ast-grep configuration for the testscript grammar.
+#
+# Registers the compiled tree-sitter grammar as a custom language and
+# points rule discovery at the rules directory. Build the parser
+# library first (just tree-sitter-build); the rules operate on the
+# node kinds documented in README.md (statement, command and argument
+# fields, condition tokens). Scanning requires the CLI's
+# --custom-languages allow flag: ast-grep refuses custom language
+# libraries by default.
+ruleDirs:
+  - .ast-grep/rules
+
+customLanguages:
+  testscript:
+    libraryPath: parser.so
+    languageSymbol: tree_sitter_testscript
+    extensions:
+      - txtar

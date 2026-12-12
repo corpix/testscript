@@ -1,0 +1,14 @@
+id: no-root-gate
+language: testscript
+severity: warning
+message: >-
+  statements gated on [root] (or [!root]) depend on the runner's
+  privileges; prefer an unprivileged form so the script stays portable.
+note: >-
+  Showcase rule for condition tokens: a condition node whose text is a
+  root gate, in either polarity.
+rule:
+  kind: statement
+  has:
+    kind: condition
+    regex: ^\[!?root\]$

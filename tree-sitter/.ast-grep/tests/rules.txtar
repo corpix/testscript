@@ -1,0 +1,26 @@
+ast-grep rule cases for the testscript grammar.
+
+Each file in this archive is one case; its name is <rule-id>/valid or
+<rule-id>/invalid. The Go test in the repository root
+(tree_sitter_astgrep_test.go) builds parser.so from the committed
+sources, materializes every case as a .txtar script, runs
+`ast-grep scan --json` over it with tree-sitter/sgconfig.yml, and
+asserts that invalid cases report their rule and valid cases report
+nothing.
+
+-- no-shell-escape/invalid --
+sh -c 'echo hello'
+-- no-shell-escape/invalid --
+sh --dangerous -c 'rm -rf /'
+sh -c 'echo a' extra args
+-- no-shell-escape/valid --
+exec sh -c 'echo allowed: the rule matches only a bare sh command'
+sh -x file.txt
+echo sh -c is just text
+-- no-root-gate/invalid --
+[root] echo privileged
+[!root] echo negated root is still a root gate
+-- no-root-gate/valid --
+[GOOS:linux] echo gated on the operating system
+[plan9] echo a different condition
+root echo a plain word is a command, not a condition

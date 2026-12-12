@@ -24,6 +24,7 @@
             tree-sitter
             nodejs
             stdenv.cc
+            ast-grep
           ];
 
           # never fetch a toolchain: the compiler must come from nixpkgs

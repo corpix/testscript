@@ -1,0 +1,20 @@
+id: no-shell-escape
+language: testscript
+severity: error
+message: >-
+  `sh -c` runs an arbitrary shell command and bypasses every command
+  allow-list; use a dedicated testscript command or a allow-listed
+  helper instead.
+note: >-
+  Showcase rule restricting commands in the `run sh -c ...` style: a
+  statement whose command is the bare word `sh` with a `-c` argument.
+rule:
+  kind: statement
+  all:
+    - has:
+        field: command
+        kind: unquoted_fragment
+        regex: ^sh$
+    - has:
+        field: argument
+        regex: ^-c$

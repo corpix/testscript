@@ -134,3 +134,22 @@ Downstream consumers call the package with `callPackage` and load the
 compiled shared object that `buildGrammar` installs as `parser` with
 their tree-sitter runtime; the highlighting queries are at
 `queries/highlights.scm`.
+
+## ast-grep rules
+
+`sgconfig.yml` registers the compiled grammar as a custom language, so
+[ast-grep](https://ast-grep.github.io/) can scan `.txtar` scripts with
+structural rules over the same node kinds the tree-sitter queries use:
+
+```sh
+just tree-sitter-build
+ast-grep scan -c sgconfig.yml --custom-languages allow script.txtar
+```
+
+The showcase rules in `.ast-grep/rules` restrict commands: `sh -c ...`
+shell escapes (`no-shell-escape`, error) and `[root]`-gated statements
+(`no-root-gate`, warning). Positive and negative cases live in
+`.ast-grep/tests/*.txtar`; the repository-root Go test
+(`TestASTGrepRules`) builds the parser, materializes every case, runs
+`ast-grep scan --json` and asserts the findings. It is part of
+`just check`, so CI exercises the rules against the current grammar.
