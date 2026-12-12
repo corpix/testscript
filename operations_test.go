@@ -673,10 +673,10 @@ func TestWaitRespectsInvocationContext(t *testing.T) {
 			return nil, nil
 		}))
 
-	h.run(t, "worker &first\nboundedwait wait first\nprobe first\ncancel *first\nwait *first\nprobe first\n")
+	h.run(t, "worker &first\nboundedwait wait *first\nprobe first\ncancel *first\nwait *first\nprobe first\n")
 	want := []string{
 		"start first",
-		`interrupted: testscript.txt:2: wait first: wait for operation "first" was interrupted: context deadline exceeded`,
+		`interrupted: testscript.txt:2: wait *first: wait for operation "first" was interrupted: context deadline exceeded`,
 		"running first",
 		"cause canceled by request",
 		"unknown first",

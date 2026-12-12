@@ -114,8 +114,18 @@ func TestWaitAndCancelTakeReferences(t *testing.T) {
 	}
 
 	// A star-shaped token whose expansion is not a reference was meant as
-	// one: a usage error, not a bare-name fallback.
+	// one: a usage error, not a bare-name fallback. `wait *$x` carries the
+	// star in the raw text; `wait $x` and `cancel $x` carry it only after
+	// expansion. All three were meant as references.
 	err := refHarness(t).runErr(t, "env x=*a\nwait *$x\n")
+	if !errors.Is(err, testscript.ErrUsage) || !strings.Contains(err.Error(), "not an operation reference") {
+		t.Errorf("error = %v; want the star-shaped expansion rejected", err)
+	}
+	err = refHarness(t).runErr(t, "env x=*a\nwait $x\n")
+	if !errors.Is(err, testscript.ErrUsage) || !strings.Contains(err.Error(), "not an operation reference") {
+		t.Errorf("error = %v; want the star-shaped expansion rejected", err)
+	}
+	err = refHarness(t).runErr(t, "env x=*a\ncancel $x\n")
 	if !errors.Is(err, testscript.ErrUsage) || !strings.Contains(err.Error(), "not an operation reference") {
 		t.Errorf("error = %v; want the star-shaped expansion rejected", err)
 	}

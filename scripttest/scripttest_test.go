@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"slices"
 	"strings"
 	"testing"
 
@@ -163,14 +164,11 @@ func TestRunSurfacesWarnings(t *testing.T) {
 	tb := &tbRecorder{TB: t}
 	scripttest.Run(tb, engine, s, "inline.txt", strings.NewReader("oldway\n"))
 
-	found := false
-	for _, entry := range tb.logs {
-		if strings.Contains(entry, "deprecated") && strings.Contains(entry, "write newway instead") {
-			found = true
-		}
-	}
-	if !found {
-		t.Errorf("logs = %q; want the deprecation warning surfaced", tb.logs)
+	// The exact entry pins the surfacing against a duplicated filename
+	// prefix (the warning's own String carries the location).
+	want := "inline.txt:1: deprecated: write newway instead"
+	if !slices.Contains(tb.logs, want) {
+		t.Errorf("logs = %q; want the exact warning entry %q", tb.logs, want)
 	}
 }
 
