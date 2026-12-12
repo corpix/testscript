@@ -50,10 +50,8 @@ func (e *Engine) Register(name string, cmd Cmd) error {
 	if cmd == nil {
 		return errors.New("Register: nil command")
 	}
-	e.mu.Lock()
-	defer e.mu.Unlock()
-	if e.started {
-		return errors.New("engine is executing scripts; command registration is configuration")
+	if err := e.checkConfigurable("command"); err != nil {
+		return err
 	}
 	if e.cmds == nil {
 		e.cmds = make(map[string]Cmd)
@@ -69,15 +67,25 @@ func (e *Engine) RegisterCond(name string, cond Cond) error {
 	if cond == nil {
 		return errors.New("RegisterCond: nil condition")
 	}
-	e.mu.Lock()
-	defer e.mu.Unlock()
-	if e.started {
-		return errors.New("engine is executing scripts; condition registration is configuration")
+	if err := e.checkConfigurable("condition"); err != nil {
+		return err
 	}
 	if e.conds == nil {
 		e.conds = make(map[string]Cond)
 	}
 	e.conds[name] = cond
+	return nil
+}
+
+// checkConfigurable reports an error when the engine's configuration is
+// frozen: registration is configuration, and scripts read the registries
+// while executing.
+func (e *Engine) checkConfigurable(kind string) error {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if e.started {
+		return fmt.Errorf("engine is executing scripts; %s registration is configuration", kind)
+	}
 	return nil
 }
 
