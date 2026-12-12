@@ -170,12 +170,31 @@ func TestOnCleanupOrderAndPanic(t *testing.T) {
 		}}))
 
 	mustRegister(t, h, "closed", cleanupCmd(cleaned))
-	out := h.run(t, "openres &s\ncancel *s\nwait *s\nclosed\n")
+	// The panicking cleanup's failure surfaces at wait, joined into the
+	// operation's outcome: engine-classified, so no expectation absorbs it.
+	err := h.runErr(t, "openres &s\ncancel *s\n? wait *s\n")
+	if !strings.Contains(err.Error(), "cleanup panicked") {
+		t.Fatalf("error = %v; want the panicking cleanup reported", err)
+	}
 	if want := []string{"first"}; strings.Join(h.log, "|") != strings.Join(want, "|") {
 		t.Errorf("log = %q; want %q: the real cleanup ran after the panicking one", h.log, want)
 	}
-	if !strings.Contains(out, "cleanup panicked") {
-		t.Errorf("transcript = %q; want the recovered panic reported", out)
+	if !closedBefore(cleaned, err) {
+		t.Error("the cleanup completed after the failure was reported")
+	}
+}
+
+// closedBefore reports whether ch was closed before err came back from a
+// failed script: the cleanup completed before the failure was reported.
+func closedBefore(ch chan struct{}, err error) bool {
+	if err == nil {
+		return false
+	}
+	select {
+	case <-ch:
+		return true
+	default:
+		return false
 	}
 }
 

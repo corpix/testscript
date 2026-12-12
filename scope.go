@@ -438,7 +438,8 @@ func (s *Scope) reserve(name string, want expectedStatus, inv *Invocation) (*Ope
 		lineage := s.lineage
 		op.stopWatch = context.AfterFunc(lineage, func() {
 			op.mu.Lock()
-			defer op.mu.Unlock()
+			var cleanups []func(context.Context)
+			var done func()
 			switch op.state {
 			case opReserved:
 				// The state was canceled while the operation was still
@@ -449,14 +450,24 @@ func (s *Scope) reserve(name string, want expectedStatus, inv *Invocation) (*Ope
 				// the executing goroutine and recognizes the discard. The
 				// published value goes with the reservation.
 				op.clearValueLocked()
-				op.discarded = true
 				op.cancel(context.Canceled)
+				cleanups = op.takeCleanupsLocked()
+				op.discarded = true
 				op.state = opDone
 				op.err = context.Canceled
 				op.collected = true
-				close(op.done)
+				done = func() { close(op.done) }
 			default:
 				op.cancel(context.Cause(lineage))
+			}
+			op.mu.Unlock()
+			// Cancellation initiates context-driven cleanup; the registered
+			// cleanups run after it and complete before the discard is
+			// observed. A panicking cleanup is recovered; the state is being
+			// torn down, so a cleanup failure is not reportable here.
+			op.runCleanups(cleanups)
+			if done != nil {
+				done()
 			}
 		})
 	}

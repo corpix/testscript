@@ -839,19 +839,33 @@ func (e *Engine) runBackground(inv *Invocation, handler Handler, st *stmt, f *fr
 	// A failed forward leaves the reservation with the original statement,
 	// which releases it on failure or panic. The handler can retry or fall
 	// back to its own task after a failed forward.
-	releaseIfOwned := func() {
+	// Release joins the registered cleanups' failures into the returned
+	// error: a cleanup that fails during initiation stays terminal, like a
+	// scope cleanup failure.
+	releaseIfOwned := func() error {
 		if !continueReserved && (op.pending() || op.discardedByLineage()) {
-			op.release()
+			return op.release()
 		}
+		return nil
 	}
 
-	defer releaseIfOwned() // also release on a panic through Run
+	defer func() {
+		// Also release on a panic through Run; the panic dominates, so the
+		// cleanup failure is reported on the script log rather than joined.
+		if releaseErr := releaseIfOwned(); releaseErr != nil {
+			inv.State.Logf("[operation %s cleanup failed] %v\n", op.displayName(), releaseErr)
+		}
+	}()
 
 	task, runErr := handler(inv)
 	if task == nil {
 		if runErr != nil {
-			releaseIfOwned()
-			return Result{Err: evaluateLogged(inv, runErr)}
+			releaseErr := releaseIfOwned()
+			res := Result{Err: evaluateLogged(inv, runErr)}
+			if releaseErr != nil {
+				res.Err = joinErr(res.Err, releaseErr)
+			}
+			return res
 		}
 		if op.satisfied() {
 			// The intent is satisfied by exactly one started operation: the
@@ -859,15 +873,23 @@ func (e *Engine) runBackground(inv *Invocation, handler Handler, st *stmt, f *fr
 			// the handler discarded the statement's reservation.
 			return Result{}
 		}
-		releaseIfOwned()
+		releaseErr := releaseIfOwned()
 		// The handler neither returned a task nor satisfied the reservation
 		// with a forwarded operation: the background intent would silently
 		// do nothing.
-		return Result{Err: inv.fail(internal(errors.New("the command discarded the background intent")))}
+		err := internal(errors.New("the command discarded the background intent"))
+		if releaseErr != nil {
+			err = joinErr(err, releaseErr)
+		}
+		return Result{Err: inv.fail(err)}
 	}
 	if runErr != nil {
-		releaseIfOwned()
-		return Result{Err: evaluateLogged(inv, runErr)}
+		releaseErr := releaseIfOwned()
+		res := Result{Err: evaluateLogged(inv, runErr)}
+		if releaseErr != nil {
+			res.Err = joinErr(res.Err, releaseErr)
+		}
+		return res
 	}
 	if op.satisfied() {
 		// A delegated forward already started the operation, or a replacement
