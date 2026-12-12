@@ -2,7 +2,7 @@ name: checks
 on:
   pull_request:
   push:
-    branches: [corpix]
+    branches: [master]
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
