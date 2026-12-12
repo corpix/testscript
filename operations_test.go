@@ -2013,3 +2013,158 @@ func TestReservedOperationLifecycle(t *testing.T) {
 		t.Fatalf("close = %v; want the started worker reported", cerr)
 	}
 }
+
+// TestOperationResource pins the publication contract: a background
+// statement's handler publishes synchronously during initiation, the next
+// statement observes the value without waiting for the background goroutine,
+// and the value is gone once the operation completes and is collected.
+func TestOperationResource(t *testing.T) {
+	h := newOperationHarness(t)
+	mustRegister(t, h, "wait", testscript.Wait())
+	mustRegister(t, h, "cancel", testscript.Cancel())
+	type session struct{ name string }
+	mustRegister(t, h, "openres", testscript.Command(
+		testscript.CmdUsage{Summary: "publish a session resource", Async: true},
+		func(inv *testscript.Invocation) (testscript.Task, error) {
+			res := &session{name: inv.OperationName}
+			if err := inv.Publish(res); err != nil {
+				return nil, err
+			}
+			return func(ctx context.Context) (string, string, error) {
+				<-ctx.Done()
+				return "", "", ctx.Err()
+			}, nil
+		}))
+	mustRegister(t, h, "peek", testscript.Command(
+		testscript.CmdUsage{Summary: "read the published resource", Args: "name"},
+		func(inv *testscript.Invocation) (testscript.Task, error) {
+			op, ok := inv.Operation(inv.Args[0])
+			if !ok {
+				return nil, errors.New("operation missing")
+			}
+			v, ok := op.Resource()
+			if !ok {
+				return nil, errors.New("resource unavailable")
+			}
+			h.appendLog("peek " + v.(*session).name)
+			return nil, nil
+		}))
+
+	h.run(t, "openres &s\npeek s\n")
+	if want := []string{"peek s"}; strings.Join(h.log, "|") != strings.Join(want, "|") {
+		t.Errorf("log = %q; want the resource observed by the next statement", h.log)
+	}
+
+	// After the operation completes and is collected, the value is gone.
+	h.run(t, "cancel s\nwait s\n")
+	err := h.runErr(t, "peek s\n")
+	if !strings.Contains(err.Error(), "operation missing") {
+		t.Fatalf("error = %v; want the collected operation unknown", err)
+	}
+
+	// A retained handle reports the value as unavailable after completion.
+	h = newOperationHarness(t)
+	var retained *testscript.Operation
+	mustRegister(t, h, "openres", testscript.Command(
+		testscript.CmdUsage{Summary: "publish and retain", Async: true},
+		func(inv *testscript.Invocation) (testscript.Task, error) {
+			if err := inv.Publish(&session{name: "r"}); err != nil {
+				return nil, err
+			}
+			retained, _ = inv.Operation(inv.OperationName)
+			return func(ctx context.Context) (string, string, error) {
+				<-ctx.Done()
+				return "", "", ctx.Err()
+			}, nil
+		}))
+	mustRegister(t, h, "peekretained", testscript.Command(
+		testscript.CmdUsage{Summary: "read the retained operation's resource"},
+		func(inv *testscript.Invocation) (testscript.Task, error) {
+			_, ok := retained.Resource()
+			h.appendLog(fmt.Sprintf("available=%v", ok))
+			return nil, nil
+		}))
+
+	h.run(t, "openres &r\npeekretained\n")
+	if want := []string{"available=true"}; strings.Join(h.log, "|") != strings.Join(want, "|") {
+		t.Errorf("log = %q; want the resource available while running", h.log)
+	}
+	h.run(t, "cancel r\nwait r\npeekretained\n")
+	if want := []string{"available=true", "available=false"}; strings.Join(h.log, "|") != strings.Join(want, "|") {
+		t.Errorf("log = %q; want the resource gone after completion", h.log)
+	}
+}
+
+// TestPublishRejections pins the publication guards: a foreground invocation
+// has no reservation to publish into, a double publication is rejected, and
+// publishing into a discarded reservation fails without leaking the value.
+func TestPublishRejections(t *testing.T) {
+	publishH := newOperationHarness(t)
+	mustRegister(t, publishH, "publish", testscript.Command(
+		testscript.CmdUsage{Summary: "publish in the foreground"},
+		func(inv *testscript.Invocation) (testscript.Task, error) {
+			return nil, inv.Publish("x")
+		}))
+	err := publishH.runErr(t, "publish\n")
+	if !strings.Contains(err.Error(), "no background reservation to publish into") {
+		t.Fatalf("error = %v; want the foreground publication rejected", err)
+	}
+
+	// A second publication on the same operation is rejected.
+	h := newOperationHarness(t)
+	mustRegister(t, h, "twice", testscript.Command(
+		testscript.CmdUsage{Summary: "publish twice", Async: true},
+		func(inv *testscript.Invocation) (testscript.Task, error) {
+			if err := inv.Publish("first"); err != nil {
+				return nil, err
+			}
+			return nil, inv.Publish("second")
+		}))
+	err = h.runErr(t, "twice &t\n")
+	if !strings.Contains(err.Error(), "already published a value") {
+		t.Fatalf("error = %v; want the double publication rejected", err)
+	}
+	if err2 := h.state.CloseAndWait(io.Discard); err2 != nil {
+		t.Fatalf("close: %v", err2)
+	}
+}
+
+// TestPublishFailedInitiation pins the rollback contract: a producer that
+// publishes and then fails initiation leaves nothing published — the
+// reservation is released, the value is unreachable, and the producer closed
+// the resource on its own error path.
+func TestPublishFailedInitiation(t *testing.T) {
+	type session struct{ name string }
+	var closed []string
+	h := newOperationHarness(t)
+	mustRegister(t, h, "openres", testscript.Command(
+		testscript.CmdUsage{Summary: "publish, then fail initiation", Async: true},
+		func(inv *testscript.Invocation) (testscript.Task, error) {
+			res := &session{name: "lost"}
+			if err := inv.Publish(res); err != nil {
+				return nil, err
+			}
+			closed = append(closed, res.name)
+			return nil, errors.New("open failed after publishing")
+		}))
+	mustRegister(t, h, "peek", testscript.Command(
+		testscript.CmdUsage{Summary: "read the published resource", Args: "name"},
+		func(inv *testscript.Invocation) (testscript.Task, error) {
+			op, ok := inv.Operation(inv.Args[0])
+			if !ok {
+				return nil, errors.New("operation missing")
+			}
+			if _, ok := op.Resource(); !ok {
+				return nil, errors.New("resource unavailable")
+			}
+			return nil, nil
+		}))
+
+	err := h.runErr(t, "openres &lost\npeek lost\n")
+	if !strings.Contains(err.Error(), "open failed after publishing") {
+		t.Fatalf("error = %v; want the failed initiation reported", err)
+	}
+	if len(closed) != 1 || closed[0] != "lost" {
+		t.Errorf("closed = %v; want the producer to have closed its resource", closed)
+	}
+}

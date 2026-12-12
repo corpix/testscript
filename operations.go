@@ -115,6 +115,12 @@ type Operation struct {
 	// accompanied the background intent, fixed by the statement that
 	// reserved the operation.
 	want expectedStatus
+
+	// value is the resource the initiating command published for consumers:
+	// set synchronously during initiation, cleared when the operation ends.
+	// Guarded by mu.
+	value     any
+	published bool
 }
 
 // The operation lifecycle: a background statement reserves the operation —
@@ -289,6 +295,7 @@ func (op *Operation) releaseLocked() {
 	// closed the completion channel. Both paths release the watch and name.
 	discarded := op.discarded
 	op.discarded = false
+	op.value, op.published = nil, false
 	if !discarded {
 		op.state = opDone
 		op.err = context.Canceled
@@ -345,6 +352,37 @@ func (op *Operation) started() bool {
 	op.mu.Lock()
 	defer op.mu.Unlock()
 	return !op.startedAt.IsZero()
+}
+
+// publish stores the value the initiating command publishes for consumers.
+// It is called while the operation is still reserved — before the task
+// starts — so the next statement observes the value without waiting for the
+// background goroutine. Once per operation: the value identifies this
+// operation's resource.
+func (op *Operation) publish(value any) error {
+	op.mu.Lock()
+	defer op.mu.Unlock()
+	if op.state != opReserved {
+		return internal(fmt.Errorf("operation %s is no longer pending", op.displayName()))
+	}
+	if op.published {
+		return internal(fmt.Errorf("operation %s already published a value", op.displayName()))
+	}
+	op.published, op.value = true, value
+	return nil
+}
+
+// Resource returns the value the operation's initiating command published
+// with [Invocation.Publish], and whether one is available. Publication is
+// synchronous with initiation — the value is observable by the next
+// statement, before the background task runs — and it is gone once the
+// operation completes or its reservation is released or discarded. The
+// producing command owns the value's cleanup; the engine never closes
+// published values.
+func (op *Operation) Resource() (any, bool) {
+	op.mu.Lock()
+	defer op.mu.Unlock()
+	return op.value, op.published && op.state != opDone
 }
 
 // setSuccessor records next as this operation's replacement: the operation a
@@ -409,6 +447,9 @@ func (op *Operation) start(task Task) error {
 			} else if !returned {
 				op.err = internal(errors.New("operation exited without returning"))
 			}
+			op.mu.Lock()
+			op.value, op.published = nil, false
+			op.mu.Unlock()
 			op.elapsed = time.Since(op.startedAt)
 			op.cancel(context.Canceled)
 			if op.stopWatch != nil {
@@ -510,6 +551,30 @@ func (s *Scope) pendingOps() []*Operation {
 		}
 	}
 	return out
+}
+
+// Publish makes value available to consumers that resolve this statement's
+// operation — through [Invocation.ResolveRef], [Invocation.Operation], or
+// [Operation.Resource]. It must be called from a background statement's
+// handler while the operation is still reserved: publication is synchronous
+// with initiation, so the next statement observes the value before the
+// background task runs. Publication is once per operation; the value stays
+// available until the operation completes or its reservation is released or
+// discarded.
+//
+// The producing command owns the value's cleanup — the engine never closes
+// published values. A failed initiation leaves nothing published: the value
+// is cleared with the reservation, and the producer closes the value on its
+// own error paths. An independent nested execution has no reservation of its
+// own and cannot publish.
+func (inv *Invocation) Publish(value any) error {
+	if value == nil {
+		return internal(errors.New("Publish: nil value"))
+	}
+	if inv.operation == nil {
+		return internal(errors.New("no background reservation to publish into"))
+	}
+	return inv.operation.publish(value)
 }
 
 // waitOperations joins background operations: with no names, every
