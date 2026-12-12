@@ -1,0 +1,259 @@
+==================
+simple statement
+==================
+echo hello world
+
+---
+
+(source_file
+  (statement
+    command: (unquoted_fragment)
+    argument: (argument
+      (unquoted_fragment))
+    argument: (argument
+      (unquoted_fragment))))
+
+==================
+tab-separated arguments
+==================
+echo	a	b
+
+---
+
+(source_file
+  (statement
+    command: (unquoted_fragment)
+    argument: (argument
+      (unquoted_fragment))
+    argument: (argument
+      (unquoted_fragment))))
+
+==================
+quoted fragment holds spaces
+==================
+echo 'hello  world'
+
+---
+
+(source_file
+  (statement
+    command: (unquoted_fragment)
+    argument: (argument
+      (quoted_fragment))))
+
+==================
+escaped quote by doubling
+==================
+echo 'Don''t'
+
+---
+
+(source_file
+  (statement
+    command: (unquoted_fragment)
+    argument: (argument
+      (quoted_fragment))))
+
+==================
+empty quoted argument
+==================
+echo '' x
+
+---
+
+(source_file
+  (statement
+    command: (unquoted_fragment)
+    argument: (argument
+      (quoted_fragment))
+    argument: (argument
+      (unquoted_fragment))))
+
+==================
+fragment concatenation forms one argument
+==================
+echo pre'foo'post
+
+---
+
+(source_file
+  (statement
+    command: (unquoted_fragment)
+    argument: (argument
+      (unquoted_fragment)
+      (quoted_fragment)
+      (unquoted_fragment))))
+
+==================
+separated quoted text forms three arguments
+==================
+echo pre 'foo' post
+
+---
+
+(source_file
+  (statement
+    command: (unquoted_fragment)
+    argument: (argument
+      (unquoted_fragment))
+    argument: (argument
+      (quoted_fragment))
+    argument: (argument
+      (unquoted_fragment))))
+
+==================
+section comment at column zero
+==================
+# first section
+echo hi
+
+---
+
+(source_file
+  (section_comment)
+  (statement
+    command: (unquoted_fragment)
+    argument: (argument
+      (unquoted_fragment))))
+
+==================
+indented comment is not a section
+==================
+echo hi
+   # just a comment
+echo bye
+
+---
+
+(source_file
+  (statement
+    command: (unquoted_fragment)
+    argument: (argument
+      (unquoted_fragment))
+    (line_comment))
+  (statement
+    command: (unquoted_fragment)
+    argument: (argument
+      (unquoted_fragment))))
+
+==================
+trailing line comment
+==================
+echo x # trailing comment
+
+---
+
+(source_file
+  (statement
+    command: (unquoted_fragment)
+    argument: (argument
+      (unquoted_fragment))
+    (line_comment)))
+
+==================
+comment glued to a word
+==================
+echo x#y
+
+---
+
+(source_file
+  (statement
+    command: (unquoted_fragment)
+    argument: (argument
+      (unquoted_fragment))
+    (line_comment)))
+
+==================
+quoted hash is not a comment
+==================
+echo '#' x
+
+---
+
+(source_file
+  (statement
+    command: (unquoted_fragment)
+    argument: (argument
+      (quoted_fragment))
+    argument: (argument
+      (unquoted_fragment))))
+
+==================
+blank lines and whitespace-only lines
+==================
+echo one
+
+   
+echo two
+
+---
+
+(source_file
+  (statement
+    command: (unquoted_fragment)
+    argument: (argument
+      (unquoted_fragment)))
+  (statement
+    command: (unquoted_fragment)
+    argument: (argument
+      (unquoted_fragment))))
+
+==================
+missing trailing newline
+==================
+echo last
+
+---
+
+(source_file
+  (statement
+    command: (unquoted_fragment)
+    argument: (argument
+      (unquoted_fragment))))
+
+==================
+crlf line ending
+==================
+echo win
+
+---
+
+(source_file
+  (statement
+    command: (unquoted_fragment)
+    argument: (argument
+      (unquoted_fragment))))
+
+==================
+unterminated quote is an error
+==================
+echo 'oops
+
+---
+
+(source_file
+  (statement
+    command: (unquoted_fragment))
+  (ERROR))
+
+==================
+empty input
+==================
+
+---
+
+(source_file)
+
+==================
+leading whitespace before a command
+==================
+  echo indented
+
+---
+
+(source_file
+  (statement
+    command: (unquoted_fragment)
+    argument: (argument
+      (unquoted_fragment))))
