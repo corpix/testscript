@@ -1,0 +1,246 @@
+// Tests for operation-scoped cleanup: OnCleanup registration, the
+// engine-joined run at every terminal path, ordering, and rejections. The
+// joins are deterministic — registered cleanups run synchronously before the
+// operation is observed as complete, so a later statement always sees them.
+
+package testscript_test
+
+import (
+	"context"
+	"errors"
+	"strings"
+	"testing"
+	"time"
+
+	"git.tatikoma.dev/corpix/testscript"
+)
+
+// cleanupCmd fails the statement until the given cleanup has run: a
+// deterministic observation from a later statement.
+func cleanupCmd(ch chan struct{}) testscript.Cmd {
+	return testscript.Command(
+		testscript.CmdUsage{Summary: "fail until the operation's cleanup has run"},
+		testscript.Handlers{Foreground: testscript.Inline(func(inv *testscript.Invocation) error {
+			select {
+			case <-ch:
+				return nil
+			case <-time.After(2 * time.Second):
+				return errors.New("the cleanup has not run")
+			}
+		})})
+}
+
+// TestOnCleanupJoinedAtCompletion pins that a registered cleanup runs before
+// the operation is observed as complete: wait returns only after the
+// cleanup, and the context cancellation that initiates it happened after the
+// task returned.
+func TestOnCleanupJoinedAtCompletion(t *testing.T) {
+	h := newOperationHarness(t)
+	mustRegister(t, h, "wait", testscript.Wait())
+	cleaned := make(chan struct{})
+	mustRegister(t, h, "openres", testscript.Command(
+		testscript.CmdUsage{Summary: "register a cleanup and wait to be canceled"},
+		testscript.Handlers{Background: func(inv *testscript.Invocation) (testscript.Task, error) {
+			if err := inv.OnCleanup(func(context.Context) {
+				h.appendLog("cleanup ran")
+				close(cleaned)
+			}); err != nil {
+				return nil, err
+			}
+			return func(ctx context.Context) (string, string, error) {
+				<-ctx.Done()
+				return "", "", ctx.Err()
+			}, nil
+		}}))
+
+	mustRegister(t, h, "closed", cleanupCmd(cleaned))
+	h.run(t, "openres &s\ncancel *s\nwait *s\nclosed\n")
+	if want := []string{"cleanup ran"}; strings.Join(h.log, "|") != strings.Join(want, "|") {
+		t.Errorf("log = %q; want %q", h.log, want)
+	}
+}
+
+// TestOnCleanupJoinedAtRejectedInitiation pins that a failed initiation runs
+// the registered cleanup synchronously before the statement error returns:
+// the very next statement observes the resource released.
+func TestOnCleanupJoinedAtRejectedInitiation(t *testing.T) {
+	h := newOperationHarness(t)
+	cleaned := make(chan struct{})
+	mustRegister(t, h, "openres", testscript.Command(
+		testscript.CmdUsage{Summary: "register a cleanup, publish, then fail initiation"},
+		testscript.Handlers{Background: testscript.Inline(func(inv *testscript.Invocation) error {
+			if err := inv.OnCleanup(func(context.Context) {
+				close(cleaned)
+			}); err != nil {
+				return err
+			}
+			if err := inv.Publish("x"); err != nil {
+				return err
+			}
+			return testscript.OperationFailed(errors.New("open failed"))
+		})}))
+	mustRegister(t, h, "closed", cleanupCmd(cleaned))
+
+	// The tolerable failure lets the script succeed; the cleanup already
+	// ran, synchronously inside the failed initiation's release.
+	h.run(t, "? openres &lost\nclosed\n")
+	select {
+	case <-cleaned:
+	default:
+		t.Error("the rejected initiation's cleanup has not run")
+	}
+}
+
+// TestOnCleanupJoinedAtFailedForward pins the continuation-path join: the
+// failed attempt's registered cleanup runs synchronously during the restore —
+// before the delegating handler's fallback task starts — while the delegating
+// handler's own registration is kept for the operation's completion.
+func TestOnCleanupJoinedAtFailedForward(t *testing.T) {
+	h := newOperationHarness(t)
+	var log []string
+	handler := func(name string, fail bool) testscript.Handler {
+		return func(inv *testscript.Invocation) (testscript.Task, error) {
+			log = append(log, "start "+name)
+			if err := inv.OnCleanup(func(context.Context) {
+				log = append(log, "cleanup "+name)
+			}); err != nil {
+				return nil, err
+			}
+			if fail {
+				return nil, testscript.OperationFailed(errors.New(name + " failed"))
+			}
+			return func(ctx context.Context) (string, string, error) {
+				<-ctx.Done()
+				return "", "", nil
+			}, nil
+		}
+	}
+	mustRegister(t, h, "wait", testscript.Wait())
+	mustRegister(t, h, "producer", testscript.Command(
+		testscript.CmdUsage{Summary: "publish, then fail"},
+		testscript.Handlers{Background: handler("producer", true)}))
+	mustRegister(t, h, "secondary", testscript.Command(
+		testscript.CmdUsage{Summary: "publish and run to completion"},
+		testscript.Handlers{Background: handler("secondary", false)}))
+	mustRegister(t, h, "chain", testscript.Command(
+		testscript.CmdUsage{Summary: "forward, then fall back to the second", Args: "<first> <second>"},
+		testscript.Handlers{Background: func(inv *testscript.Invocation) (testscript.Task, error) {
+			if res := inv.Forward(testscript.Call{Name: inv.Args[0]}); res.Err == nil {
+				return nil, nil
+			}
+			return nil, inv.Forward(testscript.Call{Name: inv.Args[1]}).Err
+		}}))
+
+	h.run(t, "chain producer secondary &op\nprobe op\ncancel *op\nwait *op\n")
+
+	// The failed producer's cleanup ran during the restore, before the
+	// fallback task started; the kept cleanup ran at the operation's
+	// completion, after it was canceled.
+	want := []string{"start producer", "cleanup producer", "start secondary", "cleanup secondary"}
+	if strings.Join(log, "|") != strings.Join(want, "|") {
+		t.Errorf("log = %q; want %q", log, want)
+	}
+}
+
+// TestOnCleanupOrderAndPanic pins the run order and the recovery: cleanups
+// run in reverse registration order, a panicking cleanup is recovered and
+// logged, and the remaining cleanups still run.
+func TestOnCleanupOrderAndPanic(t *testing.T) {
+	h := newOperationHarness(t)
+	mustRegister(t, h, "wait", testscript.Wait())
+	cleaned := make(chan struct{})
+	mustRegister(t, h, "openres", testscript.Command(
+		testscript.CmdUsage{Summary: "register a panicking and a real cleanup"},
+		testscript.Handlers{Background: func(inv *testscript.Invocation) (testscript.Task, error) {
+			if err := inv.OnCleanup(func(context.Context) {
+				h.appendLog("first")
+			}); err != nil {
+				return nil, err
+			}
+			if err := inv.OnCleanup(func(context.Context) {
+				close(cleaned)
+				panic("cleanup explosion")
+			}); err != nil {
+				return nil, err
+			}
+			return func(ctx context.Context) (string, string, error) {
+				<-ctx.Done()
+				return "", "", ctx.Err()
+			}, nil
+		}}))
+
+	mustRegister(t, h, "closed", cleanupCmd(cleaned))
+	out := h.run(t, "openres &s\ncancel *s\nwait *s\nclosed\n")
+	if want := []string{"first"}; strings.Join(h.log, "|") != strings.Join(want, "|") {
+		t.Errorf("log = %q; want %q: the real cleanup ran after the panicking one", h.log, want)
+	}
+	if !strings.Contains(out, "cleanup panicked") {
+		t.Errorf("transcript = %q; want the recovered panic reported", out)
+	}
+}
+
+// TestOnCleanupDiscard pins that a reservation discarded by lineage
+// cancellation runs its registered cleanup synchronously before the
+// operation is observed as discarded: the statement that triggered the
+// discard can wait on the operation and find the cleanup done.
+func TestOnCleanupDiscard(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	h := newOperationHarnessContext(t, ctx)
+	cleaned := make(chan struct{})
+	mustRegister(t, h, "victim", testscript.Command(
+		testscript.CmdUsage{Summary: "cancel the state context, discarding the reservation"},
+		testscript.Handlers{Background: testscript.Inline(func(inv *testscript.Invocation) error {
+			op, ok := inv.Operation(inv.OperationName)
+			if !ok {
+				return errors.New("reservation missing")
+			}
+			if err := inv.OnCleanup(func(context.Context) {
+				close(cleaned)
+			}); err != nil {
+				return err
+			}
+			cancel()
+			<-op.Done()
+			return testscript.OperationFailed(errors.New("discarded"))
+		})}))
+
+	// The state context stays canceled: the script's error is expected, and
+	// the registered cleanup ran inside the watcher, before the operation
+	// was observed as discarded.
+	_ = h.runErr(t, "? victim &op\n")
+	select {
+	case <-cleaned:
+	default:
+		t.Error("the discarded reservation's cleanup has not run")
+	}
+}
+
+// TestOnCleanupRejections pins the guards: a foreground invocation has no
+// reservation, and a nil function is rejected.
+func TestOnCleanupRejections(t *testing.T) {
+	newH := func(t *testing.T) *harness {
+		h := newOperationHarness(t)
+		mustRegister(t, h, "attach", testscript.Command(
+			testscript.CmdUsage{Summary: "register an operation cleanup in the foreground"},
+			testscript.Handlers{Foreground: testscript.Inline(func(inv *testscript.Invocation) error {
+				return inv.OnCleanup(func(context.Context) {})
+			})}))
+		mustRegister(t, h, "attachnil", testscript.Command(
+			testscript.CmdUsage{Summary: "register a nil cleanup"},
+			testscript.Handlers{Background: testscript.Inline(func(inv *testscript.Invocation) error {
+				return inv.OnCleanup(nil)
+			})}))
+		return h
+	}
+
+	err := newH(t).runErr(t, "attach\n")
+	if !strings.Contains(err.Error(), "no background reservation to clean up") {
+		t.Fatalf("error = %v; want the foreground registration rejected", err)
+	}
+
+	err = newH(t).runErr(t, "attachnil &x\n")
+	if !strings.Contains(err.Error(), "OnCleanup: nil cleanup") {
+		t.Fatalf("error = %v; want the nil cleanup rejected", err)
+	}
+}
