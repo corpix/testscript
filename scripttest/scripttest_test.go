@@ -133,8 +133,126 @@ func TestAll(t *testing.T) {
 	ctx := context.Background()
 	engine := scripttest.NewEngine()
 	engine.Quiet = !testing.Verbose()
+	registerResourceExtension(t, engine)
 	env := os.Environ()
 	scripttest.Test(t, ctx, engine, env, "testdata/*.txtar")
+}
+
+// demoResource is the synthetic session resource shared by the composition
+// fixtures: one acquisition path, two exposure styles.
+type demoResource struct {
+	name   string
+	closed bool
+}
+
+func (r *demoResource) close() { r.closed = true }
+
+// registerResourceExtension installs the `resource` command. The same
+// acquisition logic serves both styles: a background open —
+// `resource open <name> &ref` — publishes the resource on the operation, and
+// consumers resolve it by reference; a foreground open inside with binds the
+// session's commands into the scope and registers the closing cleanup.
+func registerResourceExtension(t *testing.T, engine *testscript.Engine) {
+	t.Helper()
+	err := engine.Register("resource", testscript.Command(
+		testscript.CmdUsage{
+			Summary: "manage a demo session resource",
+			Args:    "open <name> | inspect *ref | execute *ref <action>",
+			// The background form starts a task; the foreground forms
+			// answer inline, which the delegating declaration permits.
+			Async:     true,
+			Delegates: true,
+		},
+		func(inv *testscript.Invocation) (testscript.Task, error) {
+			if len(inv.Args) == 0 {
+				return nil, testscript.ErrUsage
+			}
+			switch inv.Args[0] {
+			case "open":
+				if len(inv.Args) != 2 {
+					return nil, testscript.ErrUsage
+				}
+				res := &demoResource{name: inv.Args[1]}
+				if inv.Background {
+					if err := inv.Publish(res); err != nil {
+						return nil, err
+					}
+					return func(ctx context.Context) (string, string, error) {
+						<-ctx.Done()
+						res.close()
+						return "", "", ctx.Err()
+					}, nil
+				}
+				// Lexical style: bind the session's commands into the
+				// caller's scope; the cleanup closes the resource.
+				s := inv.Scope()
+				if s == nil {
+					return nil, errors.New("no scope to prepare")
+				}
+				if err := s.OnCleanup(func(context.Context) error {
+					res.close()
+					return nil
+				}); err != nil {
+					return nil, err
+				}
+				if err := s.Bind("inspect", testscript.Command(
+					testscript.CmdUsage{Summary: "inspect the session"},
+					func(inv *testscript.Invocation) (testscript.Task, error) {
+						return inline("inspect " + res.name)
+					})); err != nil {
+					return nil, err
+				}
+				return nil, s.Bind("execute", testscript.Command(
+					testscript.CmdUsage{Summary: "execute an action on the session", Args: "<action>"},
+					func(inv *testscript.Invocation) (testscript.Task, error) {
+						if len(inv.Args) != 1 {
+							return nil, testscript.ErrUsage
+						}
+						return inline("execute " + res.name + ": " + inv.Args[0])
+					}))
+			case "inspect":
+				if len(inv.Args) != 2 {
+					return nil, testscript.ErrUsage
+				}
+				op, err := inv.ResolveRef(inv.Raw[1])
+				if err != nil {
+					return nil, err
+				}
+				v, available := op.Resource()
+				res, ok := v.(*demoResource)
+				if !available || !ok {
+					return nil, testscript.ErrUsage
+				}
+				return inline("inspect " + res.name)
+			case "execute":
+				if len(inv.Args) != 3 {
+					return nil, testscript.ErrUsage
+				}
+				op, err := inv.ResolveRef(inv.Raw[1])
+				if err != nil {
+					return nil, err
+				}
+				v, available := op.Resource()
+				res, ok := v.(*demoResource)
+				if !available || !ok {
+					return nil, testscript.ErrUsage
+				}
+				return inline("execute " + res.name + ": " + inv.Args[2])
+			default:
+				return nil, testscript.ErrUsage
+			}
+		}))
+	if err != nil {
+		t.Fatal(err)
+	}
+}
+
+// inline answers a foreground invocation synchronously: the task runs in the
+// calling goroutine and its output lands in the state's stdout buffer.
+func inline(out string) (testscript.Task, error) {
+	return func(context.Context) (string, string, error) {
+		return out + "\n", "", nil
+	}, nil
 }
 
 // TestNegatedSkipStopsTheScript pins that the skip outcome is terminal: under

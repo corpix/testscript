@@ -245,6 +245,9 @@ func Test(t *testing.T, ctx context.Context, engine *testscript.Engine, env []st
 			// will work better seeing the full path relative to cmd/go
 			// (where the "go test" command is usually run).
 			Run(t, engine, s, file, bytes.NewReader(a.Comment))
+			for _, w := range s.Warnings() {
+				t.Logf("%s: %s", name, w)
+			}
 		})
 	}
 }

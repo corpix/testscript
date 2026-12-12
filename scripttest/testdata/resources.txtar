@@ -1,0 +1,28 @@
+# The same resource implementation serves both composition styles: the
+# explicit style names the session's operation, the lexical style binds the
+# session's commands into with's scope.
+
+resource open db1 &db
+resource execute *db query
+stdout '^execute db1: query$'
+cancel *db
+wait *db
+
+with resource open db2 do
+    inspect
+    stdout '^inspect db2$'
+    execute action
+    stdout '^execute db2: action$'
+end
+
+# The lexical bindings disappear with the scope: the explicit session and a
+# fresh lexical one compose.
+resource open db3 &db3
+with resource open db4 do
+    inspect
+end
+stdout '^inspect db4$'
+resource inspect *db3
+stdout '^inspect db3$'
+cancel *db3
+wait *db3

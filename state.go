@@ -95,6 +95,10 @@ type Warning struct {
 	Message string      // what to do about it
 }
 
+func (w Warning) String() string {
+	return fmt.Sprintf("%s:%d: %s: %s", w.File, w.Line, w.Kind, w.Message)
+}
+
 // warningKey deduplicates warnings: one warning per location, kind, and
 // message, however often a block re-executes the statement.
 type warningKey struct {

@@ -1,0 +1,22 @@
+# A background open publishes its resource on the operation, and references
+# resolve it from any later statement.
+
+resource open db1 &db
+resource inspect *db
+stdout '^inspect db1$'
+resource execute *db query
+stdout '^execute db1: query$'
+
+# A second session composes alongside the first.
+resource open db2 &other
+resource inspect *other
+stdout '^inspect db2$'
+resource inspect *db
+stdout '^inspect db1$'
+
+# The cooperative lifecycle: cancellation is a request, the wait reports how
+# the operation ended, and the collected operation releases its name.
+cancel *db
+wait *db
+cancel *other
+wait *other
