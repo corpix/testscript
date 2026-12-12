@@ -227,6 +227,29 @@ content
       (content_line))))
 
 ==================
+crlf marker line is an ordinary statement
+==================
+echo hi
+-- a.txt --
+content
+
+---
+
+(source_file
+  (statement
+    command: (unquoted_fragment)
+    argument: (argument
+      (unquoted_fragment)))
+  (statement
+    command: (unquoted_fragment)
+    argument: (argument
+      (unquoted_fragment))
+    argument: (argument
+      (unquoted_fragment)))
+  (statement
+    command: (unquoted_fragment)))
+
+==================
 marker with a space before the suffix is still a marker
 ==================
 -- a.txt --
@@ -261,4 +284,22 @@ two
     (file_content
       (content_line)
       (content_line))))
+
+==================
+a marker line with a lone CR is an ordinary statement
+==================
+--  --
+echo hi
+
+---
+
+(source_file
+  (statement
+    command: (unquoted_fragment)
+    argument: (argument
+      (unquoted_fragment)))
+  (statement
+    command: (unquoted_fragment)
+    argument: (argument
+      (unquoted_fragment))))
 
