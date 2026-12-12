@@ -348,8 +348,12 @@
     "outcome_prefix": {
       "type": "TOKEN",
       "content": {
-        "type": "PATTERN",
-        "value": "[!?]"
+        "type": "PREC",
+        "value": 1,
+        "content": {
+          "type": "PATTERN",
+          "value": "[!?]"
+        }
       }
     },
     "condition": {
@@ -480,8 +484,23 @@
         {
           "type": "TOKEN",
           "content": {
-            "type": "PATTERN",
-            "value": "[!?][^' \\t\\r\\n#$]+"
+            "type": "PREC",
+            "value": 1,
+            "content": {
+              "type": "PATTERN",
+              "value": "[!?][^' \\t\\r\\n#$]+"
+            }
+          }
+        },
+        {
+          "type": "TOKEN",
+          "content": {
+            "type": "PREC",
+            "value": 1,
+            "content": {
+              "type": "PATTERN",
+              "value": "[!?]"
+            }
           }
         },
         {
@@ -521,7 +540,7 @@
           "type": "TOKEN",
           "content": {
             "type": "PATTERN",
-            "value": "\\$\\{[^} \\t\\r\\n']*\\}"
+            "value": "\\$\\{[^} \\t\\r\\n'#]*\\}"
           }
         }
       ]
@@ -596,11 +615,8 @@
         {
           "type": "ALIAS",
           "content": {
-            "type": "TOKEN",
-            "content": {
-              "type": "PATTERN",
-              "value": "#[^\\n\\r]*"
-            }
+            "type": "SYMBOL",
+            "name": "_final_section_comment"
           },
           "named": true,
           "value": "section_comment"
@@ -608,23 +624,46 @@
         {
           "type": "ALIAS",
           "content": {
-            "type": "SEQ",
-            "members": [
-              {
-                "type": "SYMBOL",
-                "name": "_sep"
-              },
-              {
-                "type": "TOKEN",
-                "content": {
-                  "type": "PATTERN",
-                  "value": "#[^\\n\\r]*"
-                }
-              }
-            ]
+            "type": "SYMBOL",
+            "name": "_final_comment"
           },
           "named": true,
           "value": "comment"
+        },
+        {
+          "type": "ALIAS",
+          "content": {
+            "type": "TOKEN",
+            "content": {
+              "type": "PATTERN",
+              "value": "[ \\t\\r]+"
+            }
+          },
+          "named": true,
+          "value": "_trailing_space"
+        }
+      ]
+    },
+    "_final_section_comment": {
+      "type": "TOKEN",
+      "content": {
+        "type": "PATTERN",
+        "value": "#[^\\n\\r]*"
+      }
+    },
+    "_final_comment": {
+      "type": "SEQ",
+      "members": [
+        {
+          "type": "SYMBOL",
+          "name": "_sep"
+        },
+        {
+          "type": "TOKEN",
+          "content": {
+            "type": "PATTERN",
+            "value": "#[^\\n\\r]*"
+          }
         }
       ]
     },
@@ -649,33 +688,25 @@
             "type": "SEQ",
             "members": [
               {
-                "type": "CHOICE",
-                "members": [
-                  {
-                    "type": "SYMBOL",
-                    "name": "outcome_prefix"
-                  },
-                  {
-                    "type": "SYMBOL",
-                    "name": "condition"
-                  }
-                ]
-              },
-              {
-                "type": "SYMBOL",
-                "name": "_sep"
-              }
-            ]
-          }
-        },
-        {
-          "type": "REPEAT",
-          "content": {
-            "type": "SEQ",
-            "members": [
-              {
-                "type": "SYMBOL",
-                "name": "_leading_argument"
+                "type": "PREC_DYNAMIC",
+                "value": 1,
+                "content": {
+                  "type": "CHOICE",
+                  "members": [
+                    {
+                      "type": "SYMBOL",
+                      "name": "outcome_prefix"
+                    },
+                    {
+                      "type": "SYMBOL",
+                      "name": "condition"
+                    },
+                    {
+                      "type": "SYMBOL",
+                      "name": "_leading_argument"
+                    }
+                  ]
+                }
               },
               {
                 "type": "SYMBOL",
@@ -716,23 +747,32 @@
           "type": "CHOICE",
           "members": [
             {
-              "type": "SEQ",
+              "type": "CHOICE",
               "members": [
                 {
-                  "type": "CHOICE",
+                  "type": "SEQ",
                   "members": [
                     {
-                      "type": "SYMBOL",
-                      "name": "_sep"
+                      "type": "CHOICE",
+                      "members": [
+                        {
+                          "type": "SYMBOL",
+                          "name": "_sep"
+                        },
+                        {
+                          "type": "BLANK"
+                        }
+                      ]
                     },
                     {
-                      "type": "BLANK"
+                      "type": "SYMBOL",
+                      "name": "line_comment"
                     }
                   ]
                 },
                 {
                   "type": "SYMBOL",
-                  "name": "line_comment"
+                  "name": "_sep"
                 }
               ]
             },
@@ -769,6 +809,10 @@
   "conflicts": [
     [
       "_statement_body"
+    ],
+    [
+      "outcome_prefix",
+      "_text_run"
     ]
   ],
   "precedences": [],

@@ -415,3 +415,87 @@ echo do
     command: (unquoted_fragment)
     argument: (argument
       (unquoted_fragment))))
+
+==================
+anonymous background and block pairs
+==================
+inspect & do
+echo one
+end
+
+inspect do &
+echo two
+end
+
+---
+
+(source_file
+  (block_statement
+    (statement
+      command: (unquoted_fragment))
+    (marker_block)
+    (statement
+      command: (unquoted_fragment)
+      argument: (argument
+        (unquoted_fragment)))
+    (block_end))
+  (block_statement
+    (statement
+      command: (unquoted_fragment))
+    (block_background)
+    (statement
+      command: (unquoted_fragment)
+      argument: (argument
+        (unquoted_fragment)))
+    (block_end)))
+
+==================
+background marker with a glued comment
+==================
+echo a &#note
+echo b
+
+---
+
+(source_file
+  (statement
+    command: (unquoted_fragment)
+    argument: (argument
+      (unquoted_fragment))
+    (background_marker))
+  (statement
+    command: (unquoted_fragment)
+    argument: (argument
+      (unquoted_fragment))))
+
+==================
+indented block body and closer
+==================
+outer do
+  inner do
+    echo deep
+  end
+  echo shallow
+end
+
+---
+
+(source_file
+  (block_statement
+    (statement
+      command: (unquoted_fragment))
+    (block_opener)
+    (block_statement
+      (statement
+        command: (unquoted_fragment))
+      (block_opener)
+      (statement
+        command: (unquoted_fragment)
+        argument: (argument
+          (unquoted_fragment)))
+      (block_end))
+    (statement
+      command: (unquoted_fragment)
+      argument: (argument
+        (unquoted_fragment)))
+    (block_end)))

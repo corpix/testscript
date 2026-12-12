@@ -453,6 +453,9 @@ func tsArgText(tree *tsTree, n *tsNode) string {
 // text: "do", "bg", or "bg=name", in that order, dropping any trailing
 // comment.
 func markerTail(text string) []string {
+	// A glued comment ('&#note') never yields a bare '#' field, so cut
+	// the comment off before splitting into fields.
+	text, _, _ = strings.Cut(text, "#")
 	var do, named bool
 	name := ""
 fields:
@@ -675,8 +678,12 @@ end
 			wantTSShape = "statement prefixes=2 cmd=\"echo\"" // Go: duplicated prefix error
 		case 2:
 			wantTSShape = "statement prefixes=0 cmd=\"empty-condition\"" // Go: empty condition error
-		case 3, 4, 5, 6, 7:
-			wantTSShape = "ERROR region" // Go: missing command, unterminated quote, tokens around end
+		case 3:
+			wantTSShape = "statement prefixes=0 cmd=\"!\"" // Go: missing command error
+		case 4:
+			wantTSShape = "condition node" // Go: missing command error
+		case 5, 6, 7:
+			wantTSShape = "ERROR region" // Go: unterminated quote, tokens around end, unexpected end
 		default:
 			wantTSShape = ""
 		}

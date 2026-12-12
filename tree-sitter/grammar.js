@@ -86,9 +86,6 @@ module.exports = grammar({
 
     // The '#' line text, including its newline. The '[^\n\r]+\n' plus
     // form and the bare-'#' form avoid the negated-star shape whose
-    // generated loop state loses the newline exclusion.
-    // The '#' line text, including its newline. The '[^\n\r]+\n' plus
-    // form and the bare-'#' form avoid the negated-star shape whose
     // generated loop state loses the newline exclusion; \r is tolerated
     // before the newline for CRLF files.
     _hash_line: $ => choice(
@@ -142,9 +139,8 @@ module.exports = grammar({
     // its line (a trailing '#' comment included): 'do' opens a block;
     // 'do &name' opens one owned by the named background operation;
     // '&name do' starts the operation and opens its block. The operation
-    // name is optional, matching the runtime's anonymous 'forms like
-    // 'inspect & do'. The comment variants keep 'cmd do # note' a
-    // header.
+    // name is optional, so the anonymous forms like 'inspect & do' work
+    // too. The comment variants keep 'cmd do # note' a header.
     block_opener: $ => token(/do[ \t\r]*(\r?\n|#[^\n\r]*\r?\n)/),
 
     block_background: $ => token(
@@ -172,10 +168,12 @@ module.exports = grammar({
       prec.dynamic(1, seq($._sep, $.background_marker)),
     ),
 
-    // '!' expects the command to fail, '?' tolerates either outcome. No
-    // lexical precedence: a '!'- or '?'-leading word ('!echo') must beat
-    // the bare prefix by maximal munch.
-    outcome_prefix: $ => token(/[!?]/),
+    // '!' expects the command to fail, '?' tolerates either outcome.
+    // prec(1) is shared with the identical bare '!'-or-'?' text-run
+    // branch below: equal precedence defers to maximal munch, so
+    // '!echo' stays one word while a bare '!' is a prefix at line start
+    // and an argument after a command.
+    outcome_prefix: $ => token(prec(1, /[!?]/)),
 
     // A whole-word bracketed condition, optionally negated inside. The
     // charset mirrors the runtime's prefix/suffix bracket check with '#'
@@ -225,7 +223,8 @@ module.exports = grammar({
 
     _text_run: $ => choice(
       token(/[^'\[!? \t\r\n#$][^' \t\r\n#$]*/),
-      token(/[!?][^' \t\r\n#$]+/),
+      token(prec(1, /[!?][^' \t\r\n#$]+/)),
+      token(prec(1, /[!?]/)),
       // Bracket-shaped words. '#' is excluded (an unquoted '#' starts a
       // comment, splitting the argument exactly as the runtime's
       // tokenizer does); '$' is included, so bracketed arguments keep
@@ -237,10 +236,11 @@ module.exports = grammar({
 
     env_ref: $ => choice(
       token(/\$[a-zA-Z0-9_]+/),
-      // Braced references exclude argument separators and quotes: the
-      // runtime's tokenizer splits '${a b}' into two arguments before
-      // expansion ever sees it.
-      token(/\$\{[^} \t\r\n']*\}/),
+      // Braced references exclude argument separators, quotes and '#':
+      // the runtime's tokenizer splits '${a b}' into two arguments and
+      // '#${b}' into an argument plus a comment before expansion ever
+      // sees them.
+      token(/\$\{[^} \t\r\n'#]*\}/),
     ),
 
     _dollar: $ => token("$"),
@@ -259,11 +259,17 @@ module.exports = grammar({
     // The final line of a file may lack its newline; these alias to the
     // same node names as their newline-terminated counterparts. The
     // indented form requires its separator, keeping the two disjoint.
+    // A whitespace-only final line is invisible, like a blank line.
     _final_script_element: $ => choice(
       alias($._statement_body, $.statement),
-      alias(token(/#[^\n\r]*/), $.section_comment),
-      alias(seq($._sep, token(/#[^\n\r]*/)), $.comment),
+      alias($._final_section_comment, $.section_comment),
+      alias($._final_comment, $.comment),
+      alias(token(/[ \t\r]+/), $._trailing_space),
     ),
+
+    _final_section_comment: $ => token(/#[^\n\r]*/),
+
+    _final_comment: $ => seq($._sep, token(/#[^\n\r]*/)),
 
     // prec.right on the fragment runs only: the body itself must stay
     // unbiased — its shift/reduce against the statement terminator is
@@ -277,11 +283,22 @@ module.exports = grammar({
     // so a quoted '[ ]' before 'echo' is an argument, not the command.
     _statement_body: $ => seq(
       optional($._sep),
-      repeat(seq(choice($.outcome_prefix, $.condition), $._sep)),
-      repeat(seq($._leading_argument, $._sep)),
+      // Leading expectation prefixes, conditions and non-name arguments,
+      // in any order, each followed by a separator. Dynamic precedence
+      // keeps the prefix reading of a bare '!'-or-'?' token ahead of the
+      // identical word reading when both survive.
+      repeat(seq(
+        prec.dynamic(1, choice($.outcome_prefix, $.condition, $._leading_argument)),
+        $._sep,
+      )),
       field("command", $.unquoted_fragment),
       repeat(seq($._sep, field("argument", $.argument))),
-      optional(seq(optional($._sep), $.line_comment)),
+      // Trailing whitespace stays part of the statement, like the
+      // runtime's separator handling.
+      optional(choice(
+        seq(optional($._sep), $.line_comment),
+        $._sep,
+      )),
     ),
 
     _newline: $ => token(/\r?\n/),
@@ -291,11 +308,9 @@ module.exports = grammar({
     _blank_line: $ => token(/[ \t\r]*\n/),
   },
 
-  // After a command's separator, the body can either keep taking
-  // arguments or end so that the terminator (a background marker or a
-  // block opener) takes the separator. Both readings run in GLR; the
-  // dynamic precedences above pick the marker and block readings when
-  // they survive, and the argument reading wins whenever the marker or
-  // opener shape fails ('echo do x', 'echo &first x').
-  conflicts: $ => [[$._statement_body]],
+  // The argument-versus-terminator fork (see _statement_body) and the
+  // identical '!'-or-'?' tokens (prefix at line start, argument content
+  // elsewhere) both need GLR; maximal munch and the dynamic precedences
+  // pick the surviving readings.
+  conflicts: $ => [[$._statement_body], [$.outcome_prefix, $._text_run]],
 });

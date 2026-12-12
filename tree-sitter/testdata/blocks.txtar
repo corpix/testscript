@@ -38,3 +38,46 @@ echo &&
 echo &1x
 cat &file.txt
 echo & x
+inspect do
+echo one
+end
+
+worker &first do
+echo deep
+end
+echo after
+
+outer do
+inner do
+echo deep
+end
+echo shallow
+end
+
+inspect do &second
+echo owned
+end
+
+inspect & do
+echo anonymous
+end
+
+inspect do &
+echo anonymous too
+end
+
+echo a & # note
+echo b
+wait
+
+echo do x
+echo 'do'
+do
+
+echo &&
+echo &1x
+cat &file.txt
+echo & x
+echo a &#note
+echo trailing   
+

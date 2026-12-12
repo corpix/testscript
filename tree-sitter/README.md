@@ -75,6 +75,9 @@ the intended syntactic/semantic split:
   statements; the runtime errors on the missing `end`.
 - An `end` as the final line without a trailing newline stays an
   ordinary statement; the runtime closes the block.
+- A trailing background marker as the final line without a trailing
+  newline stays an ordinary argument; the runtime starts the
+  operation.
 - A final `-- NAME --` line without a trailing newline stays content;
   the runtime would start a new empty file.
 - Bracket-shaped arguments keep their exact text but do not expose

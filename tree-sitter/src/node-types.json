@@ -121,6 +121,11 @@
     "fields": {}
   },
   {
+    "type": "outcome_prefix",
+    "named": true,
+    "fields": {}
+  },
+  {
     "type": "quoted_fragment",
     "named": true,
     "fields": {}
@@ -139,6 +144,10 @@
       "multiple": true,
       "required": false,
       "types": [
+        {
+          "type": "_trailing_space",
+          "named": true
+        },
         {
           "type": "block_statement",
           "named": true
@@ -238,6 +247,10 @@
     "named": false
   },
   {
+    "type": "_trailing_space",
+    "named": true
+  },
+  {
     "type": "block_background",
     "named": true
   },
@@ -259,10 +272,6 @@
   },
   {
     "type": "marker_block",
-    "named": true
-  },
-  {
-    "type": "outcome_prefix",
     "named": true
   }
 ]
