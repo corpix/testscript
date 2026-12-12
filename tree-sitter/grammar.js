@@ -31,6 +31,7 @@ module.exports = grammar({
       $.section_comment,
       $.comment,
       $.statement,
+      $.block_statement,
       $._blank_line,
     ),
 
@@ -49,7 +50,68 @@ module.exports = grammar({
     // prec.right: a statement extends greedily to the end of its line; a
     // separator after a command belongs to this statement (another
     // argument, or the comment slot), never to a hypothetical next one.
-    statement: $ => seq($._statement_body, $._newline),
+    statement: $ => seq($._statement_body, $._statement_terminator),
+
+    // A block statement: a header whose line ends with a block-opening
+    // marker, its body, and the closing 'end' line. Dynamic precedence
+    // above the plain statement makes 'do' at the end of a header line an
+    // opener whenever both readings survive.
+    block_statement: $ => prec.dynamic(2, seq(
+      alias($._statement_body, $.statement),
+      seq($._sep, $._block_opener),
+      repeat($._block_body_element),
+      $.block_end,
+    )),
+
+    _block_opener: $ => choice(
+      $.block_opener,
+      $.block_background,
+      $.marker_block,
+    ),
+
+    _block_body_element: $ => choice(
+      $.section_comment,
+      $.comment,
+      $.statement,
+      $._blank_line,
+      $.block_statement,
+    ),
+
+    // 'end' closes the innermost open block. prec breaks the tie against
+    // an identical word at a body line start; the token's shape requires
+    // whitespace-or-comment-then-newline right after 'end', so longer
+    // words ('ends') still win by maximal munch.
+    block_end: $ => token(prec(1, /end[ \t\r]*(\n|#[^\n\r]*\n)/)),
+
+    // Trailing block markers, each consuming the rest of its line:
+    // 'do' opens a block; 'do &name' opens one owned by the named
+    // background operation; '&name do' starts the operation and opens
+    // its block. The comment variant keeps 'cmd do # note' a header.
+    block_opener: $ => token(/do[ \t\r]*(\n|#[^\n\r]*\n)/),
+
+    block_background: $ => token(
+      /do[ \t\r]+&[a-zA-Z_-][a-zA-Z0-9_-]*[ \t\r]*(\n|#[^\n\r]*\n)/,
+    ),
+
+    marker_block: $ => token(
+      /&[a-zA-Z_-][a-zA-Z0-9_-]*[ \t\r]+do[ \t\r]*(\n|#[^\n\r]*\n)/,
+    ),
+
+    // A trailing background marker: anonymous '&' or '&' plus a valid
+    // operation name, at the end of the line. Consumes the newline, so
+    // it is strictly longer than an identical argument word and wins by
+    // maximal munch; mid-line '&name' and shapes like '&&', '&1x' or
+    // '&file.txt' stay ordinary arguments. Dynamic precedence over the
+    // plain statement keeps the marker reading when both survive.
+    background_marker: $ => choice(
+      token(/&[ \t\r]*\n/),
+      token(/&[a-zA-Z_-][a-zA-Z0-9_-]*[ \t\r]*\n/),
+    ),
+
+    _statement_terminator: $ => choice(
+      $._newline,
+      prec.dynamic(1, seq($._sep, $.background_marker)),
+    ),
 
     // '!' expects the command to fail, '?' tolerates either outcome. No
     // lexical precedence: a '!'- or '?'-leading word ('!echo') must beat
@@ -124,7 +186,12 @@ module.exports = grammar({
       alias(token(/[ \t]+#[^\n\r]*/), $.comment),
     ),
 
-    _statement_body: $ => prec.right(seq(
+    // prec.right on the fragment runs only: the body itself must stay
+    // unbiased — its shift/reduce against the statement terminator is
+    // resolved by the declared conflict and dynamic precedence, and a
+    // static precedence here would force every separator into the
+    // argument path, making trailing markers unreachable.
+    _statement_body: $ => seq(
       optional($._sep),
       // Leading expectation prefixes and conditions, in any order, each
       // followed by a separator.
@@ -132,7 +199,7 @@ module.exports = grammar({
       field("command", $.command),
       repeat(seq($._sep, field("argument", $.argument))),
       optional(seq(optional($._sep), $.line_comment)),
-    )),
+    ),
 
     _newline: $ => token(/\r?\n/),
 
@@ -140,4 +207,12 @@ module.exports = grammar({
 
     _blank_line: $ => token(/[ \t\r]*\n/),
   },
+
+  // After a command's separator, the body can either keep taking
+  // arguments or end so that the terminator (a background marker or a
+  // block opener) takes the separator. Both readings run in GLR; the
+  // dynamic precedences above pick the marker and block readings when
+  // they survive, and the argument reading wins whenever the marker or
+  // opener shape fails ('echo do x', 'echo &first x').
+  conflicts: $ => [[$._statement_body]],
 });

@@ -1,0 +1,457 @@
+==================
+anonymous background marker
+==================
+echo a &
+stdout 'a'
+
+---
+
+(source_file
+  (statement
+    command: (command
+      (unquoted_fragment))
+    argument: (argument
+      (unquoted_fragment))
+    (background_marker))
+  (statement
+    command: (command
+      (unquoted_fragment))
+    argument: (argument
+      (quoted_fragment))))
+
+==================
+named background marker
+==================
+worker &first
+
+---
+
+(source_file
+  (statement
+    command: (command
+      (unquoted_fragment))
+    (background_marker)))
+
+==================
+block with body
+==================
+inspect do
+echo one
+echo two
+end
+
+---
+
+(source_file
+  (block_statement
+    (statement
+      command: (command
+        (unquoted_fragment)))
+    (block_opener)
+    (statement
+      command: (command
+        (unquoted_fragment))
+      argument: (argument
+        (unquoted_fragment)))
+    (statement
+      command: (command
+        (unquoted_fragment))
+      argument: (argument
+        (unquoted_fragment)))
+    (block_end)))
+
+==================
+empty block body
+==================
+inspect do
+end
+
+---
+
+(source_file
+  (block_statement
+    (statement
+      command: (command
+        (unquoted_fragment)))
+    (block_opener)
+    (block_end)))
+
+==================
+named block: marker then do
+==================
+worker &first do
+echo one
+end
+
+---
+
+(source_file
+  (block_statement
+    (statement
+      command: (command
+        (unquoted_fragment)))
+    (marker_block)
+    (statement
+      command: (command
+        (unquoted_fragment))
+      argument: (argument
+        (unquoted_fragment)))
+    (block_end)))
+
+==================
+named block: do then marker
+==================
+inspect do &first
+echo one
+end
+
+---
+
+(source_file
+  (block_statement
+    (statement
+      command: (command
+        (unquoted_fragment)))
+    (block_background)
+    (statement
+      command: (command
+        (unquoted_fragment))
+      argument: (argument
+        (unquoted_fragment)))
+    (block_end)))
+
+==================
+nested blocks
+==================
+outer do
+inner do
+echo deep
+end
+echo shallow
+end
+
+---
+
+(source_file
+  (block_statement
+    (statement
+      command: (command
+        (unquoted_fragment)))
+    (block_opener)
+    (block_statement
+      (statement
+        command: (command
+          (unquoted_fragment)))
+      (block_opener)
+      (statement
+        command: (command
+          (unquoted_fragment))
+        argument: (argument
+          (unquoted_fragment)))
+      (block_end))
+    (statement
+      command: (command
+        (unquoted_fragment))
+      argument: (argument
+        (unquoted_fragment)))
+    (block_end)))
+
+==================
+block header with comment
+==================
+inspect do # note
+echo one
+end
+
+---
+
+(source_file
+  (block_statement
+    (statement
+      command: (command
+        (unquoted_fragment)))
+    (block_opener)
+    (statement
+      command: (command
+        (unquoted_fragment))
+      argument: (argument
+        (unquoted_fragment)))
+    (block_end)))
+
+==================
+end closer with comment
+==================
+inspect do
+echo one
+end # done
+
+---
+
+(source_file
+  (block_statement
+    (statement
+      command: (command
+        (unquoted_fragment)))
+    (block_opener)
+    (statement
+      command: (command
+        (unquoted_fragment))
+      argument: (argument
+        (unquoted_fragment)))
+    (block_end)))
+
+==================
+blank line inside a block body
+==================
+inspect do
+echo one
+
+echo two
+end
+
+---
+
+(source_file
+  (block_statement
+    (statement
+      command: (command
+        (unquoted_fragment)))
+    (block_opener)
+    (statement
+      command: (command
+        (unquoted_fragment))
+      argument: (argument
+        (unquoted_fragment)))
+    (statement
+      command: (command
+        (unquoted_fragment))
+      argument: (argument
+        (unquoted_fragment)))
+    (block_end)))
+
+==================
+quoted do stays an argument
+==================
+echo 'do'
+
+---
+
+(source_file
+  (statement
+    command: (command
+      (unquoted_fragment))
+    argument: (argument
+      (quoted_fragment))))
+
+==================
+do before other arguments stays an argument
+==================
+echo do x
+
+---
+
+(source_file
+  (statement
+    command: (command
+      (unquoted_fragment))
+    argument: (argument
+      (unquoted_fragment))
+    argument: (argument
+      (unquoted_fragment))))
+
+==================
+do as the last argument opens a block
+==================
+echo do
+end
+
+---
+
+(source_file
+  (block_statement
+    (statement
+      command: (command
+        (unquoted_fragment)))
+    (block_opener)
+    (block_end)))
+
+==================
+do as a command name
+==================
+do
+
+---
+
+(source_file
+  (statement
+    command: (command
+      (unquoted_fragment))))
+
+==================
+double ampersand stays an argument
+==================
+echo a &&
+
+---
+
+(source_file
+  (statement
+    command: (command
+      (unquoted_fragment))
+    argument: (argument
+      (unquoted_fragment))
+    argument: (argument
+      (unquoted_fragment))))
+
+==================
+ampersand with an invalid operation name stays an argument
+==================
+echo &1x
+
+---
+
+(source_file
+  (statement
+    command: (command
+      (unquoted_fragment))
+    argument: (argument
+      (unquoted_fragment))))
+
+==================
+ampersand word with punctuation stays an argument
+==================
+cat &file.txt
+
+---
+
+(source_file
+  (statement
+    command: (command
+      (unquoted_fragment))
+    argument: (argument
+      (unquoted_fragment))))
+
+==================
+anonymous marker followed by arguments stays arguments
+==================
+echo & x
+
+---
+
+(source_file
+  (statement
+    command: (command
+      (unquoted_fragment))
+    argument: (argument
+      (unquoted_fragment))
+    argument: (argument
+      (unquoted_fragment))))
+
+==================
+named marker followed by arguments stays arguments
+==================
+echo &first x
+
+---
+
+(source_file
+  (statement
+    command: (command
+      (unquoted_fragment))
+    argument: (argument
+      (unquoted_fragment))
+    argument: (argument
+      (unquoted_fragment))))
+
+==================
+anonymous marker before do is kept as an argument
+==================
+inspect & do
+end
+
+---
+
+(source_file
+  (block_statement
+    (statement
+      command: (command
+        (unquoted_fragment))
+      argument: (argument
+        (unquoted_fragment)))
+    (block_opener)
+    (block_end)))
+
+==================
+background marker before a statement without one
+==================
+echo one &
+echo two
+
+---
+
+(source_file
+  (statement
+    command: (command
+      (unquoted_fragment))
+    argument: (argument
+      (unquoted_fragment))
+    (background_marker))
+  (statement
+    command: (command
+      (unquoted_fragment))
+    argument: (argument
+      (unquoted_fragment))))
+
+==================
+background marker after a condition
+==================
+[exec:sh] exec sh -c 'echo one' &
+
+---
+
+(source_file
+  (statement
+    (condition)
+    command: (command
+      (unquoted_fragment))
+    argument: (argument
+      (unquoted_fragment))
+    argument: (argument
+      (unquoted_fragment))
+    argument: (argument
+      (quoted_fragment))
+    (background_marker)))
+
+==================
+missing end leaves plain statements
+==================
+inspect do
+echo one
+
+---
+
+(source_file
+  (statement
+    command: (command
+      (unquoted_fragment))
+    argument: (argument
+      (unquoted_fragment)))
+  (statement
+    command: (command
+      (unquoted_fragment))
+    argument: (argument
+      (unquoted_fragment))))
+
+==================
+trailing do without a newline stays an argument
+==================
+echo do
+
+---
+
+(source_file
+  (statement
+    command: (command
+      (unquoted_fragment))
+    argument: (argument
+      (unquoted_fragment))))
