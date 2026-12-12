@@ -99,7 +99,18 @@
 // apply, and use [Literal] for computed arguments; nothing is expanded twice.
 //
 // [Invocation.Invoke] adds a dispatcher frame only: no state isolation, no
-// resource ownership, no cleanup boundaries. Nesting depth is bounded.
+// resource ownership, no cleanup boundaries. Nesting depth is bounded. An
+// outstanding background reservation does not restrict Invoke: independent
+// synchronous execution never touches the calling statement's intent.
+// [Invocation.Start] initiates an independent background operation — named or
+// anonymous — owned by the selected scope, under the same capability
+// validation and satisfaction rules as a script statement with a trailing &.
+// [Invocation.Forward] delegates the calling statement's execution, in the
+// foreground and the background alike: in the foreground it runs the target
+// synchronously, in a background statement it transfers the statement's
+// reservation. Delegation requires [CmdUsage.Delegates]; a forward cannot
+// rename an operation, because the reserved name travels with the
+// reservation.
 //
 // A command classifies its failures with [OperationFailed], [Assertion] or [Usage].
 // Unclassified errors, usage errors, engine errors and cancellation are
@@ -129,6 +140,23 @@
 // engine-classified: they join next to the primary outcome and no expectation
 // can absorb them.
 //
+// A nested execution is governed by a selected scope through [Call.Scope]:
+// resolution walks that scope and its parents, and background work started
+// under the call is owned by it. A selected scope must be live and belong to
+// the invoking invocation's execution state. Context and capture are
+// invocation concerns — they are inherited from the caller regardless of the
+// selection — while ownership and visibility are scope concerns and follow
+// the selected scope. A forwarding statement's reservation keeps its original
+// owner: delegation never moves it to the dispatched scope. Forwarding into a
+// scope whose lifetime is shorter than the delegated work is the author's
+// decision to make: the engine tracks no ownership across that boundary, and
+// a scope disposal does not wait on operations it does not own.
+//
+// [Invocation.InvokeBlock] executes a command's own block once;
+// [Invocation.InvokeScopedBlock] runs setup in a fresh child scope and then
+// the block inside it, disposing the scope on every path. Both are
+// compositions of the general primitives.
+//
 // A background command — a script statement with a trailing "&" marker,
 // optionally naming the operation ("&name") — reserves an [Operation] owned
 // by the invocation's scope: the root scope at the top level, the innermost
@@ -139,9 +167,13 @@
 //	fetch &data
 //	sleep 1s &
 //
-// A background command that declares [CmdUsage.Delegates] and invokes a nested
-// command with [Call.Background] continues the reserved operation instead of starting a
-// second one, and the forwarded call must keep the operation's name. An
+// A background command that declares [CmdUsage.Delegates] hands its statement
+// to another command with [Invocation.Forward]: in the foreground the target
+// runs synchronously, and in a background statement the reserved operation is
+// continued — under the reserved name and expectation, however deep the
+// modifiers nest. A reservation is satisfied at most once; a failed forward
+// restores it, and the handler may retry the forward or fall back to its own
+// task where its declaration permits one. An
 // operation outlives its initiating invocation and
 // is canceled when its owner scope is disposed, or when the state's base
 // context is canceled: every scope derives a cancellation lineage from its
@@ -166,15 +198,17 @@
 // the operation, and reports an engine-classified failure carrying the panic
 // value and stack, which no expectation absorbs.
 //
-// A nested invocation that forwards background intent ([Call.Background])
-// registers exactly one operation: the one its nested command starts.
+// A delegated forward registers exactly one operation: the one its nested
+// command starts.
 //
 // A block command takes a parsed body: a script statement whose final
 // unquoted argument is `do` opens one, closed by a matching `end`. The
 // handler finds the body through [Invocation.Block] and executes it — zero,
 // one, or many times, under whatever context it derives and inside whatever
-// scope it opens — by invoking [Call.Block] through [Invocation.Invoke] or
-// [Scope.Invoke]. Block execution goes through the same dispatcher as every
+// scope it opens — with [Invocation.InvokeBlock], with [Call.Block] through
+// an [Invocation.Invoke] or [Invocation.Forward] call, or through
+// [Invocation.InvokeScopedBlock] when the block's resources live in a scope.
+// Block execution goes through the same dispatcher as every
 // statement: scope-aware resolution, deferred expansion, output capture,
 // classified outcomes, and control flow behave identically inside a block,
 // and statements keep their source locations across repeated execution and
@@ -233,21 +267,25 @@
 //	    migrate
 //	end
 //
-// is a handler that opens a scope, binds and cleans up inside it, and
-// executes the block with [Scope.Invoke]. A deadline modifier:
+// is a handler that acquires the resource and registers its cleanup in
+// [Invocation.InvokeScopedBlock]'s setup, with the block executed inside the
+// scope. A deadline modifier:
 //
 //	timeout 10s do
 //	    slow-command
 //	end
 //
-// is a handler that invokes the block with [Call.Derive]. Retrying
+// is a handler that invokes the block with [Call.Derive]. A transparent
+// modifier — one that hands its whole statement onward, foreground or
+// background — is one [Invocation.Forward] call. Retrying
 // supervision inspects the classified result and decides the policy:
 //
 //	eventually 5s do
 //	    flaky-command
 //	end
 //
-// its handler retries [OperationFailed] and [Assertion] outcomes, and
-// propagates everything else — the engine holds no retry policy. See the
-// composition tests for complete handlers built only from the public API.
+// its handler retries [OperationFailed] and [Assertion] outcomes with
+// [Invocation.InvokeBlock], and propagates everything else — the engine holds
+// no retry policy. See the composition tests for complete handlers built only
+// from the public API.
 package testscript
