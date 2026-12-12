@@ -56,23 +56,21 @@ func DefaultCmds() map[string]Cmd {
 }
 
 // Command returns a new Cmd with a Usage method that returns a copy of the
-// given CmdUsage and a Run method calls the given function.
-func Command(usage CmdUsage, run func(*Invocation) (Task, error)) Cmd {
+// given CmdUsage and the given handlers for its execution modes.
+func Command(usage CmdUsage, handlers Handlers) Cmd {
 	return &funcCmd{
-		usage: usage,
-		run:   run,
+		usage:    usage,
+		handlers: handlers,
 	}
 }
 
 // A funcCmd implements Cmd using a function value.
 type funcCmd struct {
-	usage CmdUsage
-	run   func(*Invocation) (Task, error)
+	usage    CmdUsage
+	handlers Handlers
 }
 
-func (c *funcCmd) Run(inv *Invocation) (Task, error) {
-	return c.run(inv)
-}
+func (c *funcCmd) Handlers() Handlers { return c.handlers }
 
 func (c *funcCmd) Usage() *CmdUsage { return &c.usage }
 
@@ -97,8 +95,7 @@ func Cat() Cmd {
 		CmdUsage{
 			Summary: "concatenate files and print to the script's stdout buffer",
 			Args:    "files...",
-		},
-		func(inv *Invocation) (Task, error) {
+		}, Handlers{Foreground: func(inv *Invocation) (Task, error) {
 			s, args := inv.State, inv.Args
 			if len(args) == 0 {
 				return nil, ErrUsage
@@ -127,7 +124,7 @@ func Cat() Cmd {
 				err := <-errc
 				return buf.String(), "", err
 			}, nil
-		})
+		}})
 }
 
 // Cd changes the current working directory.
@@ -136,14 +133,13 @@ func Cd() Cmd {
 		CmdUsage{
 			Summary: "change the working directory",
 			Args:    "dir",
-		},
-		func(inv *Invocation) (Task, error) {
+		}, Handlers{Foreground: func(inv *Invocation) (Task, error) {
 			s, args := inv.State, inv.Args
 			if len(args) != 1 {
 				return nil, ErrUsage
 			}
 			return nil, OperationFailed(s.Chdir(args[0]))
-		})
+		}})
 }
 
 // Chmod changes the permissions of a file or a directory..
@@ -156,8 +152,7 @@ func Chmod() Cmd {
 				"Changes the permissions of the named files or directories to be equal to perm.",
 				"Only numerical permissions are supported.",
 			},
-		},
-		func(inv *Invocation) (Task, error) {
+		}, Handlers{Foreground: func(inv *Invocation) (Task, error) {
 			s, args := inv.State, inv.Args
 			if len(args) < 2 {
 				return nil, ErrUsage
@@ -175,7 +170,7 @@ func Chmod() Cmd {
 				}
 			}
 			return nil, nil
-		})
+		}})
 }
 
 // Cmp compares the contents of two files, or the contents of either the
@@ -191,11 +186,10 @@ func Cmp() Cmd {
 				"The command succeeds if the file contents are identical.",
 				"File1 can be 'stdout' or 'stderr' to compare the stdout or stderr buffer from the most recent command.",
 			},
-		},
-		func(inv *Invocation) (Task, error) {
+		}, Handlers{Foreground: func(inv *Invocation) (Task, error) {
 			s, args := inv.State, inv.Args
 			return nil, doCompare(s, false, args...)
-		})
+		}})
 }
 
 // Cmpenv is like Compare, but also performs environment substitutions
@@ -210,11 +204,10 @@ func Cmpenv() Cmd {
 				"The command succeeds if the file contents are identical after substituting variables from the script environment.",
 				"File1 can be 'stdout' or 'stderr' to compare the script's stdout or stderr buffer.",
 			},
-		},
-		func(inv *Invocation) (Task, error) {
+		}, Handlers{Foreground: func(inv *Invocation) (Task, error) {
 			s, args := inv.State, inv.Args
 			return nil, doCompare(s, true, args...)
-		})
+		}})
 }
 
 func doCompare(s *State, env bool, args ...string) error {
@@ -272,8 +265,7 @@ func Cp() Cmd {
 			Detail: []string{
 				"src can include 'stdout' or 'stderr' to copy from the script's stdout or stderr buffer.",
 			},
-		},
-		func(inv *Invocation) (Task, error) {
+		}, Handlers{Foreground: func(inv *Invocation) (Task, error) {
 			s, args := inv.State, inv.Args
 			if len(args) < 2 {
 				return nil, ErrUsage
@@ -324,7 +316,7 @@ func Cp() Cmd {
 			}
 
 			return nil, nil
-		})
+		}})
 }
 
 // Echo writes its arguments to stdout, followed by a newline.
@@ -333,8 +325,7 @@ func Echo() Cmd {
 		CmdUsage{
 			Summary: "display a line of text",
 			Args:    "string...",
-		},
-		func(inv *Invocation) (Task, error) {
+		}, Handlers{Foreground: func(inv *Invocation) (Task, error) {
 			args := inv.Args
 			var buf strings.Builder
 			for i, arg := range args {
@@ -348,7 +339,7 @@ func Echo() Cmd {
 			return func(context.Context) (string, string, error) {
 				return out, "", nil
 			}, nil
-		})
+		}})
 }
 
 // Env sets or logs the values of environment variables.
@@ -365,8 +356,7 @@ func Env() Cmd {
 				"With no arguments, print the script environment to the log.",
 				"Otherwise, add the listed key=value pairs to the environment or print the listed keys.",
 			},
-		},
-		func(inv *Invocation) (Task, error) {
+		}, Handlers{Foreground: func(inv *Invocation) (Task, error) {
 			s, args := inv.State, inv.Args
 			out := new(strings.Builder)
 			if len(args) == 0 {
@@ -393,7 +383,7 @@ func Env() Cmd {
 				}, nil
 			}
 			return nil, nil
-		})
+		}})
 }
 
 // Exec runs an arbitrary executable as a subprocess.
@@ -409,9 +399,7 @@ func Exec(cancel func(*exec.Cmd) error, waitDelay time.Duration) Cmd {
 			Detail: []string{
 				"Note that 'exec' does not terminate the script (unlike Unix shells).",
 			},
-			Async: true,
-		},
-		func(inv *Invocation) (Task, error) {
+		}, Both(func(inv *Invocation) (Task, error) {
 			s, args := inv.State, inv.Args
 			if len(args) < 1 {
 				return nil, ErrUsage
@@ -437,7 +425,7 @@ func Exec(cancel func(*exec.Cmd) error, waitDelay time.Duration) Cmd {
 				cancel:    cancel,
 				waitDelay: waitDelay,
 			})
-		})
+		}))
 }
 
 // subprocess describes one program execution: the resolved name and path,
@@ -585,8 +573,7 @@ func Exists() Cmd {
 		CmdUsage{
 			Summary: "check that files exist",
 			Args:    "[-readonly] [-exec] file...",
-		},
-		func(inv *Invocation) (Task, error) {
+		}, Handlers{Foreground: func(inv *Invocation) (Task, error) {
 			s, args := inv.State, inv.Args
 			var readonly, exec bool
 		loop:
@@ -621,7 +608,7 @@ func Exists() Cmd {
 			}
 
 			return nil, nil
-		})
+		}})
 }
 
 // Grep checks that file content matches a regexp.
@@ -639,11 +626,10 @@ func Grep() Cmd {
 				"The -q flag suppresses printing of matches.",
 			},
 			RegexpArgs: firstNonFlag,
-		},
-		func(inv *Invocation) (Task, error) {
+		}, Handlers{Foreground: func(inv *Invocation) (Task, error) {
 			s, args := inv.State, inv.Args
 			return nil, match(s, args, "", "grep")
-		})
+		}})
 }
 
 const matchUsage = "[-count=N] [-q] 'pattern'"
@@ -730,8 +716,7 @@ func Help() Cmd {
 				"To display help for a specific condition, enclose it in brackets: 'help [amd64]'.",
 				"To display complete documentation when listing all commands, pass the -v flag.",
 			},
-		},
-		func(inv *Invocation) (Task, error) {
+		}, Handlers{Foreground: func(inv *Invocation) (Task, error) {
 			s, args := inv.State, inv.Args
 			if inv.engine == nil {
 				return nil, internal(errors.New("no engine configured"))
@@ -791,7 +776,7 @@ func Help() Cmd {
 			return func(context.Context) (string, string, error) {
 				return listing, "", nil
 			}, nil
-		})
+		}})
 }
 
 // Mkdir creates a directory and any needed parent directories.
@@ -803,8 +788,7 @@ func Mkdir() Cmd {
 			Detail: []string{
 				"Unlike Unix mkdir, parent directories are always created if needed.",
 			},
-		},
-		func(inv *Invocation) (Task, error) {
+		}, Handlers{Foreground: func(inv *Invocation) (Task, error) {
 			s, args := inv.State, inv.Args
 			if len(args) < 1 {
 				return nil, ErrUsage
@@ -815,7 +799,7 @@ func Mkdir() Cmd {
 				}
 			}
 			return nil, nil
-		})
+		}})
 }
 
 // Mv renames an existing file or directory to a new path.
@@ -827,14 +811,13 @@ func Mv() Cmd {
 			Detail: []string{
 				"OS-specific restrictions may apply when old and new are in different directories.",
 			},
-		},
-		func(inv *Invocation) (Task, error) {
+		}, Handlers{Foreground: func(inv *Invocation) (Task, error) {
 			s, args := inv.State, inv.Args
 			if len(args) != 2 {
 				return nil, ErrUsage
 			}
 			return nil, OperationFailed(os.Rename(s.Path(args[0]), s.Path(args[1])))
-		})
+		}})
 }
 
 // Program returns a new command that runs the named program, found from the
@@ -860,9 +843,7 @@ func Program(name string, cancel func(*exec.Cmd) error, waitDelay time.Duration)
 		CmdUsage{
 			Summary: summary,
 			Args:    "[args...]",
-			Async:   true,
-		},
-		func(inv *Invocation) (Task, error) {
+		}, Both(func(inv *Invocation) (Task, error) {
 			args := inv.Args
 			lookPathOnce.Do(func() {
 				path, pathErr = exec.LookPath(name)
@@ -877,7 +858,7 @@ func Program(name string, cancel func(*exec.Cmd) error, waitDelay time.Duration)
 				cancel:    cancel,
 				waitDelay: waitDelay,
 			})
-		})
+		}))
 }
 
 // Replace replaces all occurrences of a string in a file with another string.
@@ -889,8 +870,7 @@ func Replace() Cmd {
 			Detail: []string{
 				"The 'old' and 'new' arguments are unquoted as if in quoted Go strings.",
 			},
-		},
-		func(inv *Invocation) (Task, error) {
+		}, Handlers{Foreground: func(inv *Invocation) (Task, error) {
 			s, args := inv.State, inv.Args
 			if len(args)%2 != 1 {
 				return nil, ErrUsage
@@ -915,7 +895,7 @@ func Replace() Cmd {
 			replaced := r.Replace(string(data))
 
 			return nil, OperationFailed(os.WriteFile(file, []byte(replaced), 0666))
-		})
+		}})
 }
 
 // Rm removes a file or directory.
@@ -930,8 +910,7 @@ func Rm() Cmd {
 			Detail: []string{
 				"If the path is a directory, its contents are removed recursively.",
 			},
-		},
-		func(inv *Invocation) (Task, error) {
+		}, Handlers{Foreground: func(inv *Invocation) (Task, error) {
 			s, args := inv.State, inv.Args
 			if len(args) < 1 {
 				return nil, ErrUsage
@@ -942,7 +921,7 @@ func Rm() Cmd {
 				}
 			}
 			return nil, nil
-		})
+		}})
 }
 
 // removeAll removes dir and all files and directories it contains.
@@ -973,9 +952,7 @@ func Sleep() Cmd {
 			Detail: []string{
 				"The duration must be given as a Go time.Duration string.",
 			},
-			Async: true,
-		},
-		func(inv *Invocation) (Task, error) {
+		}, Both(func(inv *Invocation) (Task, error) {
 			args := inv.Args
 			if len(args) != 1 {
 				return nil, ErrUsage
@@ -997,7 +974,7 @@ func Sleep() Cmd {
 					return "", "", nil
 				}
 			}, nil
-		})
+		}))
 }
 
 // Stderr searches for a regular expression in the stderr buffer.
@@ -1011,11 +988,10 @@ func Stderr() Cmd {
 				"The -q flag suppresses printing of matches.",
 			},
 			RegexpArgs: firstNonFlag,
-		},
-		func(inv *Invocation) (Task, error) {
+		}, Handlers{Foreground: func(inv *Invocation) (Task, error) {
 			s, args := inv.State, inv.Args
 			return nil, match(s, args, s.Stderr(), "stderr")
-		})
+		}})
 }
 
 // Stdout searches for a regular expression in the stdout buffer.
@@ -1029,11 +1005,10 @@ func Stdout() Cmd {
 				"The -q flag suppresses printing of matches.",
 			},
 			RegexpArgs: firstNonFlag,
-		},
-		func(inv *Invocation) (Task, error) {
+		}, Handlers{Foreground: func(inv *Invocation) (Task, error) {
 			s, args := inv.State, inv.Args
 			return nil, match(s, args, s.Stdout(), "stdout")
-		})
+		}})
 }
 
 // Stop returns a sentinel error that causes script execution to halt
@@ -1046,8 +1021,7 @@ func Stop() Cmd {
 			Detail: []string{
 				"The message is written to the script log, but no error is reported from the script engine.",
 			},
-		},
-		func(inv *Invocation) (Task, error) {
+		}, Handlers{Foreground: func(inv *Invocation) (Task, error) {
 			args := inv.Args
 			if len(args) > 1 {
 				return nil, ErrUsage
@@ -1058,7 +1032,7 @@ func Stop() Cmd {
 				return nil, stopError{msg: args[0]}
 			}
 			return nil, stopError{}
-		})
+		}})
 }
 
 // stopError is the sentinel error type returned by the Stop command.
@@ -1083,8 +1057,7 @@ func Symlink() Cmd {
 				"Creates path as a symlink to target.",
 				"The '->' token (like in 'ls -l' output on Unix) is required.",
 			},
-		},
-		func(inv *Invocation) (Task, error) {
+		}, Handlers{Foreground: func(inv *Invocation) (Task, error) {
 			s, args := inv.State, inv.Args
 			if len(args) != 3 || args[1] != "->" {
 				return nil, ErrUsage
@@ -1093,7 +1066,7 @@ func Symlink() Cmd {
 			// Note that the link target args[2] is not interpreted with s.Path:
 			// it will be interpreted relative to the directory file is in.
 			return nil, OperationFailed(os.Symlink(filepath.FromSlash(args[2]), s.Path(args[0])))
-		})
+		}})
 }
 
 // Wait waits for background operations: with no arguments it joins every
@@ -1119,8 +1092,7 @@ func Wait() Cmd {
 		CmdUsage{
 			Summary: "wait for background operations",
 			Args:    "[*name...]",
-		},
-		func(inv *Invocation) (Task, error) {
+		}, Handlers{Foreground: func(inv *Invocation) (Task, error) {
 			names := make([]string, 0, len(inv.Args))
 			for i, arg := range inv.Raw {
 				name, ok := arg.Ref()
@@ -1141,7 +1113,7 @@ func Wait() Cmd {
 				return nil, internal(err)
 			}
 			return nil, nil
-		})
+		}})
 }
 
 // Cancel asks a background operation to stop. The argument is an operation
@@ -1154,8 +1126,7 @@ func Cancel() Cmd {
 		CmdUsage{
 			Summary: "ask a background operation to stop",
 			Args:    "*name",
-		},
-		func(inv *Invocation) (Task, error) {
+		}, Handlers{Foreground: func(inv *Invocation) (Task, error) {
 			if len(inv.Args) != 1 {
 				return nil, ErrUsage
 			}
@@ -1173,7 +1144,7 @@ func Cancel() Cmd {
 			}
 			op.Cancel()
 			return nil, nil
-		})
+		}})
 }
 
 // With runs a block in a scope prepared by an initializer command.
@@ -1195,8 +1166,7 @@ func With() Cmd {
 			Summary: "prepare a scope, then run the block in it",
 			Args:    "<initializer> [arg...]",
 			Block:   "<action...>",
-		},
-		func(inv *Invocation) (Task, error) {
+		}, Handlers{Foreground: func(inv *Invocation) (Task, error) {
 			if len(inv.Args) == 0 {
 				return nil, ErrUsage
 			}
@@ -1207,5 +1177,5 @@ func With() Cmd {
 					Args:  inv.Raw[1:],
 				}).Err
 			}).Err
-		})
+		}})
 }

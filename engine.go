@@ -145,21 +145,50 @@ func (e *Engine) condNames() []string {
 	return names
 }
 
+// A Handler executes one invocation of a command in one execution mode.
+//
+// If the command produces output or initiates a background operation, the
+// handler returns a Task that will be run to obtain the result of the command
+// and update the engine's stdout and stderr buffers.
+//
+// A handler may inspect and modify the invocation's State. A returned Task
+// that runs in the background must capture everything it needs in the handler
+// and must not access the interpreter state from its goroutine.
+//
+// A handler may retain and access the invocation's arguments until the Task
+// has returned; it must not modify them.
+type Handler func(*Invocation) (Task, error)
+
+// Handlers declares the execution modes a command supports. An absent
+// handler means the command does not support that mode: a statement or nested
+// call in that mode is rejected with a usage error before the command runs.
+type Handlers struct {
+	// Foreground serves foreground statements: it runs synchronously in the
+	// calling goroutine, and a returned Task runs there too.
+	Foreground Handler
+
+	// Background serves background statements and the targets of
+	// [Invocation.Start] and [Invocation.Forward]. A returned Task
+	// initiates the reserved operation; a nil Task succeeds only when the
+	// reservation is satisfied by a forwarded operation.
+	Background Handler
+}
+
+// Both declares one handler for both execution modes.
+func Both(run Handler) Handlers {
+	return Handlers{Foreground: run, Background: run}
+}
+
+// Inline adapts a handler that answers without a task.
+func Inline(run func(*Invocation) error) Handler {
+	return func(inv *Invocation) (Task, error) { return nil, run(inv) }
+}
+
 // A Cmd is a command that is available to a script.
 type Cmd interface {
-	// Run begins running the command.
-	//
-	// If the command produces output or can be run in the background, run returns
-	// a Task that will be run to obtain the result of the command and
-	// update the engine's stdout and stderr buffers.
-	//
-	// Run may inspect and modify the invocation's State. A returned Task
-	// that may run in the background must capture everything it needs in
-	// Run and must not access the interpreter state.
-	//
-	// Run may retain and access the invocation's arguments until the Task
-	// has returned; it must not modify them.
-	Run(inv *Invocation) (Task, error)
+	// Handlers reports the handlers for the command's execution modes. An
+	// absent handler means the command does not support that mode.
+	Handlers() Handlers
 
 	// Usage returns the usage for the command, which the caller must not modify.
 	Usage() *CmdUsage
@@ -180,14 +209,6 @@ type CmdUsage struct {
 	Summary string   // in the style of the Name section of a Unix 'man' page, omitting the name
 	Args    string   // a brief synopsis of the command's arguments (only)
 	Detail  []string // zero or more sentences in the style of the Description section of a Unix 'man' page
-
-	// Async permits the command to start its own background task.
-	Async bool
-
-	// Delegates permits forwarding the command's background reservation.
-	// In the foreground a modifier can invoke commands or blocks any number
-	// of times and need not return a task.
-	Delegates bool
 
 	// RegexpArgs reports which arguments, if any, should be treated as regular
 	// expressions. It takes as input the raw, unexpanded arguments and returns
@@ -472,7 +493,7 @@ func (e *Engine) listCmds(w io.Writer, verbose bool, lookup func(string) Cmd, na
 		usage := cmd.Usage()
 
 		suffix := ""
-		if usage.Async || usage.Delegates {
+		if cmd.Handlers().Background != nil {
 			suffix = " [&]"
 		}
 		if usage.Block != "" {

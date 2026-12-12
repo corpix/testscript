@@ -23,6 +23,10 @@ type scopedCmd struct {
 	inner testscript.Cmd
 }
 
+func (m *scopedCmd) Handlers() testscript.Handlers {
+	return testscript.Handlers{Foreground: m.Run}
+}
+
 func (m *scopedCmd) Usage() *testscript.CmdUsage {
 	return &testscript.CmdUsage{Summary: "run a command under a shadowing binding", Args: "<binding> <command> [arg...]"}
 }
@@ -41,11 +45,10 @@ func (m *scopedCmd) Run(inv *testscript.Invocation) (testscript.Task, error) {
 
 func recorder(h *harness, label string) testscript.Cmd {
 	return testscript.Command(
-		testscript.CmdUsage{Summary: label},
-		func(inv *testscript.Invocation) (testscript.Task, error) {
+		testscript.CmdUsage{Summary: label}, testscript.Handlers{Foreground: func(inv *testscript.Invocation) (testscript.Task, error) {
 			h.log = append(h.log, label)
 			return nil, nil
-		})
+		}})
 }
 
 func TestScopedCommandShadowing(t *testing.T) {
@@ -64,15 +67,14 @@ func TestScopedCommandShadowing(t *testing.T) {
 func TestScopeBindDuplicateIsAnError(t *testing.T) {
 	h := newHarness(t, context.Background(), nil, nil)
 	mustRegister(t, h, "bindtwice", testscript.Command(
-		testscript.CmdUsage{Summary: "bind the same name twice in one scope"},
-		func(inv *testscript.Invocation) (testscript.Task, error) {
+		testscript.CmdUsage{Summary: "bind the same name twice in one scope"}, testscript.Handlers{Foreground: func(inv *testscript.Invocation) (testscript.Task, error) {
 			return nil, inv.InScope(func(s *testscript.Scope) error {
 				if err := s.Bind("describe", recorder(h, "first")); err != nil {
 					return err
 				}
 				return s.Bind("describe", recorder(h, "second"))
 			})
-		}))
+		}}))
 
 	err := h.runErr(t, "bindtwice\n")
 	if !strings.Contains(err.Error(), "already bound") {
@@ -86,8 +88,7 @@ func TestScopeBindDuplicateIsAnError(t *testing.T) {
 func TestScopeValues(t *testing.T) {
 	h := newHarness(t, context.Background(), nil, nil)
 	mustRegister(t, h, "provide", testscript.Command(
-		testscript.CmdUsage{Summary: "store a value in the scope, then run the named command"},
-		func(inv *testscript.Invocation) (testscript.Task, error) {
+		testscript.CmdUsage{Summary: "store a value in the scope, then run the named command"}, testscript.Handlers{Foreground: func(inv *testscript.Invocation) (testscript.Task, error) {
 			return nil, inv.InScope(func(s *testscript.Scope) error {
 				if err := s.SetValue("handle", "thing"); err != nil {
 					return err
@@ -97,21 +98,19 @@ func TestScopeValues(t *testing.T) {
 				// nested command and its arguments.
 				return inv.Invoke(testscript.Call{Scope: s, Name: "nested", Args: inv.Raw}).Err
 			})
-		}))
+		}}))
 	mustRegister(t, h, "nested", testscript.Command(
-		testscript.CmdUsage{Summary: "run the named command in a nested scope"},
-		func(inv *testscript.Invocation) (testscript.Task, error) {
+		testscript.CmdUsage{Summary: "run the named command in a nested scope"}, testscript.Handlers{Foreground: func(inv *testscript.Invocation) (testscript.Task, error) {
 			return nil, inv.InScope(func(s *testscript.Scope) error {
 				return inv.Invoke(testscript.Call{Scope: s, Name: inv.Args[0], Args: inv.Raw[1:]}).Err
 			})
-		}))
+		}}))
 	mustRegister(t, h, "use", testscript.Command(
-		testscript.CmdUsage{Summary: "report the scope value"},
-		func(inv *testscript.Invocation) (testscript.Task, error) {
+		testscript.CmdUsage{Summary: "report the scope value"}, testscript.Handlers{Foreground: func(inv *testscript.Invocation) (testscript.Task, error) {
 			v, ok := inv.Value("handle")
 			h.log = append(h.log, fmt.Sprintf("%v %v", v, ok))
 			return nil, nil
-		}))
+		}}))
 	h.run(t, "provide use\nuse\n")
 
 	want := []string{"thing true", "<nil> false"}
@@ -126,21 +125,19 @@ func TestDisposedScopeIsInert(t *testing.T) {
 	h := newHarness(t, context.Background(), nil, nil)
 	var kept *testscript.Scope
 	mustRegister(t, h, "keep", testscript.Command(
-		testscript.CmdUsage{Summary: "retain the scope"},
-		func(inv *testscript.Invocation) (testscript.Task, error) {
+		testscript.CmdUsage{Summary: "retain the scope"}, testscript.Handlers{Foreground: func(inv *testscript.Invocation) (testscript.Task, error) {
 			return nil, inv.InScope(func(s *testscript.Scope) error {
 				kept = s
 				return nil
 			})
-		}))
+		}}))
 	var invokeErr error
 	mustRegister(t, h, "invokekept", testscript.Command(
-		testscript.CmdUsage{Summary: "execute a command governed by the retained scope"},
-		func(inv *testscript.Invocation) (testscript.Task, error) {
+		testscript.CmdUsage{Summary: "execute a command governed by the retained scope"}, testscript.Handlers{Foreground: func(inv *testscript.Invocation) (testscript.Task, error) {
 			// The outcome is asserted below; the script continues either way.
 			invokeErr = inv.Invoke(testscript.Call{Scope: kept, Name: "describe"}).Err
 			return nil, nil
-		}))
+		}}))
 	h.run(t, "keep\ninvokekept\n")
 
 	if err := kept.Bind("describe", recorder(h, "late")); err == nil {
@@ -168,11 +165,9 @@ func TestDisposedScopeIsInert(t *testing.T) {
 func TestScopeAwareHelp(t *testing.T) {
 	h := newHarness(t, context.Background(), nil, nil)
 	mustRegister(t, h, "describe", testscript.Command(
-		testscript.CmdUsage{Summary: "base describe"},
-		func(inv *testscript.Invocation) (testscript.Task, error) { return nil, nil }))
+		testscript.CmdUsage{Summary: "base describe"}, testscript.Handlers{Foreground: func(inv *testscript.Invocation) (testscript.Task, error) { return nil, nil }}))
 	mustRegister(t, h, "scoped", &scopedCmd{h: h, inner: testscript.Command(
-		testscript.CmdUsage{Summary: "inner describe"},
-		func(inv *testscript.Invocation) (testscript.Task, error) { return nil, nil })})
+		testscript.CmdUsage{Summary: "inner describe"}, testscript.Handlers{Foreground: func(inv *testscript.Invocation) (testscript.Task, error) { return nil, nil }})})
 
 	transcript := h.run(t, "scoped describe help describe\nhelp describe\n")
 
@@ -196,37 +191,33 @@ func TestInvocationScope(t *testing.T) {
 	h := newHarness(t, context.Background(), nil, nil)
 	var selected *testscript.Scope
 	mustRegister(t, h, "opener", testscript.Command(
-		testscript.CmdUsage{Summary: "open a scope and run the body in it", Block: "<action...>"},
-		func(inv *testscript.Invocation) (testscript.Task, error) {
+		testscript.CmdUsage{Summary: "open a scope and run the body in it", Block: "<action...>"}, testscript.Handlers{Foreground: func(inv *testscript.Invocation) (testscript.Task, error) {
 			return nil, inv.InScope(func(s *testscript.Scope) error {
 				selected = s
 				return inv.Invoke(testscript.Call{Scope: s, Block: inv.Block()}).Err
 			})
-		}))
+		}}))
 	mustRegister(t, h, "prepare", testscript.Command(
-		testscript.CmdUsage{Summary: "record the scope and bind into it"},
-		func(inv *testscript.Invocation) (testscript.Task, error) {
+		testscript.CmdUsage{Summary: "record the scope and bind into it"}, testscript.Handlers{Foreground: func(inv *testscript.Invocation) (testscript.Task, error) {
 			s := inv.Scope()
 			selected = s
 			if err := s.SetValue("who", "prepared"); err != nil {
 				return nil, err
 			}
 			return nil, s.Bind("use", testscript.Command(
-				testscript.CmdUsage{Summary: "use the prepared scope"},
-				func(inv *testscript.Invocation) (testscript.Task, error) {
+				testscript.CmdUsage{Summary: "use the prepared scope"}, testscript.Handlers{Foreground: func(inv *testscript.Invocation) (testscript.Task, error) {
 					v, _ := inv.Value("who")
 					h.appendLog("use " + fmt.Sprint(v))
 					return nil, nil
-				}))
-		}))
+				}}))
+		}}))
 	mustRegister(t, h, "checks", testscript.Command(
-		testscript.CmdUsage{Summary: "check the observed scope"},
-		func(inv *testscript.Invocation) (testscript.Task, error) {
+		testscript.CmdUsage{Summary: "check the observed scope"}, testscript.Handlers{Foreground: func(inv *testscript.Invocation) (testscript.Task, error) {
 			if inv.Scope() == nil || inv.Scope() != selected {
 				return nil, errors.New("the dispatch did not observe the selected scope")
 			}
 			return nil, nil
-		}))
+		}}))
 
 	h.run(t, "opener do\nchecks\nprepare\nchecks\nuse\nend\n")
 	if want := []string{"use prepared"}; strings.Join(h.log, "|") != strings.Join(want, "|") {

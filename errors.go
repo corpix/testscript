@@ -254,7 +254,7 @@ type UsageError struct {
 func (e *UsageError) Error() string {
 	usage := e.Command.Usage()
 	suffix := ""
-	if usage.Async || usage.Delegates {
+	if e.Command.Handlers().Background != nil {
 		suffix = " [&]"
 	}
 	return fmt.Sprintf("usage: %s %s%s", e.Name, usage.Args, suffix)

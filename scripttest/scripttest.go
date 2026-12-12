@@ -155,8 +155,7 @@ func Skip() testscript.Cmd {
 		testscript.CmdUsage{
 			Summary: "skip the current test",
 			Args:    "[msg]",
-		},
-		func(inv *testscript.Invocation) (testscript.Task, error) {
+		}, testscript.Handlers{Foreground: func(inv *testscript.Invocation) (testscript.Task, error) {
 			args := inv.Args
 			if len(args) > 1 {
 				return nil, testscript.ErrUsage
@@ -165,7 +164,7 @@ func Skip() testscript.Cmd {
 				return nil, skipError{""}
 			}
 			return nil, skipError{args[0]}
-		})
+		}})
 }
 
 type skipError struct {

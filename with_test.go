@@ -19,8 +19,7 @@ import (
 func withResourceHarness(t *testing.T) *harness {
 	h := newHarness(t, context.Background(), nil, nil)
 	mustRegister(t, h, "open", testscript.Command(
-		testscript.CmdUsage{Summary: "bind use and register a cleanup", Args: "name"},
-		func(inv *testscript.Invocation) (testscript.Task, error) {
+		testscript.CmdUsage{Summary: "bind use and register a cleanup", Args: "name"}, testscript.Handlers{Foreground: func(inv *testscript.Invocation) (testscript.Task, error) {
 			s := inv.Scope()
 			if s == nil {
 				return nil, errors.New("no scope to prepare")
@@ -33,12 +32,11 @@ func withResourceHarness(t *testing.T) *harness {
 				return nil, err
 			}
 			return nil, s.Bind("use", testscript.Command(
-				testscript.CmdUsage{Summary: "use " + name},
-				func(inv *testscript.Invocation) (testscript.Task, error) {
+				testscript.CmdUsage{Summary: "use " + name}, testscript.Handlers{Foreground: func(inv *testscript.Invocation) (testscript.Task, error) {
 					h.appendLog("use " + name)
 					return nil, nil
-				}))
-		}))
+				}}))
+		}}))
 	return h
 }
 
@@ -77,8 +75,7 @@ end
 func TestWithInitializerFailure(t *testing.T) {
 	h := withResourceHarness(t)
 	mustRegister(t, h, "openfail", testscript.Command(
-		testscript.CmdUsage{Summary: "register a cleanup, then fail"},
-		func(inv *testscript.Invocation) (testscript.Task, error) {
+		testscript.CmdUsage{Summary: "register a cleanup, then fail"}, testscript.Handlers{Foreground: func(inv *testscript.Invocation) (testscript.Task, error) {
 			s := inv.Scope()
 			if err := s.OnCleanup(func(context.Context) error {
 				h.appendLog("close failed")
@@ -87,7 +84,7 @@ func TestWithInitializerFailure(t *testing.T) {
 				return nil, err
 			}
 			return nil, testscript.OperationFailed(errors.New("open boom"))
-		}))
+		}}))
 
 	// runErr fails the test when a script it expected to fail succeeds,
 	// which pins that the block never ran.
@@ -114,14 +111,13 @@ func TestWithUsage(t *testing.T) {
 func TestWithOwnsBlockOperations(t *testing.T) {
 	h := newOperationHarness(t)
 	mustRegister(t, h, "open", testscript.Command(
-		testscript.CmdUsage{Summary: "register a cleanup"},
-		func(inv *testscript.Invocation) (testscript.Task, error) {
+		testscript.CmdUsage{Summary: "register a cleanup"}, testscript.Handlers{Foreground: func(inv *testscript.Invocation) (testscript.Task, error) {
 			s := inv.Scope()
 			return nil, s.OnCleanup(func(context.Context) error {
 				h.appendLog("close")
 				return nil
 			})
-		}))
+		}}))
 
 	err := h.runErr(t, "with open do\nworker &w\nend\n")
 	if !strings.Contains(err.Error(), `"w"`) || !strings.Contains(err.Error(), "scope is closing") {

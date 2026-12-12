@@ -16,12 +16,11 @@ func TestDeprecationWarnings(t *testing.T) {
 	h := newHarness(t, context.Background(), nil, nil)
 	mustRegister(t, h, "blocky", &blockRecorder{h: h, times: 3})
 	mustRegister(t, h, "oldway", testscript.Command(
-		testscript.CmdUsage{Summary: "use the deprecated form"},
-		func(inv *testscript.Invocation) (testscript.Task, error) {
+		testscript.CmdUsage{Summary: "use the deprecated form"}, testscript.Handlers{Foreground: func(inv *testscript.Invocation) (testscript.Task, error) {
 			inv.Deprecate("write newway instead")
 			h.appendLog("oldway ran")
 			return nil, nil
-		}))
+		}}))
 
 	// blocky re-executes the same statement three times: three runs, one
 	// warning.
