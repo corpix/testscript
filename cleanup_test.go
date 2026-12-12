@@ -10,7 +10,6 @@ import (
 	"errors"
 	"strings"
 	"testing"
-	"time"
 
 	"git.tatikoma.dev/corpix/testscript"
 )
@@ -24,7 +23,7 @@ func cleanupCmd(ch chan struct{}) testscript.Cmd {
 			select {
 			case <-ch:
 				return nil
-			case <-time.After(2 * time.Second):
+			default:
 				return errors.New("the cleanup has not run")
 			}
 		})})

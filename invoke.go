@@ -301,7 +301,7 @@ func (inv *Invocation) Start(call Call, name string) Result {
 // the reserved name and expectation. A failed forward restores the
 // reservation: the handler sees the classified failure in [Result.Err] and
 // may retry the forward, or fall back to returning its own task where its
-// declaration permits one. The reservation is satisfied at most once: a
+// declaration. The reservation is satisfied at most once: a
 // forward after satisfaction is rejected, while failed attempts may be
 // retried. A handler that hides a forward failure and returns without
 // satisfying the reservation is rejected at the statement.
@@ -801,12 +801,13 @@ func (e *Engine) runBackground(inv *Invocation, handler Handler, st *stmt, f *fr
 				// carries releases itself when it fires, like every
 				// context deadline.
 				//
-				// A reservation the lineage discarded during the attempt
-				// was never initiated: its refined context was canceled by
-				// the watcher, and the pre-attempt reservation context is a
-				// dead end — cancel it rather than leaving a context that
-				// can never be canceled again.
-				if op.discarded {
+				// A reservation that ended unstarted — lineage-discarded,
+				// or canceled before initiation — was never initiated: its
+				// refined context was canceled by the watcher or by the
+				// cancel request, and the pre-attempt reservation context
+				// is a dead end — cancel it rather than leaving a context
+				// that can never be canceled again.
+				if op.startedAt.IsZero() {
 					prevCancel(context.Canceled)
 				}
 				op.mu.Unlock()
@@ -825,12 +826,17 @@ func (e *Engine) runBackground(inv *Invocation, handler Handler, st *stmt, f *fr
 			attempt := op.cleanups[prevCleanups:]
 			op.cleanups = op.cleanups[:prevCleanups]
 			refined := op.cancel
+			attemptCtx := op.ctx // the attempt's refined context: its values reach the attempt's cleanups
 			op.ctx, op.cancel = prevCtx, prevCancel
 			op.mu.Unlock()
 			// Cancellation precedes the attempt's cleanups, which complete
 			// before the delegating handler sees the failure.
 			refined(context.Canceled)
-			op.runCleanups(attempt)
+			if cleanupErr := op.runCleanups(attemptCtx, attempt); cleanupErr != nil {
+				op.mu.Lock()
+				op.cleanupErr = joinErr(op.cleanupErr, cleanupErr)
+				op.mu.Unlock()
+			}
 		}()
 	}
 	// The command binds the operation's context: scope disposal, lineage
@@ -884,12 +890,15 @@ func (e *Engine) runBackground(inv *Invocation, handler Handler, st *stmt, f *fr
 		return Result{Err: inv.fail(err)}
 	}
 	if runErr != nil {
+		// A handler that reports an error does not get its task initiated:
+		// the underlying error is preserved for diagnostics, and the
+		// classification stays terminal (D1, both modes).
 		releaseErr := releaseIfOwned()
-		res := Result{Err: evaluateLogged(inv, runErr)}
+		err := internal(fmt.Errorf("command returned both a task and an error: %v", runErr))
 		if releaseErr != nil {
-			res.Err = joinErr(res.Err, releaseErr)
+			err = joinErr(err, releaseErr)
 		}
-		return res
+		return Result{Err: inv.fail(err)}
 	}
 	if op.satisfied() {
 		// A delegated forward already started the operation, or a replacement
@@ -905,8 +914,12 @@ func (e *Engine) runBackground(inv *Invocation, handler Handler, st *stmt, f *fr
 	// dispatched one: a forward selected a different boundary, but the
 	// disposal that would cancel and report the operation is the owner's.
 	if err := op.scope.live(); err != nil {
-		releaseIfOwned()
-		return Result{Err: inv.fail(internal(err))}
+		releaseErr := releaseIfOwned()
+		res := Result{Err: inv.fail(internal(err))}
+		if releaseErr != nil {
+			res.Err = joinErr(res.Err, releaseErr)
+		}
+		return res
 	}
 	if err := op.start(task); err != nil {
 		return Result{Err: inv.fail(err)}

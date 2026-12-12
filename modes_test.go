@@ -425,3 +425,33 @@ func slicesContainsPrefix(entries []string, prefix string) bool {
 	}
 	return false
 }
+
+// TestBothReturnIsInternal pins D1 in both modes: a handler returning a task
+// and an error is an internal error whose underlying text is preserved — the
+// task does not run, and no expectation absorbs the rejection.
+func TestBothReturnIsInternal(t *testing.T) {
+	newH := func(t *testing.T) *harness {
+		h := newHarness(t, context.Background(), nil, nil)
+		mustRegister(t, h, "bothret", testscript.Command(
+			testscript.CmdUsage{Summary: "return a task and an error"},
+			testscript.Both(func(inv *testscript.Invocation) (testscript.Task, error) {
+				return func(ctx context.Context) (string, string, error) {
+					t.Error("the rejected task ran")
+					return "", "", nil
+				}, testscript.OperationFailed(errors.New("both boom"))
+			})))
+		return h
+	}
+
+	// Foreground: internal, terminal, underlying text preserved.
+	err := newH(t).runErr(t, "bothret\n")
+	if !strings.Contains(err.Error(), "both a task and an error") || !strings.Contains(err.Error(), "both boom") {
+		t.Fatalf("error = %v; want the both-return internal error", err)
+	}
+
+	// Background: internal even under a negation — no expectation absorbs it.
+	err = newH(t).runErr(t, "! bothret &x\n")
+	if !strings.Contains(err.Error(), "both a task and an error") || !strings.Contains(err.Error(), "both boom") {
+		t.Fatalf("error = %v; want the background both-return rejected", err)
+	}
+}

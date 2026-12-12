@@ -456,6 +456,9 @@ func (s *Scope) reserve(name string, want expectedStatus, inv *Invocation) (*Ope
 				op.state = opDone
 				op.err = context.Canceled
 				op.collected = true
+				if cleanupErr := op.runCleanups(context.WithoutCancel(op.ctx), cleanups); cleanupErr != nil {
+					op.cleanupErr = joinErr(op.cleanupErr, cleanupErr)
+				}
 				done = func() { close(op.done) }
 			default:
 				op.cancel(context.Cause(lineage))
@@ -463,9 +466,9 @@ func (s *Scope) reserve(name string, want expectedStatus, inv *Invocation) (*Ope
 			op.mu.Unlock()
 			// Cancellation initiates context-driven cleanup; the registered
 			// cleanups run after it and complete before the discard is
-			// observed. A panicking cleanup is recovered; the state is being
-			// torn down, so a cleanup failure is not reportable here.
-			op.runCleanups(cleanups)
+			// observed. A panicking cleanup is recovered and recorded on the
+			// operation; the state is being torn down, so nothing else
+			// reports it here.
 			if done != nil {
 				done()
 			}

@@ -171,8 +171,10 @@ func (op *Operation) Cancel() {
 	op.mu.Lock()
 	if op.state == opReserved {
 		cleanups, done := op.releaseLocked()
+		if cleanupErr := op.runCleanups(context.WithoutCancel(op.ctx), cleanups); cleanupErr != nil {
+			op.cleanupErr = joinErr(op.cleanupErr, cleanupErr)
+		}
 		op.mu.Unlock()
-		op.runCleanups(cleanups)
 		done()
 		return
 	}
@@ -289,8 +291,10 @@ func (op *Operation) cancelIfStarted(cause error) {
 	op.mu.Lock()
 	if op.state == opReserved {
 		cleanups, done := op.releaseLocked()
+		if cleanupErr := op.runCleanups(context.WithoutCancel(op.ctx), cleanups); cleanupErr != nil {
+			op.cleanupErr = joinErr(op.cleanupErr, cleanupErr)
+		}
 		op.mu.Unlock()
-		op.runCleanups(cleanups)
 		done()
 		return
 	}
@@ -304,7 +308,7 @@ func (op *Operation) release() error {
 	op.mu.Lock()
 	cleanups, done := op.releaseLocked()
 	op.mu.Unlock()
-	cleanupErr := op.runCleanups(cleanups)
+	cleanupErr := op.runCleanups(context.WithoutCancel(op.ctx), cleanups)
 	if done != nil {
 		done()
 	}
@@ -497,7 +501,7 @@ func (op *Operation) start(task Task) error {
 			// cleanups run after it and complete before the operation is
 			// observed as complete.
 			op.cancel(context.Canceled)
-			if cleanupErr := op.runCleanups(cleanups); cleanupErr != nil {
+			if cleanupErr := op.runCleanups(context.WithoutCancel(op.ctx), cleanups); cleanupErr != nil {
 				op.mu.Lock()
 				op.cleanupErr = joinErr(op.cleanupErr, cleanupErr)
 				op.mu.Unlock()
@@ -622,10 +626,11 @@ func (s *Scope) pendingOps() []*Operation {
 // discarded.
 //
 // The producing command owns the value's cleanup — the engine never closes
-// published values. A failed initiation leaves nothing published: the value
-// is cleared with the reservation, and the producer closes the value on its
-// own error paths. An independent nested execution has no reservation of its
-// own and cannot publish.
+// published values. Register the release with [Invocation.OnCleanup]: the
+// engine runs it exactly once at the operation's end, including when
+// initiation fails. A failed initiation leaves nothing published: the value
+// is cleared with the reservation. An independent nested execution has no
+// reservation of its own and cannot publish.
 func (inv *Invocation) Publish(value any) error {
 	if value == nil {
 		return internal(errors.New("Publish: nil value"))
@@ -641,8 +646,8 @@ func (inv *Invocation) Publish(value any) error {
 // operation's context has been canceled and synchronously before the
 // operation is observed as complete. Cleanups run in reverse registration
 // order on the goroutine that ends the operation; they must not touch
-// interpreter state, and a cleanup that panics is recovered and logged
-// without preventing the remaining cleanups. OnCleanup errors when the
+// interpreter state, and a cleanup that panics is recovered into the
+// recorded failure without preventing the remaining cleanups. OnCleanup errors when the
 // invocation has no pending reservation. It is the operation-owned
 // counterpart of [Scope.OnCleanup].
 func (inv *Invocation) OnCleanup(fn func(context.Context)) error {
@@ -680,10 +685,9 @@ func (op *Operation) takeCleanupsLocked() []func(context.Context) {
 // decides how the failure is reported: the goroutine ending an operation
 // must not touch interpreter state, because it may not be the script
 // goroutine.
-func (op *Operation) runCleanups(cleanups []func(context.Context)) error {
+func (op *Operation) runCleanups(ctx context.Context, cleanups []func(context.Context)) error {
 	var err error
 	for i := len(cleanups) - 1; i >= 0; i-- {
-		ctx := context.WithoutCancel(op.ctx)
 		fn := cleanups[i]
 		func() {
 			defer func() {
@@ -800,9 +804,6 @@ func (inv *Invocation) collectOperation(op *Operation, waitCtx context.Context) 
 		return "", "", collectErr
 	}
 	evalErr = evaluateWant(op.want, op.inv, res.Err)
-	if cleanupErr := op.cleanupFailure(); cleanupErr != nil {
-		evalErr = joinErr(evalErr, cleanupErr)
-	}
 	if cleanupErr := op.cleanupFailure(); cleanupErr != nil {
 		evalErr = joinErr(evalErr, cleanupErr)
 	}
