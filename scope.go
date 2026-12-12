@@ -440,7 +440,7 @@ func (s *Scope) reserve(name string, want expectedStatus, inv *Invocation) (*Ope
 		lineage := s.lineage
 		op.stopWatch = context.AfterFunc(lineage, func() {
 			op.mu.Lock()
-			var cleanups []func(context.Context)
+			var cleanups []func(context.Context) error
 			var cleanupCtx context.Context
 			var done func()
 			switch op.state {

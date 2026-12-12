@@ -215,8 +215,9 @@ func registerResourceExtension(t *testing.T, engine *testscript.Engine) {
 				if inv.Background {
 					// Operation-owned: the engine runs the registered
 					// cleanup at the operation's end, after cancellation.
-					if err := inv.OnCleanup(func(context.Context) {
+					if err := inv.OnCleanup(func(context.Context) error {
 						res.close()
+						return nil
 					}); err != nil {
 						res.close()
 						return nil, err

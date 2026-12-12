@@ -127,7 +127,7 @@ type Operation struct {
 	// once. cleanupErr holds the failure of a cleanup that panicked: it
 	// surfaces when the operation's outcome is evaluated, and no
 	// expectation absorbs it. Guarded by mu.
-	cleanups    []func(context.Context)
+	cleanups    []func(context.Context) error
 	cleanupsRun bool
 	cleanupErr  error
 }
@@ -348,7 +348,7 @@ func (op *Operation) release() error {
 // The caller holds op.mu, unlocks around runCleanups, and calls the returned
 // done — which completes the operation by closing op.done, and is nil when
 // the lineage watcher already closed it — before re-locking.
-func (op *Operation) releaseLocked() (cleanups []func(context.Context), done func()) {
+func (op *Operation) releaseLocked() (cleanups []func(context.Context) error, done func()) {
 	if op.state != opReserved && !op.discarded {
 		return nil, nil
 	}
@@ -667,11 +667,13 @@ func (inv *Invocation) Publish(value any) error {
 // operation's context has been canceled and synchronously before the
 // operation is observed as complete. Cleanups run in reverse registration
 // order on the goroutine that ends the operation; they must not touch
-// interpreter state, and a cleanup that panics is recovered into the
-// recorded failure without preventing the remaining cleanups. OnCleanup errors when the
-// invocation has no pending reservation. It is the operation-owned
-// counterpart of [Scope.OnCleanup].
-func (inv *Invocation) OnCleanup(fn func(context.Context)) error {
+// interpreter state. A cleanup that returns an error or panics is recorded
+// as the operation's cleanup failure — engine-classified, so no expectation
+// can absorb it — without preventing the remaining cleanups. OnCleanup
+// errors when the invocation has no pending reservation. It is the
+// operation-owned counterpart of [Scope.OnCleanup], with the same hook
+// shape.
+func (inv *Invocation) OnCleanup(fn func(context.Context) error) error {
 	if fn == nil {
 		return internal(errors.New("OnCleanup: nil cleanup"))
 	}
@@ -691,7 +693,7 @@ func (inv *Invocation) OnCleanup(fn func(context.Context)) error {
 // takeCleanupsLocked marks the registered cleanups as run and returns them:
 // the caller cancels the operation context, runs them in reverse order, and
 // only then completes the operation. The caller holds op.mu.
-func (op *Operation) takeCleanupsLocked() []func(context.Context) {
+func (op *Operation) takeCleanupsLocked() []func(context.Context) error {
 	if op.cleanupsRun {
 		return nil
 	}
@@ -706,7 +708,11 @@ func (op *Operation) takeCleanupsLocked() []func(context.Context) {
 // decides how the failure is reported: the goroutine ending an operation
 // must not touch interpreter state, because it may not be the script
 // goroutine.
-func (op *Operation) runCleanups(ctx context.Context, cleanups []func(context.Context)) error {
+// runCleanups runs the registered cleanups in reverse order with their
+// context cut free of cancellation. A cleanup that returns an error or
+// panics is engine-classified and joined into the returned failure; the
+// remaining cleanups still run.
+func (op *Operation) runCleanups(ctx context.Context, cleanups []func(context.Context) error) error {
 	ctx = context.WithoutCancel(ctx)
 	var err error
 	for i := len(cleanups) - 1; i >= 0; i-- {
@@ -717,7 +723,9 @@ func (op *Operation) runCleanups(ctx context.Context, cleanups []func(context.Co
 					err = joinErr(err, internal(fmt.Errorf("cleanup panicked: %v", r)))
 				}
 			}()
-			fn(ctx)
+			if fnErr := fn(ctx); fnErr != nil {
+				err = joinErr(err, internal(fmt.Errorf("cleanup: %w", fnErr)))
+			}
 		}()
 	}
 	return err

@@ -44,9 +44,10 @@ func TestOnCleanupJoinedAtCompletion(t *testing.T) {
 	mustRegister(t, h, "openres", testscript.Command(
 		testscript.CmdUsage{Summary: "register a cleanup and wait to be canceled"},
 		testscript.Handlers{Background: func(inv *testscript.Invocation) (testscript.Task, error) {
-			if err := inv.OnCleanup(func(context.Context) {
+			if err := inv.OnCleanup(func(context.Context) error {
 				h.appendLog("cleanup ran")
 				close(cleaned)
+				return nil
 			}); err != nil {
 				return nil, err
 			}
@@ -63,6 +64,31 @@ func TestOnCleanupJoinedAtCompletion(t *testing.T) {
 	}
 }
 
+// TestOnCleanupErrorAtCompletion pins that a cleanup returning an error is
+// recorded like a panicking one: engine-classified, so no expectation
+// absorbs it — the wait fails and names the cleanup's error.
+func TestOnCleanupErrorAtCompletion(t *testing.T) {
+	h := newOperationHarness(t)
+	mustRegister(t, h, "wait", testscript.Wait())
+	mustRegister(t, h, "openres", testscript.Command(
+		testscript.CmdUsage{Summary: "register a failing cleanup, then complete"},
+		testscript.Handlers{Background: func(inv *testscript.Invocation) (testscript.Task, error) {
+			if err := inv.OnCleanup(func(context.Context) error {
+				return errors.New("close failed")
+			}); err != nil {
+				return nil, err
+			}
+			return func(ctx context.Context) (string, string, error) {
+				return "", "", nil
+			}, nil
+		}}))
+
+	err := h.runErr(t, "? openres &s\n? wait *s\n")
+	if !strings.Contains(err.Error(), "cleanup: close failed") {
+		t.Fatalf("error = %v; want the cleanup error reported", err)
+	}
+}
+
 // TestOnCleanupJoinedAtRejectedInitiation pins that a failed initiation runs
 // the registered cleanup synchronously before the statement error returns:
 // the very next statement observes the resource released.
@@ -72,8 +98,9 @@ func TestOnCleanupJoinedAtRejectedInitiation(t *testing.T) {
 	mustRegister(t, h, "openres", testscript.Command(
 		testscript.CmdUsage{Summary: "register a cleanup, publish, then fail initiation"},
 		testscript.Handlers{Background: testscript.Inline(func(inv *testscript.Invocation) error {
-			if err := inv.OnCleanup(func(context.Context) {
+			if err := inv.OnCleanup(func(context.Context) error {
 				close(cleaned)
+				return nil
 			}); err != nil {
 				return err
 			}
@@ -104,8 +131,9 @@ func TestOnCleanupJoinedAtFailedForward(t *testing.T) {
 	handler := func(name string, fail bool) testscript.Handler {
 		return func(inv *testscript.Invocation) (testscript.Task, error) {
 			log = append(log, "start "+name)
-			if err := inv.OnCleanup(func(context.Context) {
+			if err := inv.OnCleanup(func(context.Context) error {
 				log = append(log, "cleanup "+name)
+				return nil
 			}); err != nil {
 				return nil, err
 			}
@@ -155,12 +183,13 @@ func TestOnCleanupOrderAndPanic(t *testing.T) {
 	mustRegister(t, h, "openres", testscript.Command(
 		testscript.CmdUsage{Summary: "register a panicking and a real cleanup"},
 		testscript.Handlers{Background: func(inv *testscript.Invocation) (testscript.Task, error) {
-			if err := inv.OnCleanup(func(context.Context) {
+			if err := inv.OnCleanup(func(context.Context) error {
 				h.appendLog("first")
+				return nil
 			}); err != nil {
 				return nil, err
 			}
-			if err := inv.OnCleanup(func(context.Context) {
+			if err := inv.OnCleanup(func(context.Context) error {
 				close(cleaned)
 				panic("cleanup explosion")
 			}); err != nil {
@@ -219,11 +248,12 @@ func TestOnCleanupDiscard(t *testing.T) {
 			if !ok {
 				return errors.New("reservation missing")
 			}
-			if err := inv.OnCleanup(func(context.Context) {
+			if err := inv.OnCleanup(func(context.Context) error {
 				_ = op.Context()
 				_ = op.Canceled()
 				_, _ = op.Resource()
 				close(cleaned)
+				return nil
 			}); err != nil {
 				return err
 			}
@@ -251,7 +281,7 @@ func TestOnCleanupRejections(t *testing.T) {
 		mustRegister(t, h, "attach", testscript.Command(
 			testscript.CmdUsage{Summary: "register an operation cleanup in the foreground"},
 			testscript.Handlers{Foreground: testscript.Inline(func(inv *testscript.Invocation) error {
-				return inv.OnCleanup(func(context.Context) {})
+				return inv.OnCleanup(func(context.Context) error { return nil })
 			})}))
 		mustRegister(t, h, "attachnil", testscript.Command(
 			testscript.CmdUsage{Summary: "register a nil cleanup"},
@@ -281,7 +311,7 @@ func TestOnCleanupFailureAtReservedCancel(t *testing.T) {
 	mustRegister(t, h, "selfcancel", testscript.Command(
 		testscript.CmdUsage{Summary: "register a panicking cleanup, then cancel the reservation"},
 		testscript.Handlers{Background: testscript.Inline(func(inv *testscript.Invocation) error {
-			if err := inv.OnCleanup(func(context.Context) {
+			if err := inv.OnCleanup(func(context.Context) error {
 				close(cleaned)
 				panic("reserved cancel boom")
 			}); err != nil {
@@ -320,13 +350,14 @@ func TestOnCleanupDeadlockFreeAtReservedCancel(t *testing.T) {
 			if !ok {
 				return errors.New("reservation missing")
 			}
-			if err := inv.OnCleanup(func(context.Context) {
+			if err := inv.OnCleanup(func(context.Context) error {
 				_ = op.Context()
 				_ = op.Canceled()
 				_, _ = op.Resource()
 				op.Cancel()
 				h.appendLog("inspected")
 				close(cleaned)
+				return nil
 			}); err != nil {
 				return err
 			}
@@ -357,7 +388,7 @@ func TestOnCleanupDiscardFailureJoinedAtRelease(t *testing.T) {
 	mustRegister(t, h, "victim", testscript.Command(
 		testscript.CmdUsage{Summary: "cancel the state context, discarding the reservation"},
 		testscript.Handlers{Background: testscript.Inline(func(inv *testscript.Invocation) error {
-			if err := inv.OnCleanup(func(context.Context) {
+			if err := inv.OnCleanup(func(context.Context) error {
 				// The watcher runs this after settling the discard: the
 				// statement's release races these cleanups' completion.
 				close(entered)
@@ -416,12 +447,13 @@ func TestOnCleanupDeadlockFree(t *testing.T) {
 			if !ok {
 				return nil, errors.New("reservation missing")
 			}
-			if err := inv.OnCleanup(func(context.Context) {
+			if err := inv.OnCleanup(func(context.Context) error {
 				_ = op.Context()
 				_ = op.Canceled()
 				_, _ = op.Resource()
 				h.appendLog("inspected")
 				close(cleaned)
+				return nil
 			}); err != nil {
 				return nil, err
 			}

@@ -1724,18 +1724,19 @@ func TestRefineRestoresAfterFailedForward(t *testing.T) {
 			if inv.Context().Value(refinedKey{}) == nil {
 				return nil, errors.New("forward missing derivation")
 			}
-			if err := inv.OnCleanup(func(ctx context.Context) {
+			if err := inv.OnCleanup(func(ctx context.Context) error {
 				// The cleanup context carries the attempt's derivation and
 				// is not canceled by the failed attempt's cancellation.
 				if v, _ := ctx.Value(refinedKey{}).(string); v != "refined" {
 					h.appendLog("cleanup missing derivation")
-					return
+					return nil
 				}
 				if ctx.Err() != nil {
 					h.appendLog("cleanup saw canceled ctx")
-					return
+					return nil
 				}
 				h.appendLog("cleanup saw derivation")
+				return nil
 			}); err != nil {
 				return nil, err
 			}
