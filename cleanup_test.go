@@ -262,3 +262,85 @@ func TestOnCleanupRejections(t *testing.T) {
 		t.Fatalf("error = %v; want the nil cleanup rejected", err)
 	}
 }
+
+// TestOnCleanupDeadlockFree pins that a cleanup may call back into its
+// operation (Context, Canceled, Resource, Cancel): the engine releases
+// op.mu before running registered cleanups, so a cleanup that inspects its
+// operation cannot deadlock the completion path. With the lock held across
+// the callbacks this test hangs until the suite timeout fails it.
+
+// TestOnCleanupFailureAtReservedCancel pins that a cleanup failure during a
+// reserved-cancel discard is terminal: the statement fails even though the
+// handler's own error is classified, and the failure names the panic.
+func TestOnCleanupFailureAtReservedCancel(t *testing.T) {
+	h := newOperationHarness(t)
+	cleaned := make(chan struct{})
+	mustRegister(t, h, "selfcancel", testscript.Command(
+		testscript.CmdUsage{Summary: "register a panicking cleanup, then cancel the reservation"},
+		testscript.Handlers{Background: testscript.Inline(func(inv *testscript.Invocation) error {
+			if err := inv.OnCleanup(func(context.Context) {
+				close(cleaned)
+				panic("reserved cancel boom")
+			}); err != nil {
+				return err
+			}
+			if op, ok := inv.Operation(inv.OperationName); ok {
+				op.Cancel()
+			}
+			return testscript.OperationFailed(errors.New("selfcancel failed"))
+		})}))
+
+	err := h.runErr(t, "? selfcancel &x\n")
+	if !strings.Contains(err.Error(), "reserved cancel boom") {
+		t.Fatalf("error = %v; want the cleanup panic reported", err)
+	}
+	select {
+	case <-cleaned:
+	default:
+		t.Error("the cleanup has not run")
+	}
+}
+
+// TestOnCleanupDeadlockFree pins that a cleanup may call back into its
+// operation (Context, Canceled, Resource, Cancel): the engine releases
+// op.mu before running registered cleanups, so a cleanup that inspects its
+// operation cannot deadlock the completion path. With the lock held across
+// the callbacks this test hangs until the suite timeout fails it.
+
+// TestOnCleanupDeadlockFree pins that a cleanup may call back into its
+// operation (Context, Canceled, Resource, Cancel): the engine releases
+// op.mu before running registered cleanups, so a cleanup that inspects its
+// operation cannot deadlock the completion path. With the lock held across
+// the callbacks this test hangs until the suite timeout fails it.
+func TestOnCleanupDeadlockFree(t *testing.T) {
+	h := newOperationHarness(t)
+	mustRegister(t, h, "wait", testscript.Wait())
+	cleaned := make(chan struct{})
+	mustRegister(t, h, "openres", testscript.Command(
+		testscript.CmdUsage{Summary: "register a cleanup that inspects the operation"},
+		testscript.Handlers{Background: func(inv *testscript.Invocation) (testscript.Task, error) {
+			op, ok := inv.Operation(inv.OperationName)
+			if !ok {
+				return nil, errors.New("reservation missing")
+			}
+			if err := inv.OnCleanup(func(context.Context) {
+				_ = op.Context()
+				_ = op.Canceled()
+				_, _ = op.Resource()
+				h.appendLog("inspected")
+				close(cleaned)
+			}); err != nil {
+				return nil, err
+			}
+			return func(ctx context.Context) (string, string, error) {
+				<-ctx.Done()
+				return "", "", ctx.Err()
+			}, nil
+		}}))
+
+	mustRegister(t, h, "closed", cleanupCmd(cleaned))
+	h.run(t, "openres &s\ncancel *s\nwait *s\nclosed\n")
+	if want := []string{"inspected"}; strings.Join(h.log, "|") != strings.Join(want, "|") {
+		t.Errorf("log = %q; want %q", h.log, want)
+	}
+}

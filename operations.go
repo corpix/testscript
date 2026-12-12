@@ -170,11 +170,15 @@ func (op *Operation) Context() context.Context {
 func (op *Operation) Cancel() {
 	op.mu.Lock()
 	if op.state == opReserved {
+		ctx := op.ctx
 		cleanups, done := op.releaseLocked()
-		if cleanupErr := op.runCleanups(op.ctx, cleanups); cleanupErr != nil {
-			op.cleanupErr = joinErr(op.cleanupErr, cleanupErr)
-		}
 		op.mu.Unlock()
+		cleanupErr := op.runCleanups(ctx, cleanups)
+		if cleanupErr != nil {
+			op.mu.Lock()
+			op.cleanupErr = joinErr(op.cleanupErr, cleanupErr)
+			op.mu.Unlock()
+		}
 		done()
 		return
 	}
@@ -290,11 +294,15 @@ func (op *Operation) cleanupFailure() error {
 func (op *Operation) cancelIfStarted(cause error) error {
 	op.mu.Lock()
 	if op.state == opReserved {
+		ctx := op.ctx
 		cleanups, done := op.releaseLocked()
-		if cleanupErr := op.runCleanups(op.ctx, cleanups); cleanupErr != nil {
-			op.cleanupErr = joinErr(op.cleanupErr, cleanupErr)
-		}
 		op.mu.Unlock()
+		cleanupErr := op.runCleanups(ctx, cleanups)
+		if cleanupErr != nil {
+			op.mu.Lock()
+			op.cleanupErr = joinErr(op.cleanupErr, cleanupErr)
+			op.mu.Unlock()
+		}
 		done()
 		return op.cleanupFailure()
 	}
@@ -307,9 +315,10 @@ func (op *Operation) cancelIfStarted(cause error) error {
 
 func (op *Operation) release() error {
 	op.mu.Lock()
+	ctx := op.ctx
 	cleanups, done := op.releaseLocked()
 	op.mu.Unlock()
-	if cleanupErr := op.runCleanups(op.ctx, cleanups); cleanupErr != nil {
+	if cleanupErr := op.runCleanups(ctx, cleanups); cleanupErr != nil {
 		op.mu.Lock()
 		op.cleanupErr = joinErr(op.cleanupErr, cleanupErr)
 		op.mu.Unlock()
