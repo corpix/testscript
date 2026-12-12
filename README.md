@@ -45,28 +45,29 @@ func TestService(t *testing.T) {
 					return err
 				}
 				if err := s.OnCleanup(func(context.Context) error {
-					return s.Invoke(testscript.Call{
-						Name: "note",
-						Args: []testscript.Arg{testscript.Literal("released " + inv.Args[0])},
+					return inv.Invoke(testscript.Call{
+						Scope: s,
+						Name:  "note",
+						Args:  []testscript.Arg{testscript.Literal("released " + inv.Args[0])},
 					}).Err
 				}); err != nil {
 					return err
 				}
-				return s.Invoke(testscript.Call{Block: inv.Block()}).Err
+				return inv.Invoke(testscript.Call{Scope: s, Block: inv.Block()}).Err
 			})
-		}))
+		}}))
 	register("note", testscript.Command(
 		testscript.CmdUsage{Summary: "record a message", Args: "what..."},
-		testscript.Handlers{Foreground: func(inv *testscript.Invocation) (testscript.Task, error) {
+		testscript.Handlers{Foreground: testscript.Inline(func(inv *testscript.Invocation) error {
 			t.Log(strings.Join(inv.Args, " "))
-			return nil, nil
-		}))
+			return nil
+		})})
 
 	s, err := testscript.NewState(context.Background(), t.TempDir(), os.Environ())
 	if err != nil {
 		t.Fatal(err)
 	}
-	testscript.Run(t, e, s, "scenario.txt", strings.NewReader(`
+	scripttest.Run(t, e, s, "scenario.txt", strings.NewReader(`
 [exec:sh] exec sh -c './setup.sh'
 mkdir data
 exec serve --addr :8080 &server

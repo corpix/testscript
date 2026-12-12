@@ -143,7 +143,7 @@ func TestOnCleanupJoinedAtFailedForward(t *testing.T) {
 
 // TestOnCleanupOrderAndPanic pins the run order and the recovery: cleanups
 // run in reverse registration order, a panicking cleanup is recovered and
-// logged, and the remaining cleanups still run.
+// recorded — surfacing at wait — and the remaining cleanups still run.
 func TestOnCleanupOrderAndPanic(t *testing.T) {
 	h := newOperationHarness(t)
 	mustRegister(t, h, "wait", testscript.Wait())

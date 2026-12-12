@@ -1724,6 +1724,21 @@ func TestRefineRestoresAfterFailedForward(t *testing.T) {
 			if inv.Context().Value(refinedKey{}) == nil {
 				return nil, errors.New("forward missing derivation")
 			}
+			if err := inv.OnCleanup(func(ctx context.Context) {
+				// The cleanup context carries the attempt's derivation and
+				// is not canceled by the failed attempt's cancellation.
+				if v, _ := ctx.Value(refinedKey{}).(string); v != "refined" {
+					h.appendLog("cleanup missing derivation")
+					return
+				}
+				if ctx.Err() != nil {
+					h.appendLog("cleanup saw canceled ctx")
+					return
+				}
+				h.appendLog("cleanup saw derivation")
+			}); err != nil {
+				return nil, err
+			}
 			return nil, errors.New("no work")
 		})))
 	mustRegister(t, h, "fallbackforward", testscript.Command(
@@ -1746,8 +1761,12 @@ func TestRefineRestoresAfterFailedForward(t *testing.T) {
 			}, nil
 		})))
 	h.run(t, "fallbackforward &op\nprobe op\ncancel *op\nwait *op\nprobe op\n")
-	if want := []string{"running op", "unknown op"}; strings.Join(h.log, "|") != strings.Join(want, "|") {
-		t.Errorf("log = %q; want the fallback worker behind the reservation", h.log)
+	want := []string{"running op", "unknown op"}
+	if !slices.Contains(h.log, "cleanup saw derivation") || slices.Contains(h.log, "cleanup missing derivation") || slices.Contains(h.log, "cleanup saw canceled ctx") {
+		t.Errorf("log = %q; want the attempt cleanup to observe the derivation on an uncancelable context", h.log)
+	}
+	if len(h.log) != 1+len(want) || strings.Join(h.log[1:], "|") != strings.Join(want, "|") {
+		t.Errorf("log = %q; want the derivation observed, then %q", h.log, want)
 	}
 }
 

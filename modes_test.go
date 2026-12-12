@@ -53,7 +53,8 @@ func TestCrossStateScopeRejected(t *testing.T) {
 
 // TestProgrammaticStartTargetsDelegationOnlyCommand pins that Start accepts
 // the same background-capable commands as script statements: a command whose
-// usage declares only Delegates satisfies the fresh reservation through its
+// usage declares only a Background handler satisfies the fresh reservation
+// through its
 // own forward, without returning a task.
 func TestProgrammaticStartTargetsDelegationOnlyCommand(t *testing.T) {
 	h := newOperationHarness(t)

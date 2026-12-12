@@ -300,10 +300,10 @@ func (inv *Invocation) Start(call Call, name string) Result {
 // the target command — or its own forward — initiates the operation, under
 // the reserved name and expectation. A failed forward restores the
 // reservation: the handler sees the classified failure in [Result.Err] and
-// may retry the forward, or fall back to returning its own task where its
-// declaration. The reservation is satisfied at most once: a
-// forward after satisfaction is rejected, while failed attempts may be
-// retried. A handler that hides a forward failure and returns without
+// may retry the forward, or fall back to returning its own task. The
+// reservation is satisfied at most once: a forward after satisfaction is
+// rejected, while failed attempts may be retried. A handler that hides a
+// forward failure and returns without
 // satisfying the reservation is rejected at the statement.
 //
 // Any command may forward in the foreground. In a background statement,
@@ -424,8 +424,9 @@ func (inv *Invocation) invoke(call Call, mode entryMode, name string) Result {
 }
 
 // validateCall rejects calls the entry mode cannot express: a direct block
-// execution cannot carry background intent, and forwarding requires the
-// delegating declaration.
+// execution cannot carry background intent, a background handler that
+// neither returns a task nor satisfied the reservation is reported at the
+// statement, and a satisfied reservation rejects further forwards.
 func (inv *Invocation) validateCall(call Call, mode entryMode) error {
 	switch mode {
 	case modeStart:

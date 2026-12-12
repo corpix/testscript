@@ -691,6 +691,7 @@ func (op *Operation) takeCleanupsLocked() []func(context.Context) {
 // must not touch interpreter state, because it may not be the script
 // goroutine.
 func (op *Operation) runCleanups(ctx context.Context, cleanups []func(context.Context)) error {
+	ctx = context.WithoutCancel(ctx)
 	var err error
 	for i := len(cleanups) - 1; i >= 0; i-- {
 		fn := cleanups[i]
