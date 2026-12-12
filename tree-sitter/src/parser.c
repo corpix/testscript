@@ -790,34 +790,31 @@ static bool ts_lex(TSLexer *lexer, TSStateId state) {
     case 3:
       if (lookahead == '\n') ADVANCE(18);
       if (lookahead == ' ') ADVANCE(5);
-      if (('\t' <= lookahead && lookahead <= '\f')) ADVANCE(6);
+      if (('\t' <= lookahead && lookahead <= '\r')) ADVANCE(6);
       if (lookahead != 0) ADVANCE(6);
       END_STATE();
     case 4:
       if (lookahead == ' ') ADVANCE(5);
       if (lookahead == '-') ADVANCE(3);
       if (lookahead == '\t' ||
-          lookahead == 0x0b ||
-          lookahead == '\f') ADVANCE(6);
+          (0x0b <= lookahead && lookahead <= '\r')) ADVANCE(6);
       if (lookahead != 0 &&
-          (lookahead < '\t' || '\f' < lookahead)) ADVANCE(6);
+          (lookahead < '\t' || '\r' < lookahead)) ADVANCE(6);
       END_STATE();
     case 5:
       if (lookahead == ' ') ADVANCE(5);
       if (lookahead == '-') ADVANCE(4);
       if (lookahead == '\t' ||
-          lookahead == 0x0b ||
-          lookahead == '\f') ADVANCE(6);
+          (0x0b <= lookahead && lookahead <= '\r')) ADVANCE(6);
       if (lookahead != 0 &&
-          (lookahead < '\t' || '\f' < lookahead)) ADVANCE(6);
+          (lookahead < '\t' || '\r' < lookahead)) ADVANCE(6);
       END_STATE();
     case 6:
       if (lookahead == ' ') ADVANCE(5);
       if (lookahead == '\t' ||
-          lookahead == 0x0b ||
-          lookahead == '\f') ADVANCE(6);
+          (0x0b <= lookahead && lookahead <= '\r')) ADVANCE(6);
       if (lookahead != 0 &&
-          (lookahead < '\t' || '\f' < lookahead)) ADVANCE(6);
+          (lookahead < '\t' || '\r' < lookahead)) ADVANCE(6);
       END_STATE();
     case 7:
       if (lookahead == '\'') ADVANCE(36);
@@ -837,11 +834,10 @@ static bool ts_lex(TSLexer *lexer, TSStateId state) {
       END_STATE();
     case 9:
       if (lookahead == '\t' ||
-          lookahead == 0x0b ||
-          lookahead == '\f' ||
+          (0x0b <= lookahead && lookahead <= '\r') ||
           lookahead == ' ') ADVANCE(9);
       if (lookahead != 0 &&
-          (lookahead < '\t' || '\f' < lookahead)) ADVANCE(6);
+          (lookahead < '\t' || '\r' < lookahead)) ADVANCE(6);
       END_STATE();
     case 10:
       if (eof) ADVANCE(17);

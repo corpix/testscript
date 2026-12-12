@@ -86,11 +86,6 @@ static bool is_name_char(int32_t c) {
   return is_name_start(c) || (c >= '0' && c <= '9');
 }
 
-static bool at_line_end(TSLexer *lexer) {
-  return lexer->eof(lexer) || lexer->lookahead == '\n' ||
-         lexer->lookahead == '#';
-}
-
 // Consume the rest of the line as token content: whitespace, then either
 // a '#' comment through its newline or a bare newline. At EOF there is
 // nothing left and the caller's mark stands. Reports whether a
@@ -150,6 +145,7 @@ bool tree_sitter_testscript_external_scanner_scan(void *payload,
     if (lexer->lookahead == '-') {
       int32_t window[4] = {0, 0, 0, 0};
       bool prefix = true;
+      bool has_name = false;
       unsigned seen = 0;
       while (!lexer->eof(lexer) && lexer->lookahead != '\n') {
         int32_t c = lexer->lookahead;
@@ -164,14 +160,22 @@ bool tree_sitter_testscript_external_scanner_scan(void *payload,
         window[2] = window[3];
         window[3] = c;
         seen++;
+        // has_name tracks the middle slice (everything between the
+        // '-- ' prefix and the final ' --'), mirroring the txtar
+        // marker's TrimSpace check: a name byte is any byte that is
+        // not whitespace. window[0] at seen >= 7 walks exactly that
+        // slice, three bytes behind the current position.
+        if (seen >= 7 && window[0] != ' ' && window[0] != '\t' &&
+            window[0] != '\r' && window[0] != '\v' && window[0] != '\f')
+          has_name = true;
         lexer->advance(lexer, false);
       }
       bool at_eof = lexer->eof(lexer);
-      if (prefix && seen >= 7 && !at_eof && window[1] == ' ' &&
-          window[2] == '-' && window[3] == '-' && window[0] != ' ' &&
-          window[0] != '\t' && window[0] != '\r') {
-        // '-- ' prefix and ' --' suffix on a newline-terminated line is
-        // the file marker's shape: decline and let file_marker lex.
+      if (prefix && seen >= 7 && !at_eof && has_name && window[1] == ' ' &&
+          window[2] == '-' && window[3] == '-') {
+        // '-- ' prefix, a non-empty trimmed name, and a ' --' suffix on
+        // a newline-terminated line is the file marker's shape: decline
+        // and let file_marker lex.
         marker_shape = true;
       }
       if (marker_shape)
@@ -259,7 +263,7 @@ bool tree_sitter_testscript_external_scanner_scan(void *payload,
     // Background marker: whitespace is already part of the token shape,
     // and a bare '&' may end the line without any.
     lexer->mark_end(lexer);
-    if (scan_line_tail(lexer)) {
+    if (valid_symbols[BACKGROUND_MARKER] && scan_line_tail(lexer)) {
       lexer->result_symbol = BACKGROUND_MARKER;
       return true;
     }
@@ -267,8 +271,10 @@ bool tree_sitter_testscript_external_scanner_scan(void *payload,
   }
 
   // BLOCK_OPENER / BLOCK_BACKGROUND: 'do' ending its line, or 'do'
-  // followed by a background marker ('do &name') ending it. A following
-  // word char ('do x') declines; 'do' then reads as an ordinary word.
+  // followed by whitespace and a background marker ('do &name') ending
+  // it. A following word char declines; 'do' then reads as an ordinary
+  // word ('do&' glues into that word too — the runtime never strips a
+  // zero-whitespace 'do&' pair).
   if (lexer->lookahead == 'd' &&
       (valid_symbols[BLOCK_OPENER] || valid_symbols[BLOCK_BACKGROUND])) {
     lexer->advance(lexer, false);
@@ -276,11 +282,14 @@ bool tree_sitter_testscript_external_scanner_scan(void *payload,
       return false;
     lexer->advance(lexer, false);
     lexer->mark_end(lexer);
+    bool had_space = false;
     while (is_space(lexer->lookahead)) {
+      had_space = true;
       lexer->advance(lexer, false);
       lexer->mark_end(lexer);
     }
-    if (valid_symbols[BLOCK_BACKGROUND] && lexer->lookahead == '&') {
+    if (had_space && valid_symbols[BLOCK_BACKGROUND] &&
+        lexer->lookahead == '&') {
       lexer->advance(lexer, false);
       if (is_name_start(lexer->lookahead)) {
         lexer->advance(lexer, false);
@@ -294,7 +303,7 @@ bool tree_sitter_testscript_external_scanner_scan(void *payload,
       }
       return false;
     }
-    if (scan_line_tail(lexer)) {
+    if (valid_symbols[BLOCK_OPENER] && scan_line_tail(lexer)) {
       lexer->result_symbol = BLOCK_OPENER;
       return true;
     }

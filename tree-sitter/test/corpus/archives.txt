@@ -227,24 +227,38 @@ content
       (content_line))))
 
 ==================
-crlf marker line is an ordinary statement
+marker with a space before the suffix is still a marker
 ==================
-echo hi
 -- a.txt --
-content
+one
+-- b.txt  --
+two
 
 ---
 
 (source_file
-  (statement
-    command: (unquoted_fragment)
-    argument: (argument
-      (unquoted_fragment)))
-  (statement
-    command: (unquoted_fragment)
-    argument: (argument
-      (unquoted_fragment))
-    argument: (argument
-      (unquoted_fragment)))
-  (statement
-    command: (unquoted_fragment)))
+  (file_section
+    (file_marker)
+    (file_content
+      (content_line)))
+  (file_section
+    (file_marker)
+    (file_content
+      (content_line))))
+
+==================
+a marker-shaped line with an empty trimmed name is content
+==================
+-- a.txt --
+--  --
+two
+
+---
+
+(source_file
+  (file_section
+    (file_marker)
+    (file_content
+      (content_line)
+      (content_line))))
+

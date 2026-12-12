@@ -573,11 +573,6 @@ func abs(t *testing.T, path string) string {
 	return abs
 }
 
-// TestTreeSitterCompatDivergences pins the sanctioned differences on
-// malformed input: places where the Go parser reports an error that
-// tree-sitter represents structurally instead. tree-sitter folds runs of
-// broken lines into one ERROR region, so the expectations name the
-// region coverage rather than per-line shapes.
 // TestTreeSitterCompatCombos sweeps the systematic combination space the
 // fixtures cover only by example: outcome prefixes × conditions × leading
 // arguments × statement bodies × trailing markers × trailing comments.
@@ -674,6 +669,11 @@ func TestTreeSitterCompatCombos(t *testing.T) {
 	}
 }
 
+// TestTreeSitterCompatDivergences pins the sanctioned differences on
+// malformed input: places where the Go parser reports an error that
+// tree-sitter represents structurally instead. tree-sitter folds runs of
+// broken lines into one ERROR region, so the expectations name the
+// region coverage rather than per-line shapes.
 func TestTreeSitterCompatDivergences(t *testing.T) {
 	cli, err := exec.LookPath("tree-sitter")
 	if err != nil {

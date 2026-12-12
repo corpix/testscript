@@ -97,6 +97,11 @@ just ts-fuzz            # bounded incremental-consistency fuzz (manual)
 just ts-check           # regenerate and diff committed sources
 ```
 
+Generated sources (`src/parser.c`, `src/grammar.json`,
+`src/node-types.json`, `src/tree_sitter/*.h`) are committed; compiled
+libraries are not. Regenerating with a different CLI version than the
+committed output will fail `just ts-check` and the flake check.
+
 ## Performance
 
 Measured with the 0.27.1 CLI (`tree-sitter parse -q`, no tree
@@ -116,12 +121,6 @@ The small sizes are dominated by process startup (~6 ms); from 100 KiB
 up the parse is linear in input size at roughly 4 MB/s including tree
 construction, and memory scales linearly at roughly 35x the input
 (the in-memory syntax tree). No superlinear blowup was observed.
-
-
-Generated sources (`src/parser.c`, `src/grammar.json`,
-`src/node-types.json`, `src/tree_sitter/*.h`) are committed; compiled
-libraries are not. Regenerating with a different CLI version than the
-committed output will fail `just ts-check` and the flake check.
 
 ## Packaging
 

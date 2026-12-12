@@ -16,10 +16,12 @@
 //     The scanner tokens win their same-length word ties because the
 //     generic word token below is demoted to prec(-1): tree-sitter
 //     compares lexical precedence before length, so any external token
-//     (precedence 0) beats a demoted word at equal length. Content lines
-//     carry dynamic precedence so the opaque-content reading of a file
-//     body outranks the error-recovery statement readings the condition
-//     token makes available.
+//     (precedence 0) beats a demoted word at equal length. Content
+//     lines are scanner tokens too: the LALR-fused states around file
+//     sections expect conditions alongside content, and the scanner's
+//     token wins its state outright, so content opacity is enforced by
+//     the scanner's gates (conditions decline while content is
+//     expected, content declines where a marker is expected).
 //   - Unquoted text never contains '#': an unquoted '#' starts a line
 //     comment, even when glued to the preceding word.
 //   - Single quotes delimit quoted fragments; '' inside a quoted fragment
@@ -46,12 +48,10 @@ module.exports = grammar({
     $.content_line,
   ],
 
-  // The argument-versus-terminator fork (see _statement_body), the
+  // The argument-versus-terminator fork (see _statement_body) and the
   // identical '!'-or-'?' tokens (prefix at line start, argument content
-  // elsewhere), the final-element slot (a statement can start both
-  // inside the element repeat and as the file's final element) all need
-  // GLR; maximal munch and the dynamic precedences pick the surviving
-  // readings.
+  // elsewhere) both need GLR; maximal munch and the dynamic precedences
+  // pick the surviving readings.
   conflicts: $ => [
     [$._statement_body],
     [$.outcome_prefix, $._text_run],
@@ -73,13 +73,17 @@ module.exports = grammar({
     // The three-byte '-- ' prefix is mandatory and the suffix check is
     // byte-exact with no CR trim — the pinned txtar (v0.14.0) does not
     // accept CRLF markers, so '--foo --' is an argument line and a
-    // CRLF-terminated marker line is an ordinary statement. prec(2) resolves the same-length tie against a content
-    // line: inside a file body, a marker-shaped line always starts the
-    // next file. The filename is the trimmed text between the dashes; it
-    // stays inside the marker token because a structural split would put
-    // a precedence'd '--' literal in competition with statement words.
+    // CRLF-terminated marker line is an ordinary statement. The middle
+    // must hold at least one byte that is not whitespace (space, tab,
+    // CR, VT, FF): a trimmed-empty name is not a marker, matching the
+    // scanner's content-line shape test byte for byte. prec(2) breaks
+    // the tie with the identically long '--' word shapes at statement
+    // positions. The filename is the trimmed text between the dashes;
+    // it stays inside the marker token because a structural split would
+    // put a precedence'd '--' literal in competition with statement
+    // words.
     file_marker: $ => token(
-      prec(2, /-- [^\n]*[^\n \t\v\f][^\n]* --\n/),
+      prec(2, /-- [^\n]*[^\n \t\r\v\f][^\n]* --\n/),
     ),
 
     // One opaque line of embedded file content, scanned in
