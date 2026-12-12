@@ -50,7 +50,9 @@ func (e *Engine) Register(name string, cmd Cmd) error {
 	if cmd == nil {
 		return errors.New("Register: nil command")
 	}
-	if err := e.checkConfigurable("command"); err != nil {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if err := e.checkConfigurableLocked("command"); err != nil {
 		return err
 	}
 	if e.cmds == nil {
@@ -67,7 +69,9 @@ func (e *Engine) RegisterCond(name string, cond Cond) error {
 	if cond == nil {
 		return errors.New("RegisterCond: nil condition")
 	}
-	if err := e.checkConfigurable("condition"); err != nil {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if err := e.checkConfigurableLocked("condition"); err != nil {
 		return err
 	}
 	if e.conds == nil {
@@ -77,12 +81,11 @@ func (e *Engine) RegisterCond(name string, cond Cond) error {
 	return nil
 }
 
-// checkConfigurable reports an error when the engine's configuration is
+// checkConfigurableLocked reports an error when the engine's configuration is
 // frozen: registration is configuration, and scripts read the registries
-// while executing.
-func (e *Engine) checkConfigurable(kind string) error {
-	e.mu.Lock()
-	defer e.mu.Unlock()
+// while executing. The caller holds e.mu, keeping the freeze decision and the
+// registry update that follows it atomic.
+func (e *Engine) checkConfigurableLocked(kind string) error {
 	if e.started {
 		return fmt.Errorf("engine is executing scripts; %s registration is configuration", kind)
 	}
