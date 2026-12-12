@@ -80,6 +80,15 @@ func (inv *Invocation) Block() *Block {
 	return inv.block
 }
 
+// Scope returns the scope the invocation resolves against: the root scope at
+// the top level, the scope selected with [Call.Scope] for a nested
+// invocation, or the scope an enclosing modifier opened. Binding commands,
+// storing values, and registering cleanups through it govern exactly the
+// region that scope covers; the handle is inert once the scope is disposed.
+func (inv *Invocation) Scope() *Scope {
+	return inv.scope
+}
+
 // Value returns the value stored under key in the invocation's scope chain.
 // Invocations outside any scope report nothing.
 func (inv *Invocation) Value(key any) (any, bool) {

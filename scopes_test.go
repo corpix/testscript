@@ -5,6 +5,7 @@ package testscript_test
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"strings"
 	"testing"
@@ -184,5 +185,56 @@ func TestScopeAwareHelp(t *testing.T) {
 	}
 	if inner > base {
 		t.Errorf("transcript:\n%s\nwant the inner binding before the base binding", transcript)
+	}
+}
+
+// TestInvocationScope pins that a command dispatched under a selected scope
+// observes that scope through [Invocation.Scope]: what it registers there is
+// visible to sibling dispatches under the same scope, and gone after its
+// disposal.
+func TestInvocationScope(t *testing.T) {
+	h := newHarness(t, context.Background(), nil, nil)
+	var selected *testscript.Scope
+	mustRegister(t, h, "opener", testscript.Command(
+		testscript.CmdUsage{Summary: "open a scope and run the body in it", Block: "<action...>"},
+		func(inv *testscript.Invocation) (testscript.Task, error) {
+			return nil, inv.InScope(func(s *testscript.Scope) error {
+				selected = s
+				return inv.Invoke(testscript.Call{Scope: s, Block: inv.Block()}).Err
+			})
+		}))
+	mustRegister(t, h, "prepare", testscript.Command(
+		testscript.CmdUsage{Summary: "record the scope and bind into it"},
+		func(inv *testscript.Invocation) (testscript.Task, error) {
+			s := inv.Scope()
+			selected = s
+			if err := s.SetValue("who", "prepared"); err != nil {
+				return nil, err
+			}
+			return nil, s.Bind("use", testscript.Command(
+				testscript.CmdUsage{Summary: "use the prepared scope"},
+				func(inv *testscript.Invocation) (testscript.Task, error) {
+					v, _ := inv.Value("who")
+					h.appendLog("use " + fmt.Sprint(v))
+					return nil, nil
+				}))
+		}))
+	mustRegister(t, h, "checks", testscript.Command(
+		testscript.CmdUsage{Summary: "check the observed scope"},
+		func(inv *testscript.Invocation) (testscript.Task, error) {
+			if inv.Scope() == nil || inv.Scope() != selected {
+				return nil, errors.New("the dispatch did not observe the selected scope")
+			}
+			return nil, nil
+		}))
+
+	h.run(t, "opener do\nchecks\nprepare\nchecks\nuse\nend\n")
+	if want := []string{"use prepared"}; strings.Join(h.log, "|") != strings.Join(want, "|") {
+		t.Errorf("log = %q; want %q", h.log, want)
+	}
+	// After the scope's disposal the same dispatch resolves nothing.
+	err := h.runErr(t, "opener do\nend\nuse\n")
+	if !strings.Contains(err.Error(), "unknown command") {
+		t.Fatalf("error = %v; want the disposed scope's binding gone", err)
 	}
 }
