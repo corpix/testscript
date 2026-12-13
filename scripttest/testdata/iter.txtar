@@ -1,0 +1,121 @@
+# iter values runs the block once per value, in the given order.
+iter values HOST router1 router2 router3 do
+    echo $HOST
+end
+stdout '^router3$'
+
+# Each argument is exactly one value: quoting preserves spaces and an
+# empty argument is one empty value.
+iter values VALUE 'hello world' '' do
+    echo [$VALUE]
+end
+stdout '^\[\]$'
+
+# The values are expanded once, before the iteration begins: changes made
+# inside the block do not reach the remaining values, while other
+# environment mutations persist.
+env V=initial
+iter values ITEM $V fixed do
+    env V=changed
+    echo $ITEM
+end
+stdout '^fixed$'
+env V
+stdout '^V=changed$'
+
+# An empty sequence is a successful invocation whose block never executes.
+iter values ITEM do
+    echo unreachable
+end
+
+# iter lines visits every line of the captured stdout, however often the
+# block replaces it. A trailing newline adds no final empty value.
+cat lines.txt
+iter lines VALUE do
+    echo [$VALUE]
+end
+stdout '^\[second\]$'
+
+# Whitespace is preserved: the padded line is visited exactly as written.
+cat padded.txt
+iter lines VALUE do
+    echo [$VALUE]
+end
+stdout '^\[ a \]$'
+
+# The iteration variable is temporarily bound: assignments inside the
+# block last for the current iteration, other mutations persist, and the
+# previous value is restored when the iterator exits.
+env ITEM=original
+iter values ITEM one two do
+    env ITEM=modified
+    env PERSISTED=yes
+    echo $ITEM
+end
+env ITEM PERSISTED
+stdout '^ITEM=original$'
+stdout '^PERSISTED=yes$'
+
+# An originally absent variable becomes absent again, not empty.
+iter values FRESH one do
+    echo $FRESH
+end
+env FRESH
+stdout '^FRESH=$'
+
+# Iterators nest, including on the same name: the inner iterator restores
+# the outer iterator's current value.
+env ITEM=original
+iter values ITEM outer1 outer2 do
+    echo $ITEM
+    iter values ITEM inner1 inner2 do
+        echo $ITEM
+    end
+    echo $ITEM
+end
+stdout '^outer2$'
+env ITEM
+stdout '^ITEM=original$'
+
+# Composition with capture: capture inside the block observes the block's
+# own output.
+iter values I one do
+    echo $I
+    capture GOT
+end
+env GOT
+stdout '^GOT=one$'
+
+# An expected failure inside the block does not end the iteration.
+iter values ITEM first second do
+    ? exists missing.txt
+    echo $ITEM
+end
+stdout '^second$'
+
+# An unhandled block failure stops the iteration after the current value;
+# the negated statement pins the classified outcome while the stdout check
+# pins that the later values were never visited.
+! iter values ITEM one two three do
+    echo $ITEM
+    exists missing-$ITEM.txt
+end
+stdout '^one$'
+
+# A NUL byte in a value is an operation failure before any iteration runs.
+[exec:sh] exec sh -c 'printf "bad\000"'
+[exec:sh] ! iter lines ITEM do
+    echo unreachable
+end
+env ITEM
+stdout '^ITEM=original$'
+
+# stop inside the block ends the script cleanly.
+iter values ITEM last do
+    stop reason
+end
+-- lines.txt --
+first
+second
+-- padded.txt --
+ a 

@@ -174,6 +174,33 @@ func TestRunSurfacesWarnings(t *testing.T) {
 	}
 }
 
+// TestIterSkipRestoresAndSkips pins that a skip inside an iteration block
+// is a pure control outcome: it ends the script as a skip, and the
+// iteration variable is restored on the way out.
+func TestIterSkipRestoresAndSkips(t *testing.T) {
+	t.Run("script", func(t *testing.T) {
+		engine := scripttest.NewEngine()
+		s, err := testscript.NewState(context.Background(), t.TempDir(), os.Environ())
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		tb := &tbRecorder{TB: t}
+		scripttest.Run(tb, engine, s, "inline.txt", strings.NewReader(
+			"env ITEM=original\niter values ITEM first do\nskip reason\nend\necho unreachable\n"))
+
+		if !tb.Skipped() {
+			t.Error("the skip inside the iteration did not skip the script")
+		}
+		if len(tb.failures) != 0 {
+			t.Errorf("failures = %q; want a pure skip", tb.failures)
+		}
+		if v, ok := s.LookupEnv("ITEM"); !ok || v != "original" {
+			t.Errorf("ITEM = %q, %v; want the original value restored", v, ok)
+		}
+	})
+}
+
 func TestAll(t *testing.T) {
 	ctx := context.Background()
 	engine := scripttest.NewEngine()
