@@ -25,6 +25,7 @@ import (
 func DefaultCmds() map[string]Cmd {
 	return map[string]Cmd{
 		"cancel":  Cancel(),
+		"capture": Capture(),
 		"cat":     Cat(),
 		"cd":      Cd(),
 		"chmod":   Chmod(),
@@ -82,6 +83,74 @@ func firstNonFlag(rawArgs ...string) []int {
 		}
 	}
 	return nil
+}
+
+// Capture stores the captured output in an environment variable.
+//
+// The default source is the captured stdout; --stderr selects the captured
+// stderr. Without --raw, exactly one trailing newline is removed from the
+// captured text; --raw keeps it unchanged. Capture observes the output
+// without consuming or replacing it, so the same output can be captured
+// repeatedly.
+func Capture() Cmd {
+	return Command(
+		CmdUsage{
+			Summary: "store the captured output in an environment variable",
+			Args:    "[--stderr] [--raw] NAME",
+			Detail: []string{
+				"The captured stdout — or the captured stderr with --stderr — is assigned to the environment variable NAME, indistinguishable from a value assigned with 'env NAME=value': statements expand it, subprocesses inherit it, and it obeys the ordinary environment lifetime rules.",
+				"Without --raw, exactly one trailing newline is removed from the captured text; --raw keeps the text as captured. All other bytes are preserved.",
+				"Capture observes the output without consuming or replacing it: neither captured stream changes, and the same output can be captured repeatedly.",
+				"A captured value containing a NUL byte is an operation failure and leaves NAME unchanged, because such a value cannot be passed to a subprocess.",
+				"The command cannot run in the background.",
+			},
+		}, Handlers{Foreground: Inline(func(inv *Invocation) error {
+			var stderr, raw bool
+			args := inv.Args
+			for len(args) > 0 && strings.HasPrefix(args[0], "-") {
+				switch args[0] {
+				case "--stderr":
+					if stderr {
+						return Usage(errors.New("repeated --stderr"))
+					}
+					stderr = true
+				case "--raw":
+					if raw {
+						return Usage(errors.New("repeated --raw"))
+					}
+					raw = true
+				default:
+					return Usage(fmt.Errorf("unknown option %q", args[0]))
+				}
+				args = args[1:]
+			}
+			if len(args) != 1 {
+				return ErrUsage
+			}
+			name := args[0]
+			if name == "" {
+				return Usage(errors.New("empty variable name"))
+			}
+			for i, r := range name {
+				switch {
+				case r == '_' || r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z':
+				case i > 0 && r >= '0' && r <= '9':
+				default:
+					return Usage(fmt.Errorf("invalid variable name %q", name))
+				}
+			}
+			value := inv.State.Stdout()
+			if stderr {
+				value = inv.State.Stderr()
+			}
+			if !raw {
+				value = strings.TrimSuffix(value, "\n")
+			}
+			if strings.IndexByte(value, 0) >= 0 {
+				return OperationFailed(fmt.Errorf("captured value for %s contains a NUL byte", name))
+			}
+			return inv.State.Setenv(name, value)
+		})})
 }
 
 // Cat writes the concatenated contents of the named file(s) to the script's

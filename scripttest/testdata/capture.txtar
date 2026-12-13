@@ -1,0 +1,68 @@
+# capture stores the captured stdout in an environment variable.
+echo hello
+capture VALUE
+env VALUE
+stdout '^VALUE=hello$'
+
+# Both streams are preserved; repeated captures see the same output.
+[exec:sh] exec sh -c 'echo out; echo err >&2'
+capture OUT
+capture --stderr ERR
+env OUT ERR
+stdout '^OUT=out$'
+stdout '^ERR=err$'
+
+# Without --raw exactly one trailing newline is removed; --raw keeps it.
+[exec:sh] exec sh -c 'printf "a\n\n"'
+capture DEFAULT
+capture --raw RAW
+env DEFAULT
+cmp stdout default-env.txt
+env RAW
+cmp stdout raw-env.txt
+
+# The captured value expands to a single argument, whatever it contains.
+echo 'two  words'
+capture SPACED
+echo [$SPACED]
+stdout '^\[two  words\]$'
+
+# An empty capture assigns an empty value; it does not unset the variable.
+env EMPTY=old
+[exec:true] exec true
+capture EMPTY
+env EMPTY
+stdout '^EMPTY=$'
+
+# A capture inside a scope follows the ordinary environment rules: the value
+# stays visible after the scope ends.
+echo inner
+with exists . do
+    capture VALUE
+end
+env VALUE
+stdout '^VALUE=inner$'
+
+# A collected background result can be captured.
+[exec:sh] exec sh -c 'echo done' &job
+wait *job
+capture GOT
+env GOT
+stdout '^GOT=done$'
+
+# Before collection, capture sees the current script capture.
+[exec:sh] exec sh -c 'echo later' &op
+capture EARLY
+env EARLY
+stdout '^EARLY=$'
+wait *op
+capture COLLECTED
+env COLLECTED
+stdout '^COLLECTED=later$'
+-- default-env.txt --
+DEFAULT=a
+
+-- raw-env.txt --
+RAW=a
+
+
