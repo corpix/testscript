@@ -78,6 +78,23 @@
 //	[!root] create user-files
 //	[linux] [amd64] skip
 //
+// The built-in capture command stores the captured output — stdout by
+// default, the captured stderr with --stderr — in an environment variable, so
+// a later statement can reuse an intermediate result as an ordinary argument.
+// Without --raw it removes exactly one trailing newline; --raw keeps the
+// captured text unchanged. Capture observes the output without consuming or
+// replacing it: both captured streams are preserved, the same output can be
+// captured repeatedly, and the command does not run in the background. The
+// value is an ordinary environment variable — statements expand it,
+// subprocesses inherit it, and it obeys the usual lifetime rules — and
+// capturing a value that contains a NUL byte is an operation failure that
+// leaves the variable unchanged:
+//
+//	exec cat response.txt
+//	capture VALUE
+//	echo got $VALUE
+//	stdout '^got hello$'
+//
 // Package testscript is particularly good for writing tests; its own execution
 // core is covered by characterization and composition tests.
 //
