@@ -5,6 +5,9 @@ line — commits, comments, files, reports.**
 
 ## Working method
 
+- Keep licensing information in the root `LICENSE` file. Do not add, copy, or
+  regenerate per-file copyright notices or license headers, including when
+  moving or extracting code.
 - Batches are approved one at a time by the human. Implement only the current
   batch's assignment; do not pull later batches forward.
 - One commit per phase of an approved batch. Subjects follow history:
