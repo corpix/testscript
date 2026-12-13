@@ -9,8 +9,6 @@ import (
 	"errors"
 	"fmt"
 	"runtime/debug"
-	"strconv"
-	"strings"
 	"sync"
 	"time"
 )
@@ -603,19 +601,6 @@ func (op *Operation) resultErr() error {
 	}
 }
 
-// lookupOperation resolves name through the scope chain, innermost first.
-func (s *Scope) lookupOperation(name string) *Operation {
-	if name == "" {
-		return nil
-	}
-	for cur := s; cur != nil; cur = cur.parent {
-		if op, ok := cur.byName[name]; ok {
-			return op
-		}
-	}
-	return nil
-}
-
 // clearValueLocked drops the published value: called when the operation
 // completes, when its reservation is released or discarded, and when a
 // failed forward restores the reservation — the producer that published
@@ -623,71 +608,6 @@ func (s *Scope) lookupOperation(name string) *Operation {
 // task must not serve it. The caller holds op.mu.
 func (op *Operation) clearValueLocked() {
 	op.value, op.published = nil, false
-}
-
-// pendingOps returns the scope's operations that have not been collected
-// yet, in start order.
-func (s *Scope) pendingOps() []*Operation {
-	var out []*Operation
-	for _, op := range s.ops {
-		if !op.collected {
-			out = append(out, op)
-		}
-	}
-	return out
-}
-
-// Publish makes value available to consumers that resolve this statement's
-// operation — through [Invocation.ResolveRef], [Invocation.Operation], or
-// [Operation.Resource]. It must be called from a background statement's
-// handler while the operation is still reserved: publication is synchronous
-// with initiation, so the next statement observes the value before the
-// background task runs. Publication is once per operation; the value stays
-// available until the operation completes or its reservation is released or
-// discarded.
-//
-// The producing command owns the value's cleanup — the engine never closes
-// published values. Register the release with [Invocation.OnCleanup]: the
-// engine runs it exactly once at the operation's end, including when
-// initiation fails. A failed initiation leaves nothing published: the value
-// is cleared with the reservation. An independent nested execution has no
-// reservation of its own and cannot publish.
-func (inv *Invocation) Publish(value any) error {
-	if value == nil {
-		return internal(errors.New("Publish: nil value"))
-	}
-	if inv.operation == nil {
-		return internal(errors.New("no background reservation to publish into"))
-	}
-	return inv.operation.publish(value)
-}
-
-// OnCleanup registers fn to run when this statement's operation ends: on
-// completion, on release, or on discard — in every case after the
-// operation's context has been canceled and synchronously before the
-// operation is observed as complete. Cleanups run in reverse registration
-// order on the goroutine that ends the operation; they must not touch
-// interpreter state. A cleanup that returns an error or panics is recorded
-// as the operation's cleanup failure — engine-classified, so no expectation
-// can absorb it — without preventing the remaining cleanups. OnCleanup
-// errors when the invocation has no pending reservation. It is the
-// operation-owned counterpart of [Scope.OnCleanup], with the same hook
-// shape.
-func (inv *Invocation) OnCleanup(fn func(context.Context) error) error {
-	if fn == nil {
-		return internal(errors.New("OnCleanup: nil cleanup"))
-	}
-	if inv.operation == nil {
-		return internal(errors.New("no background reservation to clean up"))
-	}
-	op := inv.operation
-	op.mu.Lock()
-	defer op.mu.Unlock()
-	if op.state != opReserved {
-		return internal(fmt.Errorf("operation %s is no longer pending", op.displayName()))
-	}
-	op.cleanups = append(op.cleanups, fn)
-	return nil
 }
 
 // takeCleanupsLocked marks the registered cleanups as run and returns them:
@@ -726,157 +646,4 @@ func (op *Operation) runCleanups(ctx context.Context, cleanups []func(context.Co
 		}()
 	}
 	return err
-}
-
-// waitOperations joins background operations: with no names, every
-// uncollected operation of the invocation's scope in start order; with
-// names, exactly those operations, resolved through the scope chain. Each
-// operation's output is routed to the state and its outcome is evaluated
-// under the operation's own recorded expectation — a waiting command cannot
-// conceal a failed operation behind its own expectation. The returned error
-// is engine-classified and terminal.
-func (inv *Invocation) waitOperations(names []string) error {
-	scope := inv.scope
-	if scope == nil {
-		scope = inv.State.root
-	}
-	s := inv.State
-	// A live capture holds the collected output; a closed one — the
-	// capturing invocation has returned, or a stale retained invocation
-	// collected after it — routes to the state like no capture at all.
-	route := inv.sink == nil || inv.sink.closed
-
-	var stdouts, stderrs []string
-	var evalErrs error
-	interrupted := false
-	join := func(op *Operation) {
-		if interrupted {
-			// The wait was interrupted: the remaining operations stay
-			// untouched for a later wait or collection.
-			return
-		}
-		// Completion wins over interruption: when the operation is already
-		// done and the context is spent, the select may pick either branch,
-		// so the context branch re-checks for completion.
-		select {
-		case <-op.done:
-		case <-inv.ctx.Done():
-			select {
-			case <-op.done:
-			default:
-				evalErrs = joinErr(evalErrs, internal(fmt.Errorf("wait for operation %s was interrupted: %w",
-					strconv.Quote(op.displayName()), inv.ctx.Err())))
-				interrupted = true
-				return
-			}
-		}
-		stdout, stderr, evalErr := inv.collectOperation(op, inv.ctx)
-		if route {
-			if stdout != "" {
-				stdouts = append(stdouts, stdout)
-			}
-			if stderr != "" {
-				stderrs = append(stderrs, stderr)
-			}
-		}
-		evalErrs = joinErr(evalErrs, evalErr)
-	}
-
-	if len(names) == 0 {
-		for _, op := range scope.pendingOps() {
-			if op.pending() {
-				// Reserved: not started, so there is no outcome to join; its
-				// statement still owns the initiation.
-				continue
-			}
-			join(op)
-		}
-	} else {
-		for _, name := range names {
-			op := scope.lookupOperation(name)
-			if op == nil {
-				evalErrs = joinErr(evalErrs, internal(fmt.Errorf("unknown operation %q", name)))
-				continue
-			}
-			if op.pending() {
-				evalErrs = joinErr(evalErrs, internal(fmt.Errorf("wait for operation %s: it has not been started", strconv.Quote(op.displayName()))))
-				continue
-			}
-			join(op)
-		}
-	}
-
-	// Outside a capture the buffers hold the collected operations' output,
-	// exactly as the old aggregate wait did.
-	if route {
-		s.stdout = strings.Join(stdouts, "")
-		s.stderr = strings.Join(stderrs, "")
-	}
-	if evalErrs != nil {
-		return internal(evalErrs)
-	}
-	return nil
-}
-
-// collectOperation waits for one operation, routes its output to the state's
-// buffers and log — or to the inherited capture while that capture is still
-// live — evaluates its outcome under the operation's own recorded
-// expectation, and releases its name.
-func (inv *Invocation) collectOperation(op *Operation, waitCtx context.Context) (stdout, stderr string, evalErr error) {
-	res, collectErr := op.collect(waitCtx)
-	s := inv.State
-	if collectErr != nil {
-		// The wait was interrupted: the operation is neither collected nor
-		// released; the error reports the wait itself.
-		return "", "", collectErr
-	}
-	evalErr = evaluateWant(op.want, op.inv, res.Err)
-	if cleanupErr := op.cleanupFailure(); cleanupErr != nil {
-		evalErr = joinErr(evalErr, cleanupErr)
-	}
-	outcome := "pass"
-	switch {
-	case evalErr != nil:
-		outcome = "fail"
-	case op.Canceled():
-		outcome = "canceled"
-	case res.Err != nil && op.want == failure:
-		outcome = "expected failure"
-	case res.Err != nil:
-		outcome = "tolerated failure"
-	}
-	s.Logf("[background %s completed] %s (%s)\n", op.displayName(), outcome, op.elapsed.Round(time.Millisecond))
-	if res.Err != nil {
-		s.Logf("[%v]\n", res.Err)
-	}
-	if inv.sink != nil && !inv.sink.closed {
-		// A capture opened by an enclosing invocation holds the operation's
-		// output while that execution is live; the state's buffers are not
-		// touched. Once the capturing invocation has returned, the sink is
-		// dead and the output routes to the state instead.
-		inv.sink.stdout.WriteString(res.Stdout)
-		inv.sink.stderr.WriteString(res.Stderr)
-		return "", "", evalErr
-	}
-	if res.Stdout != "" {
-		s.logOutput("stdout", res.Stdout)
-		stdout = res.Stdout
-	}
-	if res.Stderr != "" {
-		s.logOutput("stderr", res.Stderr)
-		stderr = res.Stderr
-	}
-	return stdout, stderr, evalErr
-}
-
-// shutdownDeadline returns the deadline bounding one teardown cascade: the
-// scope's owned operations and the stuck child scopes its disposal drains
-// share the same bound. Each scope disposal begins its own cascade. Zero
-// means the default of five seconds.
-func (s *State) shutdownDeadline() time.Time {
-	bound := defaultShutdownBound
-	if s.ShutdownTimeout > 0 {
-		bound = s.ShutdownTimeout
-	}
-	return time.Now().Add(bound)
 }

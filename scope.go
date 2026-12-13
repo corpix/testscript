@@ -77,50 +77,6 @@ type Scope struct {
 	closingChildren []*Scope
 }
 
-// InScope runs fn with a fresh child scope of the invocation's scope and
-// disposes the scope when fn returns, on every path including panics.
-//
-// fn may bind commands, store values, and start nested invocations in the
-// scope; outside the invocation of fn the scope has no effect, and state
-// mutations the nested commands make are not rolled back. Cleanups registered
-// with [Scope.OnCleanup] run when fn returns, on every path including
-// panics. The error of fn is returned as-is; it is the caller's
-// classification to keep, joined with any cleanup failures, which are
-// engine-classified and therefore terminal.
-func (inv *Invocation) InScope(fn func(*Scope) error) (err error) {
-	if inv.engine == nil {
-		return internal(errors.New("no engine configured"))
-	}
-	s := &Scope{
-		engine: inv.engine,
-		state:  inv.State,
-		parent: inv.scope,
-		ctx:    inv.Context(),
-	}
-	if s.parent != nil {
-		// A child scope whose disposal fails stays in its parent's closing
-		// list until it completes, so the parent's disposal drains it.
-		s.parent.closingChildren = append(s.parent.closingChildren, s)
-		s.lineage, s.cancelLineage = context.WithCancel(s.parent.lineage)
-	} else {
-		s.lineage, s.cancelLineage = context.WithCancel(inv.State.ctx)
-	}
-	defer func() {
-		// Cleanups run on every path. Their failures join the body outcome:
-		// a stop or skip next to a cleanup failure is not a pure control
-		// outcome, so the execution fails instead of stopping cleanly.
-		cleanupErr := s.finalize(s.state.shutdownDeadline())
-		if r := recover(); r != nil {
-			if cleanupErr != nil {
-				inv.State.Logf("[scope] %v\n", cleanupErr)
-			}
-			panic(r)
-		}
-		err = joinErr(err, cleanupErr)
-	}()
-	return fn(s)
-}
-
 // finalize attempts to close the scope: it cancels and joins the operations
 // owned by the scope first, then drains closing child scopes — one bound
 // shared across the cascade — and finally runs the cleanups in reverse
@@ -227,7 +183,7 @@ func (s *Scope) finalize(deadline time.Time) error {
 	ctx := context.WithoutCancel(s.ctx)
 	var cleanupErr error
 	for i := len(s.cleanups) - 1; i >= 0; i-- {
-		cleanupErr = joinErr(cleanupErr, runCleanup(ctx, s.cleanups[i]))
+		cleanupErr = joinErr(cleanupErr, s.runCleanup(ctx, s.cleanups[i]))
 	}
 	s.cleanupsRun = true
 	// Completed disposal releases the lineage watchers and detaches this
@@ -239,7 +195,7 @@ func (s *Scope) finalize(deadline time.Time) error {
 	return joinErr(childErr, joinErr(opErr, cleanupErr))
 }
 
-func runCleanup(ctx context.Context, fn func(context.Context) error) (err error) {
+func (s *Scope) runCleanup(ctx context.Context, fn func(context.Context) error) (err error) {
 	defer func() {
 		if r := recover(); r != nil {
 			err = internal(fmt.Errorf("cleanup panicked: %v", r))
@@ -501,12 +457,27 @@ func (s *Scope) detach() {
 	}
 }
 
-// resolve walks the scope chain ahead of the engine-level registry.
-func (e *Engine) resolve(name string, scope *Scope) Cmd {
-	for cur := scope; cur != nil; cur = cur.parent {
-		if cmd, ok := cur.cmds[name]; ok {
-			return cmd
+// lookupOperation resolves name through the scope chain, innermost first.
+func (s *Scope) lookupOperation(name string) *Operation {
+	if name == "" {
+		return nil
+	}
+	for cur := s; cur != nil; cur = cur.parent {
+		if op, ok := cur.byName[name]; ok {
+			return op
 		}
 	}
-	return e.lookupCmd(name)
+	return nil
+}
+
+// pendingOps returns the scope's operations that have not been collected
+// yet, in start order.
+func (s *Scope) pendingOps() []*Operation {
+	var out []*Operation
+	for _, op := range s.ops {
+		if !op.collected {
+			out = append(out, op)
+		}
+	}
+	return out
 }

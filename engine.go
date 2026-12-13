@@ -612,3 +612,373 @@ func (e *Engine) ListConds(w io.Writer, s *State, tags ...string) error {
 
 	return nil
 }
+
+// dispatch executes a single parsed statement. It is the only path by which a
+// command runs: statements read from a script and programmatic invocations
+// both go through it, and it owns condition evaluation, command resolution,
+// argument preparation, handler invocation, output handling, and result
+// evaluation.
+//
+// The returned Result.Err is always positioned: command failures are wrapped
+// in a *CommandError carrying the statement's location (if any) and expanded
+// arguments; errors from condition evaluation carry the statement's location
+// when it has one.
+//
+// Handlers run synchronously in the calling goroutine.
+func (e *Engine) dispatch(s *State, st *stmt, f *frame) Result {
+	if f == nil {
+		// Script statements dispatch with the zero frame; every caller may
+		// pass nil for it.
+		f = &frame{}
+	}
+	// The nesting bound lives on the state, not on the frames, so it holds
+	// even when a handler invokes through a frame it retained from an
+	// earlier execution. The frame is released on every path, including the
+	// refusal, so a derived context is never left uncanceled.
+	s.invokeDepth++
+	depth := s.logDepth
+	if st.name != "" && s.invokeDepth > 1 {
+		s.logDepth++
+	}
+	defer func() {
+		s.logDepth = depth
+		s.invokeDepth--
+		f.release()
+	}()
+	if s.invokeDepth > maxInvokeDepth {
+		return Result{Err: st.locate(internal(errors.New("command invocation nested too deeply")))}
+	}
+	switch {
+	case st.text != "":
+		s.Logf("> %s\n", strings.TrimLeft(st.text, " \t"))
+	case st.name != "":
+		s.Logf("> %s\n", strings.TrimSpace(st.name+" "+quoteArgs(argTexts(st.args))))
+	}
+
+	ok, err := e.conditionsActive(s, st.conds)
+	if err != nil {
+		return Result{Err: st.locate(internal(err))}
+	}
+	if !ok {
+		s.Logf("[condition not met]\n")
+		return Result{skipped: true}
+	}
+
+	inv := &Invocation{
+		State:         s,
+		Raw:           cloneArgs(st.args),
+		engine:        e,
+		stmt:          st,
+		ctx:           s.ctx,
+		sink:          f.sink,
+		scope:         s.root,
+		Background:    st.background,
+		OperationName: st.opName,
+		block:         st.body,
+	}
+	// The frame carries the dispatch settings: the nested execution runs
+	// under the frame's context and scope, and a background statement
+	// continues a forwarded reservation.
+	if f.ctx != nil {
+		inv.ctx = f.ctx
+	}
+	if f.scope != nil {
+		inv.scope = f.scope
+	}
+	if st.background {
+		// A delegated forward continues the operation the delegating
+		// statement reserved; body statements reserve their own.
+		inv.operation = f.operation
+	}
+
+	if st.body != nil && st.name == "" {
+		// A direct block invocation executes the body's statements instead
+		// of resolving a command.
+		return e.runBlock(inv, st.body)
+	}
+
+	if impl := e.resolve(st.name, inv.scope); impl != nil {
+		if st.body != nil && impl.Usage().Block == "" {
+			// The command's declared usage does not cover a block.
+			return Result{Err: st.locate(internal(errors.New("command does not accept a block")))}
+		}
+		// Determine which arguments the command interprets as regular
+		// expressions, then expand variables in the arguments.
+		var regexpArgs []int
+		if usage := impl.Usage(); usage.RegexpArgs != nil {
+			regexpArgs = usage.RegexpArgs(argTexts(st.args)...)
+		}
+		inv.Args = expandArgs(s, st.args, regexpArgs)
+		// The available handlers declare the supported execution modes: an
+		// unsupported mode is a usage error, rejected before the handler
+		// runs — nothing a handler acquired can precede it.
+		handler := impl.Handlers().Foreground
+		if st.background {
+			handler = impl.Handlers().Background
+			if handler == nil {
+				return Result{Err: inv.fail(Usage(errors.New("command cannot be run in background")))}
+			}
+			return e.runBackground(inv, handler, st, f)
+		}
+		if handler == nil {
+			return Result{Err: inv.fail(Usage(errors.New("command cannot be run in foreground")))}
+		}
+		return inv.run(handler)
+	}
+
+	// Unknown command: expand the arguments anyway, so that the error names
+	// them as the script wrote them, expanded.
+	inv.Args = expandArgs(s, st.args, nil)
+	return Result{Err: inv.fail(internal(errors.New("unknown command")))}
+}
+
+// runBlock executes the statements of a block body in sequence, through the
+// dispatcher: each statement resolves its command and expands its arguments
+// anew, against the block invocation's scope, context, and capture. The
+// first failing statement ends the block with its classified outcome; a
+// control outcome reaches the supervising handler, which propagates or
+// handles it.
+func (e *Engine) runBlock(inv *Invocation, body *Block) Result {
+	for _, st := range body.stmts {
+		frame := &frame{ctx: inv.ctx, scope: inv.scope, sink: inv.sink, operation: inv.operation}
+		if res := e.dispatch(inv.State, st, frame); res.Err != nil {
+			return res
+		}
+	}
+	return Result{}
+}
+
+// runBackground initiates or continues a statement's background reservation,
+// and one of three things happens here, all decided after the command's Run
+// returns:
+//
+//   - the command produced a task: the reserved operation is started with
+//     it, under a context derived from the initiating invocation;
+//   - a delegated forward already started it: the delegating command must
+//     not contribute work of its own, and the reservation is satisfied;
+//   - the command failed or produced nothing: the reservation is released,
+//     and a delegating command that hid the failure is rejected.
+//
+// The dispatch is a continuation when it comes from a delegated forward
+// (frame.forward): the reserved operation is outstanding and the nested
+// statement carries the reserved name. Otherwise the reservation is fresh —
+// a script statement, an independent Start, or a replacement a retrying
+// forward reserved under a released or lineage-discarded name. A replacement
+// reserves with the original owner and links the successor, so delegation
+// never moves a reservation to the dispatched scope.
+//
+// Initiation is synchronous in the calling goroutine.
+func (e *Engine) runBackground(inv *Invocation, handler Handler, st *stmt, f *frame) Result {
+	op := inv.operation
+	continueReserved := f.forward && op != nil && op.pending()
+	if !continueReserved {
+		// A fresh reservation: no outstanding operation, or a released one
+		// (a retry after a failed forward is legitimate), or an
+		// independent operation under a different name.
+		want := st.want
+		owner := inv.scope
+		if f.forward && op != nil {
+			// The replacement carries the statement's intent: it keeps the
+			// released reservation's name — carried by the nested statement
+			// — and expectation, reserves with the original owner, and the
+			// statement follows the replacement.
+			want = op.want
+			owner = op.scope
+		}
+		reserved, err := owner.reserve(st.opName, want, inv)
+		if err != nil {
+			return Result{Err: inv.fail(err)}
+		}
+		if f.forward && op != nil {
+			// The replacement carries the intent: link it so the reserving
+			// statement and the gates below see the intent as satisfied.
+			op.setSuccessor(reserved)
+		}
+		op = reserved
+		inv.operation = op
+	} else {
+		// Re-derive the execution context for this initiation: nested
+		// derivations — a modifier's, for example — remain effective. The
+		// reservation's own context is restored when this initiation ends
+		// without starting the operation, so a retry or a fallback task does
+		// not inherit the failed attempt's derivation, and the refinement's
+		// deadline timer is released. A started initiation keeps the
+		// refinement: the reservation context remains the delegating
+		// handler's execution context for the rest of its statement.
+		op.mu.Lock()
+		prevCtx, prevCancel := op.ctx, op.cancel
+		prevValue, prevPublished := op.value, op.published
+		prevCleanups := len(op.cleanups)
+		op.mu.Unlock()
+		if err := op.refine(inv.ctx); err != nil {
+			return Result{Err: st.locate(internal(err))}
+		}
+		defer func() {
+			op.mu.Lock()
+			if op.state != opReserved {
+				// The refinement is live and carries the task: the
+				// reservation context stays the delegating handler's
+				// execution context. It cannot be released here — the
+				// handler may still be running, and an operation can even
+				// complete mid-handler through wait — but a deadline it
+				// carries releases itself when it fires, like every
+				// context deadline.
+				//
+				// A reservation that ended unstarted — lineage-discarded,
+				// or canceled before initiation — was never initiated: its
+				// refined context was canceled by the watcher or by the
+				// cancel request, and the pre-attempt reservation context
+				// is a dead end — cancel it rather than leaving a context
+				// that can never be canceled again.
+				if op.startedAt.IsZero() {
+					prevCancel(context.Canceled)
+				}
+				op.mu.Unlock()
+				return
+			}
+			// The forward failed: restore the reservation's state as it
+			// was before the attempt — context, refinement timer, and
+			// publication. The failed producer closed its resource on its
+			// own error path, so its publication must not serve a retry or
+			// a fallback; what the delegating handler published before
+			// forwarding is restored untouched.
+			op.clearValueLocked()
+			if prevPublished {
+				op.value, op.published = prevValue, true
+			}
+			attempt := op.cleanups[prevCleanups:]
+			op.cleanups = op.cleanups[:prevCleanups]
+			refined := op.cancel
+			attemptCtx := op.ctx // the attempt's refined context: its values reach the attempt's cleanups
+			op.ctx, op.cancel = prevCtx, prevCancel
+			op.mu.Unlock()
+			// Cancellation precedes the attempt's cleanups, which complete
+			// before the delegating handler sees the failure.
+			refined(context.Canceled)
+			if cleanupErr := op.runCleanups(attemptCtx, attempt); cleanupErr != nil {
+				op.mu.Lock()
+				op.cleanupErr = joinErr(op.cleanupErr, cleanupErr)
+				op.mu.Unlock()
+			}
+		}()
+	}
+	// The command binds the operation's context: scope disposal, lineage
+	// cancellation, cancel requests, and the effective deadline reach it.
+	inv.ctx = op.ctx
+	// A failed forward leaves the reservation with the original statement,
+	// which releases it on failure or panic. The handler can retry or fall
+	// back to its own task after a failed forward.
+	// Release joins the registered cleanups' failures into the returned
+	// error: a cleanup that fails during initiation stays terminal, like a
+	// scope cleanup failure. The release runs once: a discarded reservation
+	// stays released, so a later call — the panic path's — must not release
+	// again and report the recorded failure twice.
+	released := false
+	releaseIfOwned := func() error {
+		if continueReserved || released || op.started() {
+			return nil
+		}
+		released = true
+		return op.release()
+	}
+
+	defer func() {
+		// Also release on a panic through Run; the panic dominates, so the
+		// cleanup failure is reported on the script log rather than joined.
+		if releaseErr := releaseIfOwned(); releaseErr != nil {
+			inv.State.Logf("[operation %s cleanup failed] %v\n", op.displayName(), releaseErr)
+		}
+	}()
+
+	task, runErr := handler(inv)
+	if task == nil {
+		if runErr != nil {
+			releaseErr := releaseIfOwned()
+			res := Result{Err: evaluateLogged(inv, runErr)}
+			if releaseErr != nil {
+				res.Err = joinErr(res.Err, releaseErr)
+			}
+			return res
+		}
+		if op.satisfied() {
+			// The intent is satisfied by exactly one started operation: the
+			// one the forward continued, or the fresh one it reserved after
+			// the handler discarded the statement's reservation. A discarded
+			// reservation's own cleanup failure stays terminal: it joins the
+			// statement's outcome even though the intent was satisfied.
+			if releaseErr := releaseIfOwned(); releaseErr != nil {
+				return Result{Err: inv.fail(releaseErr)}
+			}
+			return Result{}
+		}
+		releaseErr := releaseIfOwned()
+		// The handler neither returned a task nor satisfied the reservation
+		// with a forwarded operation: the background intent would silently
+		// do nothing.
+		err := internal(errors.New("the command discarded the background intent"))
+		if releaseErr != nil {
+			err = joinErr(err, releaseErr)
+		}
+		return Result{Err: inv.fail(err)}
+	}
+	if runErr != nil {
+		// A handler that reports an error does not get its task initiated:
+		// the underlying error is preserved for diagnostics, and the
+		// classification stays terminal (D1, both modes).
+		releaseErr := releaseIfOwned()
+		err := internal(fmt.Errorf("command returned both a task and an error: %v", runErr))
+		if releaseErr != nil {
+			err = joinErr(err, releaseErr)
+		}
+		return Result{Err: inv.fail(err)}
+	}
+	if op.satisfied() {
+		// A delegated forward already started the operation, or a replacement
+		// did after the reservation was discarded: the delegating command
+		// must not start another. A discarded, unsatisfied reservation falls
+		// through, and starting a task on it is rejected by start itself.
+		err := internal(errors.New("delegating command started its own operation"))
+		if releaseErr := releaseIfOwned(); releaseErr != nil {
+			err = joinErr(err, releaseErr)
+		}
+		return Result{Err: inv.fail(err)}
+	}
+
+	// Start only against a live scope: a handler that tore the execution
+	// down during Run must not leave behind an operation the disposal would
+	// neither cancel nor report. The owning scope is checked, not the
+	// dispatched one: a forward selected a different boundary, but the
+	// disposal that would cancel and report the operation is the owner's.
+	if err := op.scope.live(); err != nil {
+		releaseErr := releaseIfOwned()
+		res := Result{Err: inv.fail(internal(err))}
+		if releaseErr != nil {
+			res.Err = joinErr(res.Err, releaseErr)
+		}
+		return res
+	}
+	if err := op.start(task); err != nil {
+		releaseErr := releaseIfOwned()
+		res := Result{Err: inv.fail(err)}
+		if releaseErr != nil {
+			res.Err = joinErr(res.Err, releaseErr)
+		}
+		return res
+	}
+	inv.State.Logf("[background %s started]\n", op.displayName())
+	// Clear stdout and stderr, since they no longer correspond to the last
+	// command executed.
+	inv.State.stdout = ""
+	inv.State.stderr = ""
+	return Result{}
+}
+
+// resolve walks the scope chain ahead of the engine-level registry.
+func (e *Engine) resolve(name string, scope *Scope) Cmd {
+	for cur := scope; cur != nil; cur = cur.parent {
+		if cmd, ok := cur.cmds[name]; ok {
+			return cmd
+		}
+	}
+	return e.lookupCmd(name)
+}

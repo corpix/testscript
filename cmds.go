@@ -412,7 +412,7 @@ func Exec(cancel func(*exec.Cmd) error, waitDelay time.Duration) Cmd {
 			path := name
 			if !strings.Contains(name, string(filepath.Separator)) {
 				var err error
-				path, err = lookPath(s, name)
+				path, err = s.lookPath(name)
 				if err != nil {
 					return nil, err
 				}
@@ -476,95 +476,6 @@ func startCommand(inv *Invocation, p subprocess) (Task, error) {
 		err := OperationFailed(cmd.Wait())
 		return stdoutBuf.String(), stderrBuf.String(), err
 	}, nil
-}
-
-// lookPath is (roughly) like exec.LookPath, but it uses the script's current
-// PATH to find the executable.
-func lookPath(s *State, command string) (string, error) {
-	var strEqual func(string, string) bool
-	if runtime.GOOS == "windows" || runtime.GOOS == "darwin" {
-		// Using GOOS as a proxy for case-insensitive file system.
-		// TODO(bcmills): Remove this assumption.
-		strEqual = strings.EqualFold
-	} else {
-		strEqual = func(a, b string) bool { return a == b }
-	}
-
-	var pathExt []string
-	var searchExt bool
-	var isExecutable func(os.FileInfo) bool
-	if runtime.GOOS == "windows" {
-		// Use the test process's PathExt instead of the script's.
-		// If PathExt is set in the command's environment, cmd.Start fails with
-		// "parameter is invalid". Not sure why.
-		// If the command already has an extension in PathExt (like "cmd.exe")
-		// don't search for other extensions (not "cmd.bat.exe").
-		pathExt = strings.Split(os.Getenv("PathExt"), string(filepath.ListSeparator))
-		searchExt = true
-		cmdExt := filepath.Ext(command)
-		for _, ext := range pathExt {
-			if strEqual(cmdExt, ext) {
-				searchExt = false
-				break
-			}
-		}
-		isExecutable = func(fi os.FileInfo) bool {
-			return fi.Mode().IsRegular()
-		}
-	} else {
-		isExecutable = func(fi os.FileInfo) bool {
-			return fi.Mode().IsRegular() && fi.Mode().Perm()&0111 != 0
-		}
-	}
-
-	pathEnv, _ := s.LookupEnv(pathEnvName())
-	for _, dir := range strings.Split(pathEnv, string(filepath.ListSeparator)) {
-		if dir == "" {
-			continue
-		}
-
-		// Determine whether dir needs a trailing path separator.
-		// Note: we avoid filepath.Join in this function because it cleans the
-		// result: we want to preserve the exact dir prefix from the environment.
-		sep := string(filepath.Separator)
-		if os.IsPathSeparator(dir[len(dir)-1]) {
-			sep = ""
-		}
-
-		if searchExt {
-			ents, err := os.ReadDir(dir)
-			if err != nil {
-				continue
-			}
-			for _, ent := range ents {
-				for _, ext := range pathExt {
-					if !ent.IsDir() && strEqual(ent.Name(), command+ext) {
-						return dir + sep + ent.Name(), nil
-					}
-				}
-			}
-		} else {
-			path := dir + sep + command
-			if fi, err := os.Stat(path); err == nil && isExecutable(fi) {
-				return path, nil
-			}
-		}
-	}
-	return "", &exec.Error{Name: command, Err: exec.ErrNotFound}
-}
-
-// pathEnvName returns the platform-specific variable used by os/exec.LookPath
-// to look up executable names (either "PATH" or "path").
-//
-// TODO(bcmills): Investigate whether we can instead use PATH uniformly and
-// rewrite it to $path when executing subprocesses.
-func pathEnvName() string {
-	switch runtime.GOOS {
-	case "plan9":
-		return "path"
-	default:
-		return "PATH"
-	}
 }
 
 // Exists checks that the named file(s) exist.

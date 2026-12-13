@@ -20,6 +20,7 @@ import (
 	"time"
 
 	"git.tatikoma.dev/corpix/testscript"
+	"git.tatikoma.dev/corpix/testscript/internal/errtree"
 	"golang.org/x/tools/txtar"
 )
 
@@ -112,7 +113,10 @@ func Run(t testing.TB, e *testscript.Engine, s *testscript.State, filename strin
 	// script cleanly. An impure skip fails the script with both outcomes
 	// preserved.
 	var skip skipError
-	if errors.As(err, &skip) && pureSkipOutcome(err) {
+	if errors.As(err, &skip) && errtree.AllLeaves(err, func(leaf error) bool {
+		var skipped skipError
+		return errors.As(leaf, &skipped)
+	}) {
 		if skip.msg == "" {
 			t.Skip("SKIP")
 		} else {
@@ -123,30 +127,6 @@ func Run(t testing.TB, e *testscript.Engine, s *testscript.State, filename strin
 	if err != nil {
 		t.Errorf("FAIL: %v", err)
 	}
-}
-
-// pureSkipOutcome reports whether every leaf of err's unwrap tree is a skip
-// outcome: the error carries nothing besides the skip, so the script can end
-// cleanly. An error that carries a skip together with any other failure —
-// a cleanup failure joined by its scope, for one — is not pure and fails
-// the testscript.
-func pureSkipOutcome(err error) bool {
-	if err == nil {
-		return true
-	}
-	if joined, ok := err.(interface{ Unwrap() []error }); ok {
-		for _, member := range joined.Unwrap() {
-			if !pureSkipOutcome(member) {
-				return false
-			}
-		}
-		return true
-	}
-	if u, ok := err.(interface{ Unwrap() error }); ok {
-		return pureSkipOutcome(u.Unwrap())
-	}
-	var skip skipError
-	return errors.As(err, &skip)
 }
 
 // Skip returns a sentinel error that causes Run to mark the test as skipped.
@@ -265,16 +245,9 @@ func initScriptDirs(t testing.TB, s *testscript.State) {
 	work := s.Getwd()
 	must(s.Setenv("WORK", work))
 	must(os.MkdirAll(filepath.Join(work, "tmp"), 0777))
-	must(s.Setenv(tempEnvName(), filepath.Join(work, "tmp")))
-}
-
-func tempEnvName() string {
-	switch runtime.GOOS {
-	case "windows":
-		return "TMP"
-	case "plan9":
-		return "TMPDIR" // actually plan 9 doesn't have one at all but this is fine
-	default:
-		return "TMPDIR"
+	tempEnvName := "TMPDIR"
+	if runtime.GOOS == "windows" {
+		tempEnvName = "TMP"
 	}
+	must(s.Setenv(tempEnvName, filepath.Join(work, "tmp")))
 }

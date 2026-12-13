@@ -8,6 +8,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
+
+	"git.tatikoma.dev/corpix/testscript/internal/errtree"
 )
 
 // ErrUnexpectedSuccess indicates that a script command that was expected to
@@ -216,31 +218,10 @@ func evaluateWant(want expectedStatus, inv *Invocation, err error) error {
 // that carries a stop together with any other failure — a cleanup failure,
 // for one — is not pure and must fail the script.
 func isControlStop(err error) bool {
-	return pureOutcome(err, func(e error) bool {
+	return errtree.AllLeaves(err, func(e error) bool {
 		var stop stopError
 		return errors.As(e, &stop)
 	})
-}
-
-// pureOutcome reports whether every leaf of err's unwrap tree satisfies
-// want: the error carries only want-classified outcomes and no other
-// failure.
-func pureOutcome(err error, want func(error) bool) bool {
-	if err == nil {
-		return true
-	}
-	if joined, ok := err.(interface{ Unwrap() []error }); ok {
-		for _, member := range joined.Unwrap() {
-			if !pureOutcome(member, want) {
-				return false
-			}
-		}
-		return true
-	}
-	if u, ok := err.(interface{ Unwrap() error }); ok {
-		return pureOutcome(u.Unwrap(), want)
-	}
-	return want(err)
 }
 
 // A UsageError reports the valid arguments for a command.
