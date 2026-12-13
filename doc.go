@@ -96,9 +96,6 @@
 //	echo got $VALUE
 //	stdout '^got hello$'
 //
-// Package testscript is particularly good for writing tests; its own execution
-// core is covered by characterization and composition tests.
-//
 // The built-in iter command runs a block once per value of an iteration
 // source. iter values NAME [VALUE...] do ... end iterates its arguments —
 // each argument exactly one value, expanded once before the iteration
@@ -113,7 +110,7 @@
 // with an originally absent variable becoming absent again. Each block
 // execution runs in the existing scope; a failing block stops the iteration
 // and reports its outcome, and an empty sequence is a successful invocation
-// whose block never executes. Iterators nest, including on the same name:
+// whose block never executes. Iterators nest, including on the same name.
 //
 //	iter values NS core edge do
 //	    exec inspect --namespace $NS
@@ -124,6 +121,9 @@
 //	iter lines IFACE do
 //	    inspect $IFACE
 //	end
+//
+// Package testscript is particularly good for writing tests; its own execution
+// core is covered by characterization and composition tests.
 //
 // # Execution Model
 //

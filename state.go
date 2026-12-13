@@ -347,9 +347,10 @@ func (s *State) Setenv(key, value string) error {
 }
 
 // Unsetenv removes the environment variable named by the key from s.
-// Removing a variable that is not set does nothing. The environment list
-// stays non-nil, so a subprocess of a state without any variables inherits
-// nothing rather than the host process's environment.
+// Removing a variable that is not set does nothing, and the name is matched
+// exactly, like Setenv. The environment list stays non-nil, so a subprocess
+// of a state without any variables inherits nothing rather than the host
+// process's environment.
 func (s *State) Unsetenv(key string) error {
 	delete(s.envMap, key)
 	env := make([]string, 0, len(s.env))
