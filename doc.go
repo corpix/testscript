@@ -78,9 +78,10 @@
 //	[!root] create user-files
 //	[linux] [amd64] skip
 //
-// The built-in capture command stores the captured output — stdout by
-// default, the captured stderr with --stderr — in an environment variable, so
-// a later statement can reuse an intermediate result as an ordinary argument.
+// The built-in capture command — capture [--stderr] [--raw] NAME — stores
+// the captured output — stdout by default, the captured stderr with --stderr
+// — in an environment variable, so a later statement can reuse an
+// intermediate result as an ordinary argument.
 // Without --raw it removes exactly one trailing newline; --raw keeps the
 // captured text unchanged. Capture observes the output without consuming or
 // replacing it: both captured streams are preserved, the same output can be
