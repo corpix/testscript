@@ -805,10 +805,6 @@ func Iter() Cmd {
 			if len(args) < 2 {
 				return ErrUsage
 			}
-			// The source selector is an ordinary argument: an unknown one is
-			// a usage error, rejected before anything is read or bound. The
-			// sources only produce values; they execute no block and touch
-			// no interpreter state.
 			var source func() (iter.Seq[string], error)
 			switch args[0] {
 			case "values":
@@ -830,6 +826,10 @@ func Iter() Cmd {
 			if err := validateEnvName(name); err != nil {
 				return err
 			}
+			// Checked here rather than left to InvokeBlock: an absent block
+			// must be rejected before any environment change, and the
+			// cancellation check before it must dominate the sources' NUL
+			// rejection.
 			if inv.block == nil {
 				return Usage(errors.New("command has no block"))
 			}
@@ -887,9 +887,6 @@ func iterLines(name, stdout string) (iter.Seq[string], error) {
 // replacing a more significant error; on a panic it is logged and the panic
 // unwinds with its original value and stack.
 func iterate(inv *Invocation, name string, values iter.Seq[string]) (err error) {
-	if err := inv.Context().Err(); err != nil {
-		return err
-	}
 	s := inv.State
 	prev, hadPrev := s.LookupEnv(name)
 	bound := false
@@ -918,8 +915,8 @@ func iterate(inv *Invocation, name string, values iter.Seq[string]) (err error) 
 			return err
 		}
 		if strings.IndexByte(value, 0) >= 0 {
-			// The sources reject NUL values before the first iteration; a
-			// source that yields one anyway must not bind it.
+			// The sources already rejected NUL values; a source that yields
+			// one anyway must not bind it.
 			return OperationFailed(fmt.Errorf("iteration value for %s contains a NUL byte", name))
 		}
 		bound = true

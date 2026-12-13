@@ -27,6 +27,7 @@ stdout '^V=changed$'
 iter values ITEM do
     echo unreachable
 end
+! stdout 'unreachable'
 
 # iter lines visits every line of the captured stdout, however often the
 # block replaces it. A trailing newline adds no final empty value.
@@ -56,12 +57,13 @@ env ITEM PERSISTED
 stdout '^ITEM=original$'
 stdout '^PERSISTED=yes$'
 
-# An originally absent variable becomes absent again, not empty.
+# An originally absent variable becomes absent again, not empty: the whole
+# environment has no FRESH= line after the iteration.
 iter values FRESH one do
     echo $FRESH
 end
-env FRESH
-stdout '^FRESH=$'
+env
+! stdout '^FRESH='
 
 # Iterators nest, including on the same name: the inner iterator restores
 # the outer iterator's current value.

@@ -49,21 +49,6 @@ func argWant(values ...string) []string {
 	return out
 }
 
-// hangCmd blocks until the invocation's context is done and then reports
-// its error, without cancelling anything itself.
-func hangCmd() testscript.Cmd {
-	return testscript.Command(
-		testscript.CmdUsage{Summary: "block until the context is done"},
-		testscript.Both(func(inv *testscript.Invocation) (testscript.Task, error) {
-			ctx := inv.Context()
-			return func(context.Context) (string, string, error) {
-				<-ctx.Done()
-				return "", "", ctx.Err()
-			}, nil
-		}),
-	)
-}
-
 // newIterHarness wires the standard toolbox around the iter command.
 func newIterHarness(t *testing.T, ctx context.Context, env []string) *harness {
 	t.Helper()
@@ -434,20 +419,45 @@ func TestIterRestoresAfterStop(t *testing.T) {
 	}
 }
 
-// TestIterRestoresAfterDeadline pins that a deadline spent inside the block
-// fails the iteration with the context outcome, and that restoration does
-// not depend on the execution context remaining active.
-func TestIterRestoresAfterDeadline(t *testing.T) {
-	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Millisecond)
+// TestIterRestoresAfterCancellation pins that cancellation spent inside the
+// block fails the iteration with the context outcome, and that restoration
+// does not depend on the execution context remaining active. The state's
+// context is canceled from the test goroutine once the block's task has
+// started, so the outcome does not depend on any timer.
+func TestIterRestoresAfterCancellation(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	h := newIterHarness(t, ctx, nil)
-	mustRegister(t, h, "hang", hangCmd())
-	err := h.runErr(t, "iter values ITEM first second do\nhang\nend\n")
-	if !errors.Is(err, context.DeadlineExceeded) {
-		t.Fatalf("error = %v; want DeadlineExceeded", err)
+	started := make(chan struct{})
+	mustRegister(t, h, "hang", testscript.Command(
+		testscript.CmdUsage{Summary: "block until the context is done"},
+		testscript.Handlers{Foreground: func(inv *testscript.Invocation) (testscript.Task, error) {
+			taskCtx := inv.Context()
+			return func(context.Context) (string, string, error) {
+				close(started)
+				<-taskCtx.Done()
+				return "", "", taskCtx.Err()
+			}, nil
+		}},
+	))
+
+	done := make(chan error, 1)
+	go func() {
+		var log bytes.Buffer
+		done <- h.engine.Execute(
+			h.state,
+			"testscript.txt",
+			bufio.NewReader(strings.NewReader("iter values ITEM first second do\nhang\nend\necho unreachable\n")),
+			&log,
+		)
+	}()
+	<-started
+	cancel()
+	if err := <-done; !errors.Is(err, context.Canceled) {
+		t.Fatalf("error = %v; want the context outcome propagated", err)
 	}
 	if _, ok := h.state.LookupEnv("ITEM"); ok {
-		t.Error("ITEM is set; want the variable unbound after the deadline")
+		t.Error("ITEM is set; want the bound variable unbound after the cancellation")
 	}
 }
 
