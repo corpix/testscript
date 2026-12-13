@@ -1,5 +1,5 @@
 {
-  "instructions": ["GUIDELINES.md"],
+  "instructions": ["AGENTS.md"],
   "permissions": [
     { "action": "shell", "resource": "git push*", "effect": "ask" },
     { "action": "shell", "resource": "git commit --amend*", "effect": "ask" },
