@@ -114,6 +114,7 @@ func TestCaptureOptionOrder(t *testing.T) {
 func TestCaptureEmptyOutput(t *testing.T) {
 	h := newHarness(t, context.Background(), nil, nil)
 	mustRegister(t, h, "emit", emitter("", ""))
+	mustRegister(t, h, "loud", emitter("data\n", ""))
 	h.run(t, "capture FRESH\n")
 	if v, ok := h.state.LookupEnv("FRESH"); !ok || v != "" {
 		t.Fatalf("FRESH = %q, %v; want an assigned empty value", v, ok)
@@ -127,6 +128,16 @@ func TestCaptureEmptyOutput(t *testing.T) {
 		t.Errorf("Environ = %q; want EMPTY set to the empty value", h.state.Environ())
 	}
 	h.run(t, "env EMPTY\nstdout '^EMPTY=$'\n")
+
+	// An empty stderr assigns the empty value even when the captured stdout
+	// holds data, and the stdout stays intact.
+	h.run(t, "loud\ncapture --stderr QUIET\n")
+	if v, ok := h.state.LookupEnv("QUIET"); !ok || v != "" {
+		t.Errorf("QUIET = %q, %v; want the empty stderr assigned", v, ok)
+	}
+	if got, want := h.state.Stdout(), "data\n"; got != want {
+		t.Errorf("stdout buffer = %q; want %q", got, want)
+	}
 }
 
 func TestCaptureOverwritesVariable(t *testing.T) {
@@ -178,11 +189,12 @@ matched: hello
 func TestCaptureNULRejected(t *testing.T) {
 	h := newHarness(t, context.Background(), nil, nil)
 	mustRegister(t, h, "emit", emitter("bad\x00value\n", ""))
-	mustRegister(t, h, "emiterr", emitter("", "\x00"))
 	h.run(t, `env KEEP=before
 emit
 ! capture BAD
 ? capture TOLERATED
+! capture KEEP
+? capture KEEP
 `)
 	if _, ok := h.state.LookupEnv("BAD"); ok {
 		t.Error("BAD is set; want the destination unchanged on failure")
@@ -191,7 +203,7 @@ emit
 		t.Error("TOLERATED is set; want the tolerated failure to leave it unset")
 	}
 	if v, _ := h.state.LookupEnv("KEEP"); v != "before" {
-		t.Errorf("KEEP = %q; want it unchanged", v)
+		t.Errorf("KEEP = %q; want the existing destination unchanged on failure", v)
 	}
 	if got, want := h.state.Stdout(), "bad\x00value\n"; got != want {
 		t.Errorf("stdout buffer = %q; want %q", got, want)
@@ -211,15 +223,29 @@ emit
 }
 
 // TestCaptureExpansionIsData pins that a captured value is data: expanding it
-// into an argument introduces no word splitting, no recursive expansion, and
-// no reinterpretation of quotes, operation references, or block syntax.
+// into an argument introduces no word splitting, no extra arguments, no
+// recursive expansion, and no reinterpretation of quotes, operation
+// references, or block syntax.
 func TestCaptureExpansionIsData(t *testing.T) {
 	h := newHarness(t, context.Background(), nil, nil)
 	value := "a b 'q' \"d\" $D $$ \n*ref &job do end # tail"
 	mustRegister(t, h, "emit", emitter(value+"\n", ""))
-	h.run(t, "emit\ncapture V\nnote $V\nnote '$V'\n")
+	// onearg records the argument count and each argument exactly, so a
+	// spurious split or a second argument cannot hide behind a join.
+	mustRegister(t, h, "onearg", testscript.Command(
+		testscript.CmdUsage{Summary: "record its arguments", Args: "arg..."}, testscript.Handlers{Foreground: func(inv *testscript.Invocation) (testscript.Task, error) {
+			h.appendLog(fmt.Sprintf("%d %q", len(inv.Args), inv.Args))
+			return nil, nil
+		}}))
+	h.run(t, "env D=RECURSED\nemit\ncapture V\nonearg $V\nonearg '$V'\n")
 
-	want := []string{value, "$V"}
+	want := []string{
+		// One argument, byte-identical to the captured value: the embedded
+		// $D stays data even though D is set.
+		fmt.Sprintf("1 %q", []string{value}),
+		// The quoted reference stayed literal.
+		fmt.Sprintf("1 %q", []string{"$V"}),
+	}
 	if !slices.Equal(h.log, want) {
 		t.Errorf("log = %q; want %q", h.log, want)
 	}
@@ -305,16 +331,31 @@ func TestCaptureBeforeCollection(t *testing.T) {
 	h := newOperationHarness(t)
 	started := make(chan struct{})
 	release := make(chan struct{})
-	completed := make(chan struct{})
 	mustRegister(t, h, "held", testscript.Command(
 		testscript.CmdUsage{Summary: "emit output once released"}, testscript.Both(func(inv *testscript.Invocation) (testscript.Task, error) {
 			return func(context.Context) (string, string, error) {
 				close(started)
 				<-release
-				defer close(completed)
 				return "late\n", "", nil
 			}, nil
 		})))
+	// joinop blocks until the named operation has fully completed, so the
+	// capture below runs after engine-level completion, not merely after the
+	// task body returned.
+	mustRegister(t, h, "joinop", testscript.Command(
+		testscript.CmdUsage{Summary: "join the named operation", Args: "name"}, testscript.Handlers{Foreground: testscript.Inline(func(inv *testscript.Invocation) error {
+			op, ok := inv.Operation(inv.Args[0])
+			if !ok {
+				return fmt.Errorf("unknown operation %q", inv.Args[0])
+			}
+			ctx := inv.Context()
+			select {
+			case <-op.Done():
+				return nil
+			case <-ctx.Done():
+				return ctx.Err()
+			}
+		})}))
 
 	var log bytes.Buffer
 	run := func(script string) {
@@ -326,7 +367,7 @@ func TestCaptureBeforeCollection(t *testing.T) {
 	run("held &op\n")
 	<-started
 	close(release)
-	<-completed
+	run("joinop op\n")
 
 	// The operation has completed but has not been collected: the background
 	// start cleared the buffers and nothing refilled them.

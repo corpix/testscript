@@ -4,16 +4,22 @@ capture VALUE
 env VALUE
 stdout '^VALUE=hello$'
 
-# Both streams are preserved; repeated captures see the same output.
-[exec:sh] exec sh -c 'echo out; echo err >&2'
+# The captured stdout survives repeated captures.
+echo out
 capture OUT
-capture --stderr ERR
-env OUT ERR
+capture OUT2
+env OUT OUT2
 stdout '^OUT=out$'
-stdout '^ERR=err$'
+stdout '^OUT2=out$'
+
+# The captured stderr is available with --stderr.
+[exec:sh] exec sh -c 'echo err >&2'
+[exec:sh] capture --stderr ERR
+[exec:sh] env ERR
+[exec:sh] stdout '^ERR=err$'
 
 # Without --raw exactly one trailing newline is removed; --raw keeps it.
-[exec:sh] exec sh -c 'printf "a\n\n"'
+cat double.txt
 capture DEFAULT
 capture --raw RAW
 env DEFAULT
@@ -29,7 +35,7 @@ stdout '^\[two  words\]$'
 
 # An empty capture assigns an empty value; it does not unset the variable.
 env EMPTY=old
-[exec:true] exec true
+cat empty.txt
 capture EMPTY
 env EMPTY
 stdout '^EMPTY=$'
@@ -45,20 +51,24 @@ stdout '^VALUE=inner$'
 
 # A collected background result can be captured.
 [exec:sh] exec sh -c 'echo done' &job
-wait *job
-capture GOT
-env GOT
-stdout '^GOT=done$'
+[exec:sh] wait *job
+[exec:sh] capture GOT
+[exec:sh] env GOT
+[exec:sh] stdout '^GOT=done$'
 
 # Before collection, capture sees the current script capture.
 [exec:sh] exec sh -c 'echo later' &op
-capture EARLY
-env EARLY
-stdout '^EARLY=$'
-wait *op
-capture COLLECTED
-env COLLECTED
-stdout '^COLLECTED=later$'
+[exec:sh] capture EARLY
+[exec:sh] env EARLY
+[exec:sh] stdout '^EARLY=$'
+[exec:sh] wait *op
+[exec:sh] capture COLLECTED
+[exec:sh] env COLLECTED
+[exec:sh] stdout '^COLLECTED=later$'
+-- empty.txt --
+-- double.txt --
+a
+
 -- default-env.txt --
 DEFAULT=a
 
