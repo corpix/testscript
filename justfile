@@ -19,9 +19,6 @@ vet:
 
 fmt:
   betteralign -fix $(go list ./...)
-  golines -m 120 -w $(find . -name '*.go')
-  gofumpt -w $(find . -name '*.go')
-  goimports -regroup -format-only -local git.tatikoma.dev/corpix/testscript -w $(find . -name '*.go')
   treefmt
 
 # grammar workflows (tree-sitter directory). Every grammar command runs

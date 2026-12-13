@@ -28,8 +28,6 @@
         readFile
         ;
 
-      # Every locked flake input as a store path, so tools in the shell
-      # can reach inputs without network access.
       flakeInputs =
         let
           lock = fromJSON (readFile ./flake.lock);
