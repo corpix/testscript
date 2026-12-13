@@ -22,25 +22,35 @@ import (
 // including the script environment and any running background commands.
 type State struct {
 	ctx       context.Context
-	cancel    context.CancelFunc
-	log       bytes.Buffer
 	logWriter io.Writer
 	logErr    error
-	logDepth  int
+	cancel    context.CancelFunc
+
+	// root is the root scope of the script execution: the owner of resources
+	// and operations registered at the top level, disposed by CloseAndWait.
+	root *Scope
+
+	envMap       map[string]string // environment mapping (matches env)
+	seenWarnings map[warningKey]bool
+
+	workdir string // initial working directory
+	pwd     string // current working directory during execution
+	stdout  string // standard output from last 'go' command; for 'stdout' command
+	stderr  string // standard error from last 'go' command; for 'stderr' command
+
+	env []string // environment list (for os/exec)
+
+	// warnings are the non-failing diagnostics recorded during execution,
+	// deduplicated by location, kind, and message, in first-observed order.
+	// Recorded from the script goroutine, like every other State access.
+	warnings []Warning
+	log      bytes.Buffer
+	logDepth int
 
 	// invokeDepth is the dispatcher's current nesting depth. It lives on the
 	// state rather than on invocation frames so the bound holds even when a
 	// handler invokes through a frame it retained from an earlier execution.
 	invokeDepth int
-
-	// executing marks that an [Engine.Execute] is running on this state.
-	// Teardown is a host transition that happens after execution returns;
-	// CloseAndWait rejects a call made during it.
-	executing bool
-
-	// root is the root scope of the script execution: the owner of resources
-	// and operations registered at the top level, disposed by CloseAndWait.
-	root *Scope
 
 	// ShutdownTimeout bounds one teardown cascade: how long owned
 	// operations have to stop after cancellation before teardown reports
@@ -50,18 +60,10 @@ type State struct {
 	// the default of five seconds.
 	ShutdownTimeout time.Duration
 
-	workdir string            // initial working directory
-	pwd     string            // current working directory during execution
-	env     []string          // environment list (for os/exec)
-	envMap  map[string]string // environment mapping (matches env)
-	stdout  string            // standard output from last 'go' command; for 'stdout' command
-	stderr  string            // standard error from last 'go' command; for 'stderr' command
-
-	// warnings are the non-failing diagnostics recorded during execution,
-	// deduplicated by location, kind, and message, in first-observed order.
-	// Recorded from the script goroutine, like every other State access.
-	warnings     []Warning
-	seenWarnings map[warningKey]bool
+	// executing marks that an [Engine.Execute] is running on this state.
+	// Teardown is a host transition that happens after execution returns;
+	// CloseAndWait rejects a call made during it.
+	executing bool
 }
 
 // A WarningKind describes why a warning was recorded.
@@ -87,9 +89,9 @@ func (k WarningKind) String() string {
 // or what the concern is.
 type Warning struct {
 	File    string      // the statement's file
+	Message string      // what to do about it
 	Line    int         // the statement's line
 	Kind    WarningKind // why the warning was recorded
-	Message string      // what to do about it
 }
 
 func (w Warning) String() string {
@@ -100,9 +102,9 @@ func (w Warning) String() string {
 // message, however often a block re-executes the statement.
 type warningKey struct {
 	file string
+	msg  string
 	line int
 	kind WarningKind
-	msg  string
 }
 
 // deprecate records a deprecation warning and renders it into the
@@ -272,10 +274,10 @@ func (s *State) ExtractFiles(ar *txtar.Archive) error {
 			return fmt.Errorf("file %#q is outside working directory", f.Name)
 		}
 
-		if err := os.MkdirAll(filepath.Dir(name), 0777); err != nil {
+		if err := os.MkdirAll(filepath.Dir(name), 0o777); err != nil {
 			return err
 		}
-		if err := os.WriteFile(name, f.Data, 0666); err != nil {
+		if err := os.WriteFile(name, f.Data, 0o666); err != nil {
 			return err
 		}
 	}
@@ -412,7 +414,7 @@ func (s *State) lookPath(command string) (string, error) {
 		}
 	} else {
 		isExecutable = func(fi os.FileInfo) bool {
-			return fi.Mode().IsRegular() && fi.Mode().Perm()&0111 != 0
+			return fi.Mode().IsRegular() && fi.Mode().Perm()&0o111 != 0
 		}
 	}
 

@@ -227,7 +227,12 @@ func FuzzQuoteParseRoundTrip(f *testing.F) {
 // engine's read-ahead.
 func parseBlockLines(t *testing.T, file string, headerLine int, lines []string) ([]*stmt, error) {
 	t.Helper()
-	p := &blockParser{file: file, script: bufio.NewReader(strings.NewReader(strings.Join(lines, "\n") + "\n")), lineno: headerLine, headerLine: headerLine}
+	p := &blockParser{
+		file:       file,
+		script:     bufio.NewReader(strings.NewReader(strings.Join(lines, "\n") + "\n")),
+		lineno:     headerLine,
+		headerLine: headerLine,
+	}
 	return p.parseBody(0)
 }
 
@@ -378,7 +383,12 @@ func FuzzParseBlock(f *testing.F) {
 	f.Add("noop do\nend\nend")
 	f.Add("! [ok] worker &first do\nact\nend extra")
 	f.Fuzz(func(t *testing.T, script string) {
-		p := &blockParser{file: "fuzz.txt", script: bufio.NewReader(strings.NewReader(script + "\n")), lineno: 0, headerLine: 0}
+		p := &blockParser{
+			file:       "fuzz.txt",
+			script:     bufio.NewReader(strings.NewReader(script + "\n")),
+			lineno:     0,
+			headerLine: 0,
+		}
 		_, _ = p.parseBody(0)
 	})
 }

@@ -21,7 +21,10 @@ type refSession struct{ name string }
 func refHarness(t *testing.T) *harness {
 	h := newHarness(t, context.Background(), nil, nil)
 	mustRegister(t, h, "openres", testscript.Command(
-		testscript.CmdUsage{Summary: "publish a session resource"}, testscript.Both(func(inv *testscript.Invocation) (testscript.Task, error) {
+		testscript.CmdUsage{
+			Summary: "publish a session resource",
+		},
+		testscript.Both(func(inv *testscript.Invocation) (testscript.Task, error) {
 			if err := inv.Publish(&refSession{name: inv.OperationName}); err != nil {
 				return nil, err
 			}
@@ -29,9 +32,14 @@ func refHarness(t *testing.T) *harness {
 				<-ctx.Done()
 				return "", "", ctx.Err()
 			}, nil
-		})))
+		}),
+	))
 	mustRegister(t, h, "use", testscript.Command(
-		testscript.CmdUsage{Summary: "read the referenced resource", Args: "*ref"}, testscript.Handlers{Foreground: func(inv *testscript.Invocation) (testscript.Task, error) {
+		testscript.CmdUsage{
+			Summary: "read the referenced resource",
+			Args:    "*ref",
+		},
+		testscript.Handlers{Foreground: func(inv *testscript.Invocation) (testscript.Task, error) {
 			op, err := inv.ResolveRef(inv.Raw[0])
 			if err != nil {
 				return nil, err
@@ -42,7 +50,8 @@ func refHarness(t *testing.T) *harness {
 			}
 			h.appendLog("use " + v.(*refSession).name)
 			return nil, nil
-		}}))
+		}},
+	))
 	return h
 }
 
@@ -50,7 +59,11 @@ func TestReferenceResolution(t *testing.T) {
 	h := refHarness(t)
 
 	mustRegister(t, h, "noop", testscript.Command(
-		testscript.CmdUsage{Summary: "do nothing"}, testscript.Handlers{Foreground: func(inv *testscript.Invocation) (testscript.Task, error) { return nil, nil }}))
+		testscript.CmdUsage{
+			Summary: "do nothing",
+		},
+		testscript.Handlers{Foreground: func(inv *testscript.Invocation) (testscript.Task, error) { return nil, nil }},
+	))
 
 	h.run(t, "openres &s\nuse *s\nuse *s\n")
 	if want := []string{"use s", "use s"}; strings.Join(h.log, "|") != strings.Join(want, "|") {
@@ -106,7 +119,17 @@ func TestWaitAndCancelTakeReferences(t *testing.T) {
 
 	// References compose with the built-ins.
 	h.run(t, "worker &w\ncancel *w\nwait *w\nprobe w\n")
-	if want := []string{"start w", "cause canceled by request", "unknown w"}; strings.Join(h.log, "|") != strings.Join(want, "|") {
+	if want := []string{
+		"start w",
+		"cause canceled by request",
+		"unknown w",
+	}; strings.Join(
+		h.log,
+		"|",
+	) != strings.Join(
+		want,
+		"|",
+	) {
 		t.Errorf("log = %q; want %q", h.log, want)
 	}
 

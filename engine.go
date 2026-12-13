@@ -20,14 +20,15 @@ import (
 // and frozen while scripts run. Command visibility during execution is a
 // concern of scopes, not of the engine registries.
 type Engine struct {
+	cmds  map[string]Cmd
+	conds map[string]Cond
+
+	mu sync.Mutex
 	// If Quiet is true, Execute deletes log prints from the previous
 	// section when starting a new section.
 	Quiet bool
 
-	mu      sync.Mutex
 	started bool
-	cmds    map[string]Cmd
-	conds   map[string]Cond
 }
 
 // NewEngine returns an Engine configured with a basic set of commands and conditions.
@@ -202,10 +203,6 @@ type Task func(ctx context.Context) (stdout, stderr string, err error)
 // A CmdUsage describes the usage of a Cmd, independent of its name
 // (which can change based on its registration).
 type CmdUsage struct {
-	Summary string   // in the style of the Name section of a Unix 'man' page, omitting the name
-	Args    string   // a brief synopsis of the command's arguments (only)
-	Detail  []string // zero or more sentences in the style of the Description section of a Unix 'man' page
-
 	// RegexpArgs reports which arguments, if any, should be treated as regular
 	// expressions. It takes as input the raw, unexpanded arguments and returns
 	// the list of argument indices that will be interpreted as regular
@@ -215,12 +212,16 @@ type CmdUsage struct {
 	// expressions.
 	RegexpArgs func(rawArgs ...string) []int
 
+	Summary string // in the style of the Name section of a Unix 'man' page, omitting the name
+	Args    string // a brief synopsis of the command's arguments (only)
+
 	// Block, when non-empty, is a brief synopsis of the block the command
 	// takes — in the style of the Args section, omitting the delimiters. A
 	// command invoked with a block whose usage declares none is rejected
 	// before Run. Whether a declared block is required is the handler's to
 	// decide: optional blocks are legitimate.
-	Block string
+	Block  string
+	Detail []string // zero or more sentences in the style of the Description section of a Unix 'man' page
 }
 
 // A Cond is a condition deciding whether a command should be run.
@@ -275,13 +276,18 @@ type ExecuteOptions struct {
 
 // Execution describes a successful script's control outcome.
 type Execution struct {
+	Reason  string
 	Skipped bool
 	Stopped bool
-	Reason  string
 }
 
 // ExecuteWith executes a script with per-execution transcript settings.
-func (e *Engine) ExecuteWith(s *State, file string, script *bufio.Reader, opts ExecuteOptions) (out Execution, err error) {
+func (e *Engine) ExecuteWith(
+	s *State,
+	file string,
+	script *bufio.Reader,
+	opts ExecuteOptions,
+) (out Execution, err error) {
 	e.mu.Lock()
 	e.started = true
 	e.mu.Unlock()
@@ -452,7 +458,6 @@ func (e *Engine) conditionsActive(s *State, conds []condition) (bool, error) {
 			}
 		}
 		active, err := impl.Eval(s, suffix)
-
 		if err != nil {
 			return false, fmt.Errorf("evaluating condition %q: %w", cond.tag, err)
 		}

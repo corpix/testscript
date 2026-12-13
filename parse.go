@@ -80,17 +80,17 @@ func cloneArgs(args []Arg) []Arg {
 // arguments are expanded anew for each execution against the environment
 // current at that time.
 type stmt struct {
+	body       *Block // the block body, when the header opens one
 	file       string
-	line       int
 	text       string // the source line, as written
 	want       expectedStatus
-	conds      []condition // all must be satisfied
 	name       string      // the name of the command; must be non-empty
-	args       []Arg       // arguments following name, unexpanded
-	background bool        // command should run in background (ends with a trailing &)
 	opName     string      // operation name from a trailing &name marker; empty for anonymous
-	opensBlock bool        // the header of a block: the body follows through `end`
-	body       *Block      // the block body, when the header opens one
+	conds      []condition // all must be satisfied
+	args       []Arg       // arguments following name, unexpanded
+	line       int
+	background bool // command should run in background (ends with a trailing &)
+	opensBlock bool // the header of a block: the body follows through `end`
 }
 
 // An expectedStatus describes the expected outcome of a command.
@@ -104,8 +104,8 @@ const (
 )
 
 type condition struct {
-	want bool
 	tag  string
+	want bool
 }
 
 const argSepChars = " \t\r\n#"
@@ -315,8 +315,8 @@ const maxBlockDepth = maxInvokeDepth
 // and parsed exactly once; nested blocks recurse through parseBody, bounded
 // by maxBlockDepth.
 type blockParser struct {
-	file       string
 	script     *bufio.Reader
+	file       string
 	lineno     int
 	headerLine int // the line of the block header whose body is being read
 }

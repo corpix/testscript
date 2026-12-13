@@ -23,11 +23,15 @@ import (
 // background and collected by wait.
 func emitter(stdout, stderr string) testscript.Cmd {
 	return testscript.Command(
-		testscript.CmdUsage{Summary: "emit the given output"}, testscript.Both(func(inv *testscript.Invocation) (testscript.Task, error) {
+		testscript.CmdUsage{
+			Summary: "emit the given output",
+		},
+		testscript.Both(func(inv *testscript.Invocation) (testscript.Task, error) {
 			return func(context.Context) (string, string, error) {
 				return stdout, stderr, nil
 			}, nil
-		}))
+		}),
+	)
 }
 
 func TestCaptureStdoutAndStderr(t *testing.T) {
@@ -233,10 +237,15 @@ func TestCaptureExpansionIsData(t *testing.T) {
 	// onearg records the argument count and each argument exactly, so a
 	// spurious split or a second argument cannot hide behind a join.
 	mustRegister(t, h, "onearg", testscript.Command(
-		testscript.CmdUsage{Summary: "record its arguments", Args: "arg..."}, testscript.Handlers{Foreground: func(inv *testscript.Invocation) (testscript.Task, error) {
+		testscript.CmdUsage{
+			Summary: "record its arguments",
+			Args:    "arg...",
+		},
+		testscript.Handlers{Foreground: func(inv *testscript.Invocation) (testscript.Task, error) {
 			h.appendLog(fmt.Sprintf("%d %q", len(inv.Args), inv.Args))
 			return nil, nil
-		}}))
+		}},
+	))
 	h.run(t, "env D=RECURSED\nemit\ncapture V\nonearg $V\nonearg '$V'\n")
 
 	want := []string{
@@ -332,18 +341,26 @@ func TestCaptureBeforeCollection(t *testing.T) {
 	started := make(chan struct{})
 	release := make(chan struct{})
 	mustRegister(t, h, "held", testscript.Command(
-		testscript.CmdUsage{Summary: "emit output once released"}, testscript.Both(func(inv *testscript.Invocation) (testscript.Task, error) {
+		testscript.CmdUsage{
+			Summary: "emit output once released",
+		},
+		testscript.Both(func(inv *testscript.Invocation) (testscript.Task, error) {
 			return func(context.Context) (string, string, error) {
 				close(started)
 				<-release
 				return "late\n", "", nil
 			}, nil
-		})))
+		}),
+	))
 	// joinop blocks until the named operation has fully completed, so the
 	// capture below runs after engine-level completion, not merely after the
 	// task body returned.
 	mustRegister(t, h, "joinop", testscript.Command(
-		testscript.CmdUsage{Summary: "join the named operation", Args: "name"}, testscript.Handlers{Foreground: testscript.Inline(func(inv *testscript.Invocation) error {
+		testscript.CmdUsage{
+			Summary: "join the named operation",
+			Args:    "name",
+		},
+		testscript.Handlers{Foreground: testscript.Inline(func(inv *testscript.Invocation) error {
 			op, ok := inv.Operation(inv.Args[0])
 			if !ok {
 				return fmt.Errorf("unknown operation %q", inv.Args[0])
@@ -355,12 +372,18 @@ func TestCaptureBeforeCollection(t *testing.T) {
 			case <-ctx.Done():
 				return ctx.Err()
 			}
-		})}))
+		})},
+	))
 
 	var log bytes.Buffer
 	run := func(script string) {
 		t.Helper()
-		if err := h.engine.Execute(h.state, "testscript.txt", bufio.NewReader(strings.NewReader(script)), &log); err != nil {
+		if err := h.engine.Execute(
+			h.state,
+			"testscript.txt",
+			bufio.NewReader(strings.NewReader(script)),
+			&log,
+		); err != nil {
 			t.Fatalf("execute %q: %v", script, err)
 		}
 	}
@@ -451,8 +474,17 @@ func TestCaptureUnderCaptureOutput(t *testing.T) {
 	h := newHarness(t, context.Background(), nil, nil)
 	mustRegister(t, h, "emit", emitter("hello\n", "diag\n"))
 	mustRegister(t, h, "wrapcap", testscript.Command(
-		testscript.CmdUsage{Summary: "capture inside an output capture"}, testscript.Handlers{Foreground: func(inv *testscript.Invocation) (testscript.Task, error) {
-			res := inv.Invoke(testscript.Call{Name: "capture", Args: []testscript.Arg{testscript.Literal("INSIDE")}, CaptureOutput: true})
+		testscript.CmdUsage{
+			Summary: "capture inside an output capture",
+		},
+		testscript.Handlers{Foreground: func(inv *testscript.Invocation) (testscript.Task, error) {
+			res := inv.Invoke(
+				testscript.Call{
+					Name:          "capture",
+					Args:          []testscript.Arg{testscript.Literal("INSIDE")},
+					CaptureOutput: true,
+				},
+			)
 			if res.Err != nil {
 				return nil, res.Err
 			}
@@ -460,7 +492,8 @@ func TestCaptureUnderCaptureOutput(t *testing.T) {
 				return nil, fmt.Errorf("capture emitted output: %q, %q", res.Stdout, res.Stderr)
 			}
 			return nil, nil
-		}}))
+		}},
+	))
 	h.run(t, "emit\nwrapcap\n")
 	if v, ok := h.state.LookupEnv("INSIDE"); !ok || v != "hello" {
 		t.Errorf("INSIDE = %q, %v; want the captured stdout", v, ok)

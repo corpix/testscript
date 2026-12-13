@@ -129,11 +129,11 @@ func classify(err error) outcomeClass {
 // A CommandError describes an error resulting from attempting to execute a
 // specific command.
 type CommandError struct {
+	Err  error
 	File string
-	Line int
 	Op   string
 	Args []string
-	Err  error
+	Line int
 }
 
 func cmdError(inv *Invocation, err error) *CommandError {
@@ -224,8 +224,8 @@ func isControlStop(err error) bool {
 //
 // It may be returned in response to invalid arguments.
 type UsageError struct {
-	Name    string
 	Command Cmd
+	Name    string
 }
 
 func (e *UsageError) Error() string {

@@ -74,10 +74,14 @@ func TestBlockSuppliedAndEmpty(t *testing.T) {
 func TestBlockRunsZeroOneManyTimes(t *testing.T) {
 	h := newHarness(t, context.Background(), nil, nil)
 	mustRegister(t, h, "act", testscript.Command(
-		testscript.CmdUsage{Summary: "record one execution"}, testscript.Handlers{Foreground: func(inv *testscript.Invocation) (testscript.Task, error) {
+		testscript.CmdUsage{
+			Summary: "record one execution",
+		},
+		testscript.Handlers{Foreground: func(inv *testscript.Invocation) (testscript.Task, error) {
 			h.appendLog("act")
 			return nil, nil
-		}}))
+		}},
+	))
 	mustRegister(t, h, "zero", &blockRecorder{h: h, times: 0})
 	mustRegister(t, h, "once", &blockRecorder{h: h, times: 1})
 	mustRegister(t, h, "thrice", &blockRecorder{h: h, times: 3})
@@ -115,7 +119,11 @@ func TestBlockDirectInvocationCannotBeBackground(t *testing.T) {
 	h := newHarness(t, context.Background(), nil, nil)
 	mustRegister(t, h, "blocky", &blockRecorder{h: h, times: 1})
 	mustRegister(t, h, "bg", testscript.Command(
-		testscript.CmdUsage{Summary: "invoke the block directly in the background", Block: "<action...>"}, testscript.Handlers{Foreground: func(inv *testscript.Invocation) (testscript.Task, error) {
+		testscript.CmdUsage{
+			Summary: "invoke the block directly in the background",
+			Block:   "<action...>",
+		},
+		testscript.Handlers{Foreground: func(inv *testscript.Invocation) (testscript.Task, error) {
 			blk := inv.Block()
 			if blk == nil {
 				return nil, errors.New("want a block")
@@ -126,11 +134,16 @@ func TestBlockDirectInvocationCannotBeBackground(t *testing.T) {
 			}
 			h.appendLog("rejected")
 			return nil, nil
-		}}))
+		}},
+	))
 
 	// The same rejection when the execution is governed by a selected scope.
 	mustRegister(t, h, "bgscoped", testscript.Command(
-		testscript.CmdUsage{Summary: "invoke the block directly in the background through a scope", Block: "<action...>"}, testscript.Handlers{Foreground: func(inv *testscript.Invocation) (testscript.Task, error) {
+		testscript.CmdUsage{
+			Summary: "invoke the block directly in the background through a scope",
+			Block:   "<action...>",
+		},
+		testscript.Handlers{Foreground: func(inv *testscript.Invocation) (testscript.Task, error) {
 			return nil, inv.InScope(func(s *testscript.Scope) error {
 				res := inv.Start(testscript.Call{Scope: s, Block: inv.Block()}, "")
 				if res.Err == nil {
@@ -139,7 +152,8 @@ func TestBlockDirectInvocationCannotBeBackground(t *testing.T) {
 				h.appendLog("rejected")
 				return nil
 			})
-		}}))
+		}},
+	))
 
 	h.run(t, "bg do\nend\nbgscoped do\nend\n")
 	if want := []string{"rejected", "rejected"}; !slices.Contains(h.log, want[0]) || !slices.Contains(h.log, want[1]) {
@@ -152,18 +166,28 @@ func TestBlockDirectInvocationCannotBeBackground(t *testing.T) {
 func TestBlockDelegatesToNamedCommand(t *testing.T) {
 	h := newHarness(t, context.Background(), nil, nil)
 	mustRegister(t, h, "act", testscript.Command(
-		testscript.CmdUsage{Summary: "record one execution"}, testscript.Handlers{Foreground: func(inv *testscript.Invocation) (testscript.Task, error) {
+		testscript.CmdUsage{
+			Summary: "record one execution",
+		},
+		testscript.Handlers{Foreground: func(inv *testscript.Invocation) (testscript.Task, error) {
 			h.appendLog("act")
 			return nil, nil
-		}}))
+		}},
+	))
 	mustRegister(t, h, "forwarder", testscript.Command(
-		testscript.CmdUsage{Summary: "invoke the named command", Args: "<command> [arg...]", Block: "<action...>"}, testscript.Handlers{Foreground: func(inv *testscript.Invocation) (testscript.Task, error) {
+		testscript.CmdUsage{
+			Summary: "invoke the named command",
+			Args:    "<command> [arg...]",
+			Block:   "<action...>",
+		},
+		testscript.Handlers{Foreground: func(inv *testscript.Invocation) (testscript.Task, error) {
 			return nil, inv.Invoke(testscript.Call{
 				Name:  inv.Args[0],
 				Args:  inv.Raw[1:],
 				Block: inv.Block(),
 			}).Err
-		}}))
+		}},
+	))
 	mustRegister(t, h, "blocky", &blockRecorder{h: h, times: 1})
 
 	h.run(t, "forwarder blocky arg do\nact\nend\nforwarder blocky bare\n")
@@ -179,7 +203,11 @@ func TestBlockDelegatesToNamedCommand(t *testing.T) {
 func TestBlockRepeatedDeferredExpansion(t *testing.T) {
 	h := newHarness(t, context.Background(), nil, nil)
 	mustRegister(t, h, "increment", testscript.Command(
-		testscript.CmdUsage{Summary: "increment a counter variable", Args: "name"}, testscript.Handlers{Foreground: func(inv *testscript.Invocation) (testscript.Task, error) {
+		testscript.CmdUsage{
+			Summary: "increment a counter variable",
+			Args:    "name",
+		},
+		testscript.Handlers{Foreground: func(inv *testscript.Invocation) (testscript.Task, error) {
 			name := inv.Args[0]
 			n := 0
 			if v, ok := inv.State.LookupEnv(name); ok {
@@ -188,12 +216,18 @@ func TestBlockRepeatedDeferredExpansion(t *testing.T) {
 				}
 			}
 			return nil, inv.State.Setenv(name, fmt.Sprint(n+1))
-		}}))
+		}},
+	))
 	mustRegister(t, h, "note-counter", testscript.Command(
-		testscript.CmdUsage{Summary: "note the expanded argument", Args: "what"}, testscript.Handlers{Foreground: func(inv *testscript.Invocation) (testscript.Task, error) {
+		testscript.CmdUsage{
+			Summary: "note the expanded argument",
+			Args:    "what",
+		},
+		testscript.Handlers{Foreground: func(inv *testscript.Invocation) (testscript.Task, error) {
 			h.appendLog(inv.Args[0])
 			return nil, nil
-		}}))
+		}},
+	))
 	mustRegister(t, h, "repeat3", &blockRecorder{h: h, times: 3})
 
 	h.run(t, "repeat3 do\nincrement COUNTER\nnote-counter counter=$COUNTER\nend\n")
@@ -210,27 +244,43 @@ func TestBlockDynamicResolution(t *testing.T) {
 	h := newHarness(t, context.Background(), nil, nil)
 	for _, name := range []string{"v1", "v2"} {
 		mustRegister(t, h, name, testscript.Command(
-			testscript.CmdUsage{Summary: "record one execution of " + name}, testscript.Handlers{Foreground: func(inv *testscript.Invocation) (testscript.Task, error) {
+			testscript.CmdUsage{
+				Summary: "record one execution of " + name,
+			},
+			testscript.Handlers{Foreground: func(inv *testscript.Invocation) (testscript.Task, error) {
 				h.appendLog(name)
 				return nil, nil
-			}}))
+			}},
+		))
 	}
 	// The shadow candidates are captured directly: a scope's Lookup resolves
 	// its own bindings and its parents', not the engine registry.
 	v1 := testscript.Command(
-		testscript.CmdUsage{Summary: "record one execution of v1"}, testscript.Handlers{Foreground: func(inv *testscript.Invocation) (testscript.Task, error) {
+		testscript.CmdUsage{
+			Summary: "record one execution of v1",
+		},
+		testscript.Handlers{Foreground: func(inv *testscript.Invocation) (testscript.Task, error) {
 			h.appendLog("v1")
 			return nil, nil
-		}})
+		}},
+	)
 	v2 := testscript.Command(
-		testscript.CmdUsage{Summary: "record one execution of v2"}, testscript.Handlers{Foreground: func(inv *testscript.Invocation) (testscript.Task, error) {
+		testscript.CmdUsage{
+			Summary: "record one execution of v2",
+		},
+		testscript.Handlers{Foreground: func(inv *testscript.Invocation) (testscript.Task, error) {
 			h.appendLog("v2")
 			return nil, nil
-		}})
+		}},
+	)
 	mustRegister(t, h, "v1", v1)
 	mustRegister(t, h, "v2", v2)
 	mustRegister(t, h, "twiceShadow", testscript.Command(
-		testscript.CmdUsage{Summary: "run the block twice, shadowing act between runs", Block: "<action...>"}, testscript.Handlers{Foreground: func(inv *testscript.Invocation) (testscript.Task, error) {
+		testscript.CmdUsage{
+			Summary: "run the block twice, shadowing act between runs",
+			Block:   "<action...>",
+		},
+		testscript.Handlers{Foreground: func(inv *testscript.Invocation) (testscript.Task, error) {
 			return nil, inv.InScope(func(s *testscript.Scope) error {
 				// Each iteration runs the same body in a fresh nested scope
 				// whose act binding points at a different command.
@@ -246,7 +296,8 @@ func TestBlockDynamicResolution(t *testing.T) {
 				}
 				return nil
 			})
-		}}))
+		}},
+	))
 
 	h.run(t, "twiceShadow do\nact\nend\n")
 	want := []string{"v1", "v2"}
@@ -261,19 +312,33 @@ func TestBlockDynamicResolution(t *testing.T) {
 func TestBlockNestedContexts(t *testing.T) {
 	h := newHarness(t, context.Background(), nil, nil)
 	mustRegister(t, h, "hang", testscript.Command(
-		testscript.CmdUsage{Summary: "run until canceled"}, testscript.Both(func(inv *testscript.Invocation) (testscript.Task, error) {
+		testscript.CmdUsage{
+			Summary: "run until canceled",
+		},
+		testscript.Both(func(inv *testscript.Invocation) (testscript.Task, error) {
 			return func(ctx context.Context) (string, string, error) {
 				<-ctx.Done()
 				return "", "", ctx.Err()
 			}, nil
-		})))
+		}),
+	))
 	mustRegister(t, h, "note", testscript.Command(
-		testscript.CmdUsage{Summary: "record the argument", Args: "what"}, testscript.Handlers{Foreground: func(inv *testscript.Invocation) (testscript.Task, error) {
+		testscript.CmdUsage{
+			Summary: "record the argument",
+			Args:    "what",
+		},
+		testscript.Handlers{Foreground: func(inv *testscript.Invocation) (testscript.Task, error) {
 			h.appendLog(inv.Args[0])
 			return nil, nil
-		}}))
+		}},
+	))
 	mustRegister(t, h, "bounded", testscript.Command(
-		testscript.CmdUsage{Summary: "run the block under a deadline", Args: "duration", Block: "<action...>"}, testscript.Handlers{Foreground: func(inv *testscript.Invocation) (testscript.Task, error) {
+		testscript.CmdUsage{
+			Summary: "run the block under a deadline",
+			Args:    "duration",
+			Block:   "<action...>",
+		},
+		testscript.Handlers{Foreground: func(inv *testscript.Invocation) (testscript.Task, error) {
 			d, err := time.ParseDuration(inv.Args[0])
 			if err != nil {
 				return nil, err
@@ -286,7 +351,8 @@ func TestBlockNestedContexts(t *testing.T) {
 			})
 			h.appendLog(fmt.Sprintf("bounded %v failed=%v", inv.Args[0], res.Err != nil))
 			return nil, nil
-		}}))
+		}},
+	))
 
 	h.run(t, "bounded 200ms do\nnote before\nbounded 50ms do\nhang\nend\nnote after\nend\n")
 	want := []string{
@@ -308,14 +374,22 @@ func TestBlockBackgroundOwnership(t *testing.T) {
 	h := newOperationHarness(t)
 	mustRegister(t, h, "wait", testscript.Wait())
 	mustRegister(t, h, "worker", testscript.Command(
-		testscript.CmdUsage{Summary: "run in the background until canceled"}, testscript.Both(func(inv *testscript.Invocation) (testscript.Task, error) {
+		testscript.CmdUsage{
+			Summary: "run in the background until canceled",
+		},
+		testscript.Both(func(inv *testscript.Invocation) (testscript.Task, error) {
 			return func(ctx context.Context) (string, string, error) {
 				<-ctx.Done()
 				return "", "", ctx.Err()
 			}, nil
-		})))
+		}),
+	))
 	mustRegister(t, h, "withscope", testscript.Command(
-		testscript.CmdUsage{Summary: "run the block in a scope with a cleanup", Block: "<action...>"}, testscript.Handlers{Foreground: func(inv *testscript.Invocation) (testscript.Task, error) {
+		testscript.CmdUsage{
+			Summary: "run the block in a scope with a cleanup",
+			Block:   "<action...>",
+		},
+		testscript.Handlers{Foreground: func(inv *testscript.Invocation) (testscript.Task, error) {
 			return nil, inv.InScope(func(s *testscript.Scope) error {
 				if err := s.OnCleanup(func(context.Context) error {
 					h.appendLog("cleanup")
@@ -325,7 +399,8 @@ func TestBlockBackgroundOwnership(t *testing.T) {
 				}
 				return inv.Invoke(testscript.Call{Scope: s, Block: inv.Block()}).Err
 			})
-		}}))
+		}},
+	))
 
 	h.run(t, "withscope do\nworker &first\ncancel *first\nwait *first\nend\n")
 	// The operation's collection cause goes to the state log; the harness
@@ -342,21 +417,35 @@ func TestBlockBackgroundOwnership(t *testing.T) {
 func TestBlockCaptureAndControl(t *testing.T) {
 	h := newHarness(t, context.Background(), nil, nil)
 	mustRegister(t, h, "emitter", testscript.Command(
-		testscript.CmdUsage{Summary: "emit output"}, testscript.Both(func(inv *testscript.Invocation) (testscript.Task, error) {
+		testscript.CmdUsage{
+			Summary: "emit output",
+		},
+		testscript.Both(func(inv *testscript.Invocation) (testscript.Task, error) {
 			return func(context.Context) (string, string, error) {
 				return "emitted\n", "", nil
 			}, nil
-		})))
+		}),
+	))
 	mustRegister(t, h, "capture", testscript.Command(
-		testscript.CmdUsage{Summary: "capture the block's output", Block: "<action...>"}, testscript.Handlers{Foreground: func(inv *testscript.Invocation) (testscript.Task, error) {
+		testscript.CmdUsage{
+			Summary: "capture the block's output",
+			Block:   "<action...>",
+		},
+		testscript.Handlers{Foreground: func(inv *testscript.Invocation) (testscript.Task, error) {
 			res := inv.Invoke(testscript.Call{Block: inv.Block(), CaptureOutput: true})
 			h.appendLog("captured:" + res.Stdout)
 			return nil, res.Err
-		}}))
+		}},
+	))
 	mustRegister(t, h, "stoppy", testscript.Command(
-		testscript.CmdUsage{Summary: "run the block and propagate its outcome", Block: "<action...>"}, testscript.Handlers{Foreground: func(inv *testscript.Invocation) (testscript.Task, error) {
+		testscript.CmdUsage{
+			Summary: "run the block and propagate its outcome",
+			Block:   "<action...>",
+		},
+		testscript.Handlers{Foreground: func(inv *testscript.Invocation) (testscript.Task, error) {
 			return nil, inv.InvokeBlock().Err
-		}}))
+		}},
+	))
 
 	out := h.run(t, "capture do\nemitter\nend\nstoppy do\nstop\nnote unreachable\nend\nnote unreachable\n")
 	if want := "captured:emitted\n"; !slices.Contains(h.log, want) {
@@ -382,24 +471,38 @@ func TestBlockCaptureAndControl(t *testing.T) {
 func TestCaptureParityAcrossEntryPoints(t *testing.T) {
 	h := newHarness(t, context.Background(), nil, nil)
 	mustRegister(t, h, "emitter", testscript.Command(
-		testscript.CmdUsage{Summary: "emit output"}, testscript.Both(func(inv *testscript.Invocation) (testscript.Task, error) {
+		testscript.CmdUsage{
+			Summary: "emit output",
+		},
+		testscript.Both(func(inv *testscript.Invocation) (testscript.Task, error) {
 			return func(context.Context) (string, string, error) {
 				return "emitted\n", "", nil
 			}, nil
-		})))
+		}),
+	))
 	var invRes, scopeRes testscript.Result
 	mustRegister(t, h, "captureviainvoke", testscript.Command(
-		testscript.CmdUsage{Summary: "capture the block through Invocation.Invoke", Block: "<action...>"}, testscript.Handlers{Foreground: func(inv *testscript.Invocation) (testscript.Task, error) {
+		testscript.CmdUsage{
+			Summary: "capture the block through Invocation.Invoke",
+			Block:   "<action...>",
+		},
+		testscript.Handlers{Foreground: func(inv *testscript.Invocation) (testscript.Task, error) {
 			invRes = inv.Invoke(testscript.Call{Block: inv.Block(), CaptureOutput: true})
 			return nil, invRes.Err
-		}}))
+		}},
+	))
 	mustRegister(t, h, "captureviasscope", testscript.Command(
-		testscript.CmdUsage{Summary: "capture the block through a selected scope", Block: "<action...>"}, testscript.Handlers{Foreground: func(inv *testscript.Invocation) (testscript.Task, error) {
+		testscript.CmdUsage{
+			Summary: "capture the block through a selected scope",
+			Block:   "<action...>",
+		},
+		testscript.Handlers{Foreground: func(inv *testscript.Invocation) (testscript.Task, error) {
 			return nil, inv.InScope(func(s *testscript.Scope) error {
 				scopeRes = inv.Invoke(testscript.Call{Scope: s, Block: inv.Block(), CaptureOutput: true})
 				return scopeRes.Err
 			})
-		}}))
+		}},
+	))
 
 	out := h.run(t, "captureviainvoke do\nemitter\nend\n"+
 		"captureviasscope do\nemitter\nemitter &bg\nend\n")
@@ -446,18 +549,27 @@ func TestCaptureParityAcrossEntryPoints(t *testing.T) {
 func TestConcurrentBlockExecutions(t *testing.T) {
 	e := testscript.NewEngine()
 	mustRegisterShared(t, e, "act", testscript.Command(
-		testscript.CmdUsage{Summary: "succeed"}, testscript.Handlers{Foreground: func(inv *testscript.Invocation) (testscript.Task, error) {
+		testscript.CmdUsage{
+			Summary: "succeed",
+		},
+		testscript.Handlers{Foreground: func(inv *testscript.Invocation) (testscript.Task, error) {
 			return nil, nil
-		}}))
+		}},
+	))
 	mustRegisterShared(t, e, "thrice", testscript.Command(
-		testscript.CmdUsage{Summary: "execute the block three times", Block: "<action...>"}, testscript.Handlers{Foreground: func(inv *testscript.Invocation) (testscript.Task, error) {
+		testscript.CmdUsage{
+			Summary: "execute the block three times",
+			Block:   "<action...>",
+		},
+		testscript.Handlers{Foreground: func(inv *testscript.Invocation) (testscript.Task, error) {
 			for range 3 {
 				if err := inv.InvokeBlock().Err; err != nil {
 					return nil, err
 				}
 			}
 			return nil, nil
-		}}))
+		}},
+	))
 
 	const runs = 4
 	var wg sync.WaitGroup
@@ -469,7 +581,12 @@ func TestConcurrentBlockExecutions(t *testing.T) {
 				return
 			}
 			scriptText := "thrice do\nact\nend\n"
-			if err := e.Execute(s, "testscript.txt", bufio.NewReader(strings.NewReader(scriptText)), io.Discard); err != nil {
+			if err := e.Execute(
+				s,
+				"testscript.txt",
+				bufio.NewReader(strings.NewReader(scriptText)),
+				io.Discard,
+			); err != nil {
 				t.Error(err)
 			}
 			if err := s.CloseAndWait(io.Discard); err != nil {

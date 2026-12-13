@@ -65,6 +65,30 @@
         "url": "https://git.tatikoma.dev/omnixiah/dns/archive/omnixiah.tar.gz"
       }
     },
+    "esp": {
+      "inputs": {
+        "flake-utils": "flake-utils_3",
+        "nixpkgs": [
+          "overlay",
+          "omnixiah",
+          "nixpkgs"
+        ]
+      },
+      "locked": {
+        "lastModified": 1772536960,
+        "narHash": "sha256-1eZqAldB1SK5z/yMfK9Jyi+iXM3rexA/rjsFOLGNwCM=",
+        "ref": "omnixiah",
+        "rev": "46f562174d7e8cc8464f5bacd0d7ccd09b55d529",
+        "revCount": 175,
+        "type": "git",
+        "url": "https://git.tatikoma.dev/omnixiah/esp.git"
+      },
+      "original": {
+        "ref": "omnixiah",
+        "type": "git",
+        "url": "https://git.tatikoma.dev/omnixiah/esp.git"
+      }
+    },
     "flake-compat": {
       "flake": false,
       "locked": {
@@ -172,6 +196,42 @@
       "original": {
         "type": "tarball",
         "url": "https://git.tatikoma.dev/omnixiah/flake-utils/archive/omnixiah.tar.gz"
+      }
+    },
+    "flake-utils_3": {
+      "inputs": {
+        "systems": "systems_2"
+      },
+      "locked": {
+        "lastModified": 1726560853,
+        "narHash": "sha256-X6rJYSESBVr3hBoH0WbKE5KvhPU5bloyZ2L4K60/fPQ=",
+        "owner": "numtide",
+        "repo": "flake-utils",
+        "rev": "c1dfcf08411b08f6b8615f7d8971a2bfa81d5e8a",
+        "type": "github"
+      },
+      "original": {
+        "owner": "numtide",
+        "repo": "flake-utils",
+        "type": "github"
+      }
+    },
+    "flake-utils_4": {
+      "inputs": {
+        "systems": "systems_3"
+      },
+      "locked": {
+        "lastModified": 1731533236,
+        "narHash": "sha256-l0KFg5HjrsfsO/JpG+r7fRrqm12kzFHyUHqHCVpMMbI=",
+        "owner": "numtide",
+        "repo": "flake-utils",
+        "rev": "11707dc2f618dd54ca8739b309ec4fc024de578b",
+        "type": "github"
+      },
+      "original": {
+        "owner": "numtide",
+        "repo": "flake-utils",
+        "type": "github"
       }
     },
     "git-hooks-nix": {
@@ -362,9 +422,52 @@
         "url": "https://git.tatikoma.dev/omnixiah/omnixiah/archive/master.tar.gz"
       }
     },
+    "overlay": {
+      "inputs": {
+        "esp": "esp",
+        "omnixiah": [
+          "omnixiah"
+        ],
+        "pascal-language-server": "pascal-language-server",
+        "treefmt-nix": "treefmt-nix_2"
+      },
+      "locked": {
+        "lastModified": 1796617576,
+        "narHash": "sha256-WxjWxtdw0dNJra/CrVHUTNSlX92UFugiDWrMdF6G2tQ=",
+        "rev": "e31e317ed5030b0c0f27c3dbe1c3a493f8b5c26a",
+        "type": "tarball",
+        "url": "https://git.tatikoma.dev/api/v1/repos/infra/overlay/archive/e31e317ed5030b0c0f27c3dbe1c3a493f8b5c26a.tar.gz"
+      },
+      "original": {
+        "type": "tarball",
+        "url": "https://git.tatikoma.dev/infra/overlay/archive/master.tar.gz"
+      }
+    },
+    "pascal-language-server": {
+      "inputs": {
+        "flake-utils": "flake-utils_4",
+        "nixpkgs": [
+          "overlay",
+          "omnixiah",
+          "nixpkgs"
+        ]
+      },
+      "locked": {
+        "lastModified": 1782488967,
+        "narHash": "sha256-x1agcLU0rz7JnQRL3nyqYKJi4LBEBjns5/GUvj/tPeU=",
+        "rev": "3f6e61e7a92e1959b9c3fa9ad029ef42467b5342",
+        "type": "tarball",
+        "url": "https://git.tatikoma.dev/api/v1/repos/corpix/pascal-language-server/archive/3f6e61e7a92e1959b9c3fa9ad029ef42467b5342.tar.gz"
+      },
+      "original": {
+        "type": "tarball",
+        "url": "https://git.tatikoma.dev/corpix/pascal-language-server/archive/corpix.tar.gz"
+      }
+    },
     "root": {
       "inputs": {
-        "omnixiah": "omnixiah"
+        "omnixiah": "omnixiah",
+        "overlay": "overlay"
       }
     },
     "sops": {
@@ -415,6 +518,36 @@
         "url": "https://git.tatikoma.dev/omnixiah/systems/archive/omnixiah.tar.gz"
       }
     },
+    "systems_2": {
+      "locked": {
+        "lastModified": 1681028828,
+        "narHash": "sha256-Vy1rq5AaRuLzOxct8nz4T6wlgyUR7zLU309k9mBC768=",
+        "owner": "nix-systems",
+        "repo": "default",
+        "rev": "da67096a3b9bf56a91d16901293e51ba5b49a27e",
+        "type": "github"
+      },
+      "original": {
+        "owner": "nix-systems",
+        "repo": "default",
+        "type": "github"
+      }
+    },
+    "systems_3": {
+      "locked": {
+        "lastModified": 1681028828,
+        "narHash": "sha256-Vy1rq5AaRuLzOxct8nz4T6wlgyUR7zLU309k9mBC768=",
+        "owner": "nix-systems",
+        "repo": "default",
+        "rev": "da67096a3b9bf56a91d16901293e51ba5b49a27e",
+        "type": "github"
+      },
+      "original": {
+        "owner": "nix-systems",
+        "repo": "default",
+        "type": "github"
+      }
+    },
     "treefmt-nix": {
       "inputs": {
         "nixpkgs": [
@@ -432,6 +565,28 @@
       "original": {
         "type": "tarball",
         "url": "https://git.tatikoma.dev/omnixiah/treefmt/archive/omnixiah.tar.gz"
+      }
+    },
+    "treefmt-nix_2": {
+      "inputs": {
+        "nixpkgs": [
+          "overlay",
+          "omnixiah",
+          "nixpkgs"
+        ]
+      },
+      "locked": {
+        "lastModified": 1791885023,
+        "narHash": "sha256-C3alQ2MEt0zVrUSho5NUDo3jmhbff72++bfwoqT9Omo=",
+        "owner": "numtide",
+        "repo": "treefmt-nix",
+        "rev": "0d6d739a833ba9a9c93034862e4a7b061a062a1c",
+        "type": "github"
+      },
+      "original": {
+        "owner": "numtide",
+        "repo": "treefmt-nix",
+        "type": "github"
       }
     },
     "xlibre": {

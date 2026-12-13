@@ -15,9 +15,10 @@ import (
 	"testing"
 	"time"
 
+	"golang.org/x/tools/txtar"
+
 	"git.tatikoma.dev/corpix/testscript"
 	"git.tatikoma.dev/corpix/testscript/internal/errtree"
-	"golang.org/x/tools/txtar"
 )
 
 // NewEngine returns an Engine configured with the [DefaultCmds] and
@@ -240,7 +241,7 @@ func initScriptDirs(t testing.TB, s *testscript.State) {
 
 	work := s.Getwd()
 	must(s.Setenv("WORK", work))
-	must(os.MkdirAll(filepath.Join(work, "tmp"), 0777))
+	must(os.MkdirAll(filepath.Join(work, "tmp"), 0o777))
 	tempEnvName := "TMPDIR"
 	if runtime.GOOS == "windows" {
 		tempEnvName = "TMP"

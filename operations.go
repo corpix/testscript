@@ -59,34 +59,26 @@ func validOperationName(name string) bool {
 //
 // An Operation must be used on the goroutine that is executing the script.
 type Operation struct {
-	name  string
-	inv   *Invocation // the statement that reserved the operation
-	scope *Scope      // the owning scope
-
-	// mu guards the lifecycle state and outcome: the engine goroutine
-	// drives transitions, while scope-lineage watchers and waiters observe
-	// them from other goroutines.
-	mu    sync.Mutex
-	state opState
+	startedAt time.Time
 
 	// ctx and cancel exist once the operation is started: the context is
 	// derived from the initiating invocation — its values and effective
 	// deadline — cut from its cancellation.
-	ctx    context.Context
-	cancel func(error)
+	ctx context.Context
 
 	err error
 
+	// value is the resource the initiating command published for consumers:
+	// set synchronously during initiation, cleared when the operation ends.
+	// Guarded by mu.
+	value      any
+	cleanupErr error
+	inv        *Invocation // the statement that reserved the operation
+	scope      *Scope      // the owning scope
+
+	cancel func(error)
+
 	done chan struct{} // closed when the operation completes
-
-	// completed by the operation goroutine when the task returns
-	stdout, stderr string
-	startedAt      time.Time
-	elapsed        time.Duration
-
-	// collected marks that the operation's result has been consumed and its
-	// name released.
-	collected bool
 
 	// successor records the operation that replaced this one after its
 	// reservation was discarded: a delegated forward reserving fresh under
@@ -95,35 +87,48 @@ type Operation struct {
 	// satisfied intent from a stranded reservation. Guarded by mu.
 	successor *Operation
 
-	// discarded marks that the lineage watcher discarded this reservation:
-	// its outcome and completion channel are settled, and the statement's
-	// release on the engine goroutine still owes the registry entry and the
-	// lineage watch. Guarded by mu.
-	discarded bool
-
 	// stopWatch stops the scope-lineage watcher once the operation is
 	// complete.
 	stopWatch func() bool
+
+	name string
+
+	// completed by the operation goroutine when the task returns
+	stdout, stderr string
 
 	// want is the expectation the outcome is evaluated under: the one that
 	// accompanied the background intent, fixed by the statement that
 	// reserved the operation.
 	want expectedStatus
 
-	// value is the resource the initiating command published for consumers:
-	// set synchronously during initiation, cleared when the operation ends.
-	// Guarded by mu.
-	value     any
-	published bool
-
 	// cleanups are the functions the producing handler registered to run
 	// when the operation ends; cleanupsRun marks them as run — exactly
 	// once. cleanupErr holds the failure of a cleanup that returned an
 	// error or panicked: it surfaces when the operation's outcome is
 	// evaluated, and no expectation absorbs it. Guarded by mu.
-	cleanups    []func(context.Context) error
+	cleanups []func(context.Context) error
+	state    opState
+
+	elapsed time.Duration
+
+	// mu guards the lifecycle state and outcome: the engine goroutine
+	// drives transitions, while scope-lineage watchers and waiters observe
+	// them from other goroutines.
+	mu sync.Mutex
+
+	// collected marks that the operation's result has been consumed and its
+	// name released.
+	collected bool
+
+	// discarded marks that the lineage watcher discarded this reservation:
+	// its outcome and completion channel are settled, and the statement's
+	// release on the engine goroutine still owes the registry entry and the
+	// lineage watch. Guarded by mu.
+	discarded bool
+
+	published bool
+
 	cleanupsRun bool
-	cleanupErr  error
 }
 
 // The operation lifecycle: a background statement reserves the operation —
@@ -502,7 +507,9 @@ func (op *Operation) start(task Task) error {
 		defer func() {
 			if r := recover(); r != nil {
 				op.mu.Lock()
-				op.stdout, op.stderr, op.err = "", "", internal(fmt.Errorf("operation panicked: %v\n%s", r, debug.Stack()))
+				op.stdout, op.stderr, op.err = "", "", internal(
+					fmt.Errorf("operation panicked: %v\n%s", r, debug.Stack()),
+				)
 				op.mu.Unlock()
 			} else if !returned {
 				op.err = internal(errors.New("operation exited without returning"))

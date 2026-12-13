@@ -34,7 +34,10 @@ func DefaultCmds() map[string]Cmd {
 		"cp":      Cp(),
 		"echo":    Echo(),
 		"env":     Env(),
-		"exec":    Exec(func(cmd *exec.Cmd) error { return cmd.Process.Signal(os.Interrupt) }, 100*time.Millisecond), // arbitrary grace period
+		"exec": Exec(
+			func(cmd *exec.Cmd) error { return cmd.Process.Signal(os.Interrupt) },
+			100*time.Millisecond,
+		), // arbitrary grace period
 		"exists":  Exists(),
 		"grep":    Grep(),
 		"help":    Help(),
@@ -63,8 +66,8 @@ func Command(usage CmdUsage, handlers Handlers) Cmd {
 
 // A funcCmd implements Cmd using a function value.
 type funcCmd struct {
-	usage    CmdUsage
 	handlers Handlers
+	usage    CmdUsage
 }
 
 func (c *funcCmd) Handlers() Handlers { return c.handlers }
@@ -353,18 +356,18 @@ func Cp() Cmd {
 				case "stdout":
 					src = arg
 					data = []byte(s.Stdout())
-					mode = 0666
+					mode = 0o666
 				case "stderr":
 					src = arg
 					data = []byte(s.Stderr())
-					mode = 0666
+					mode = 0o666
 				default:
 					src = s.Path(arg)
 					info, err := os.Stat(src)
 					if err != nil {
 						return nil, OperationFailed(err)
 					}
-					mode = info.Mode() & 0777
+					mode = info.Mode() & 0o777
 					data, err = os.ReadFile(src)
 					if err != nil {
 						return nil, OperationFailed(err)
@@ -496,10 +499,10 @@ func Exec(cancel func(*exec.Cmd) error, waitDelay time.Duration) Cmd {
 // subprocess describes one program execution: the resolved name and path,
 // the argument list, and the cancellation policy.
 type subprocess struct {
+	cancel    func(*exec.Cmd) error
 	name      string
 	path      string
 	args      []string
-	cancel    func(*exec.Cmd) error
 	waitDelay time.Duration
 }
 
@@ -575,10 +578,10 @@ func Exists() Cmd {
 				if err != nil {
 					return nil, Assertion(err)
 				}
-				if readonly && info.Mode()&0222 != 0 {
+				if readonly && info.Mode()&0o222 != 0 {
 					return nil, Assertion(fmt.Errorf("%s exists but is writable", file))
 				}
-				if exec && runtime.GOOS != "windows" && info.Mode()&0111 == 0 {
+				if exec && runtime.GOOS != "windows" && info.Mode()&0o111 == 0 {
 					return nil, Assertion(fmt.Errorf("%s exists but is not executable", file))
 				}
 			}
@@ -770,7 +773,7 @@ func Mkdir() Cmd {
 				return nil, ErrUsage
 			}
 			for _, arg := range args {
-				if err := os.MkdirAll(s.Path(arg), 0777); err != nil {
+				if err := os.MkdirAll(s.Path(arg), 0o777); err != nil {
 					return nil, OperationFailed(err)
 				}
 			}
@@ -870,7 +873,7 @@ func Replace() Cmd {
 			}
 			replaced := r.Replace(string(data))
 
-			return nil, OperationFailed(os.WriteFile(file, []byte(replaced), 0666))
+			return nil, OperationFailed(os.WriteFile(file, []byte(replaced), 0o666))
 		}})
 }
 
@@ -911,7 +914,7 @@ func removeAll(dir string) error {
 		// chmod not only directories, but also things that we couldn't even stat
 		// due to permission errors: they may also be unreadable directories.
 		if err != nil || info.IsDir() {
-			os.Chmod(path, 0777)
+			os.Chmod(path, 0o777)
 		}
 		return nil
 	})

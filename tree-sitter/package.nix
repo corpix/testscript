@@ -3,7 +3,6 @@
 # grammar regeneration are not required at build time.
 {
   lib,
-  stdenv,
   tree-sitter,
 }:
 

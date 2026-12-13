@@ -93,8 +93,8 @@ func BoolCondition(summary string, v bool) Cond {
 }
 
 type boolCond struct {
-	v     bool
 	usage CondUsage
+	v     bool
 }
 
 func (b *boolCond) Usage() *CondUsage { return &b.usage }
@@ -116,11 +116,11 @@ func OnceCondition(summary string, eval func() (bool, error)) Cond {
 }
 
 type onceCond struct {
-	once  sync.Once
-	v     bool
 	err   error
 	eval  func() (bool, error)
 	usage CondUsage
+	once  sync.Once
+	v     bool
 }
 
 func (l *onceCond) Usage() *CondUsage { return &l.usage }

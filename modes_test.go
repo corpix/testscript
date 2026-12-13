@@ -27,23 +27,33 @@ func TestCrossStateScopeRejected(t *testing.T) {
 	other := newHarness(t, context.Background(), nil, nil)
 	var foreign *testscript.Scope
 	mustRegister(t, other, "keep", testscript.Command(
-		testscript.CmdUsage{Summary: "retain the scope"}, testscript.Handlers{Foreground: func(inv *testscript.Invocation) (testscript.Task, error) {
+		testscript.CmdUsage{
+			Summary: "retain the scope",
+		},
+		testscript.Handlers{Foreground: func(inv *testscript.Invocation) (testscript.Task, error) {
 			return nil, inv.InScope(func(s *testscript.Scope) error {
 				foreign = s
 				return nil
 			})
-		}}))
+		}},
+	))
 	other.run(t, "keep\n")
 
 	mustRegister(t, h, "usurp", testscript.Command(
-		testscript.CmdUsage{Summary: "execute under a foreign scope"}, testscript.Handlers{Foreground: func(inv *testscript.Invocation) (testscript.Task, error) {
-			res := inv.Invoke(testscript.Call{Scope: foreign, Name: "note", Args: []testscript.Arg{testscript.Literal("hi")}})
+		testscript.CmdUsage{
+			Summary: "execute under a foreign scope",
+		},
+		testscript.Handlers{Foreground: func(inv *testscript.Invocation) (testscript.Task, error) {
+			res := inv.Invoke(
+				testscript.Call{Scope: foreign, Name: "note", Args: []testscript.Arg{testscript.Literal("hi")}},
+			)
 			if res.Err == nil {
 				return nil, errors.New("want the foreign scope rejected")
 			}
 			h.appendLog("rejected: " + res.Err.Error())
 			return nil, nil
-		}}))
+		}},
+	))
 
 	h.run(t, "usurp\n")
 	if len(h.log) != 1 || !strings.Contains(h.log[0], "scope belongs to a different execution state") {
@@ -60,17 +70,26 @@ func TestProgrammaticStartTargetsDelegationOnlyCommand(t *testing.T) {
 	h := newOperationHarness(t)
 	mustRegister(t, h, "wait", testscript.Wait())
 	mustRegister(t, h, "wrap", testscript.Command(
-		testscript.CmdUsage{Summary: "hand the execution to the named command", Args: "<command> [arg...]"}, testscript.Both(func(inv *testscript.Invocation) (testscript.Task, error) {
+		testscript.CmdUsage{
+			Summary: "hand the execution to the named command",
+			Args:    "<command> [arg...]",
+		},
+		testscript.Both(func(inv *testscript.Invocation) (testscript.Task, error) {
 			return nil, inv.Forward(testscript.Call{Name: inv.Args[0], Args: inv.Raw[1:]}).Err
-		})))
+		}),
+	))
 
 	mustRegister(t, h, "launcher", testscript.Command(
-		testscript.CmdUsage{Summary: "start a wrap-wrapped worker in the background"}, testscript.Handlers{Foreground: func(inv *testscript.Invocation) (testscript.Task, error) {
+		testscript.CmdUsage{
+			Summary: "start a wrap-wrapped worker in the background",
+		},
+		testscript.Handlers{Foreground: func(inv *testscript.Invocation) (testscript.Task, error) {
 			return nil, inv.Start(testscript.Call{
 				Name: "wrap",
 				Args: []testscript.Arg{testscript.Literal("worker")},
 			}, "bgw").Err
-		}}))
+		}},
+	))
 
 	h.run(t, "launcher\nprobe bgw\ncancel *bgw\nwait *bgw\nprobe bgw\n")
 	want := []string{"start bgw", "running bgw", "cause canceled by request", "unknown bgw"}
@@ -88,9 +107,13 @@ func TestScriptAndProgrammaticInitiationAgree(t *testing.T) {
 		h := newOperationHarness(t)
 		mustRegister(t, h, "wait", testscript.Wait())
 		mustRegister(t, h, "spawner", testscript.Command(
-			testscript.CmdUsage{Summary: "start a named worker programmatically"}, testscript.Handlers{Foreground: func(inv *testscript.Invocation) (testscript.Task, error) {
+			testscript.CmdUsage{
+				Summary: "start a named worker programmatically",
+			},
+			testscript.Handlers{Foreground: func(inv *testscript.Invocation) (testscript.Task, error) {
 				return nil, inv.Start(testscript.Call{Name: "worker"}, "shared").Err
-			}}))
+			}},
+		))
 		return h
 	}
 
@@ -117,13 +140,22 @@ func TestScriptAndProgrammaticInitiationAgree(t *testing.T) {
 func TestForegroundForwardEvaluatesExpectationOnce(t *testing.T) {
 	h := newHarness(t, context.Background(), nil, nil)
 	mustRegister(t, h, "failer", testscript.Command(
-		testscript.CmdUsage{Summary: "fail with a classified operation failure"}, testscript.Handlers{Foreground: func(inv *testscript.Invocation) (testscript.Task, error) {
+		testscript.CmdUsage{
+			Summary: "fail with a classified operation failure",
+		},
+		testscript.Handlers{Foreground: func(inv *testscript.Invocation) (testscript.Task, error) {
 			return nil, testscript.OperationFailed(errors.New("forwarded boom"))
-		}}))
+		}},
+	))
 	mustRegister(t, h, "fwd", testscript.Command(
-		testscript.CmdUsage{Summary: "delegate to the named command", Args: "<command>"}, testscript.Both(func(inv *testscript.Invocation) (testscript.Task, error) {
+		testscript.CmdUsage{
+			Summary: "delegate to the named command",
+			Args:    "<command>",
+		},
+		testscript.Both(func(inv *testscript.Invocation) (testscript.Task, error) {
 			return nil, inv.Forward(testscript.Call{Name: inv.Args[0]}).Err
-		})))
+		}),
+	))
 
 	// The negated statement tolerates the classified failure once, and the
 	// script continues.
@@ -150,17 +182,25 @@ func TestPreparationDuringPendingReservation(t *testing.T) {
 	h := newOperationHarness(t)
 	mustRegister(t, h, "wait", testscript.Wait())
 	mustRegister(t, h, "prepare", testscript.Command(
-		testscript.CmdUsage{Summary: "record the preparation"}, testscript.Handlers{Foreground: func(inv *testscript.Invocation) (testscript.Task, error) {
+		testscript.CmdUsage{
+			Summary: "record the preparation",
+		},
+		testscript.Handlers{Foreground: func(inv *testscript.Invocation) (testscript.Task, error) {
 			h.appendLog("prepared")
 			return nil, nil
-		}}))
+		}},
+	))
 	mustRegister(t, h, "connect", testscript.Command(
-		testscript.CmdUsage{Summary: "prepare, then delegate"}, testscript.Both(func(inv *testscript.Invocation) (testscript.Task, error) {
+		testscript.CmdUsage{
+			Summary: "prepare, then delegate",
+		},
+		testscript.Both(func(inv *testscript.Invocation) (testscript.Task, error) {
 			if err := inv.Invoke(testscript.Call{Name: "prepare"}).Err; err != nil {
 				return nil, err
 			}
 			return nil, inv.Forward(testscript.Call{Name: "worker"}).Err
-		})))
+		}),
+	))
 
 	h.run(t, "connect &conn\nprobe conn\ncancel *conn\nwait *conn\nprobe conn\n")
 	want := []string{"prepared", "start conn", "running conn", "cause canceled by request", "unknown conn"}
@@ -178,17 +218,24 @@ func TestPreparationDuringPendingReservation(t *testing.T) {
 func TestForwardIntoAnotherScope(t *testing.T) {
 	h := newOperationHarness(t)
 	mustRegister(t, h, "shortlived", testscript.Command(
-		testscript.CmdUsage{Summary: "open a scope and delegate through it"}, testscript.Both(func(inv *testscript.Invocation) (testscript.Task, error) {
+		testscript.CmdUsage{
+			Summary: "open a scope and delegate through it",
+		},
+		testscript.Both(func(inv *testscript.Invocation) (testscript.Task, error) {
 			err := inv.InScope(func(s *testscript.Scope) error {
 				// The target is bound only in the selected scope: if the
 				// forward resolved anywhere else, it would fail as unknown.
 				if err := s.Bind("scopedworker", testscript.Command(
-					testscript.CmdUsage{Summary: "run in the selected scope"}, testscript.Both(func(inv *testscript.Invocation) (testscript.Task, error) {
+					testscript.CmdUsage{
+						Summary: "run in the selected scope",
+					},
+					testscript.Both(func(inv *testscript.Invocation) (testscript.Task, error) {
 						return func(ctx context.Context) (string, string, error) {
 							<-ctx.Done()
 							return "", "", ctx.Err()
 						}, nil
-					}))); err != nil {
+					}),
+				)); err != nil {
 					return err
 				}
 				return inv.Forward(testscript.Call{Scope: s, Name: "scopedworker"}).Err
@@ -209,7 +256,8 @@ func TestForwardIntoAnotherScope(t *testing.T) {
 			}
 			h.appendLog("survived scope")
 			return nil, nil
-		})))
+		}),
+	))
 
 	h.run(t, "shortlived &op\nprobe op\n")
 	want := []string{"survived scope", "running op"}
@@ -234,11 +282,15 @@ func TestForwardIntoAnotherScope(t *testing.T) {
 func TestStartIntoSelectedScopeIsOwnedByIt(t *testing.T) {
 	h := newOperationHarness(t)
 	mustRegister(t, h, "spawnscoped", testscript.Command(
-		testscript.CmdUsage{Summary: "start an operation owned by a fresh scope"}, testscript.Handlers{Foreground: func(inv *testscript.Invocation) (testscript.Task, error) {
+		testscript.CmdUsage{
+			Summary: "start an operation owned by a fresh scope",
+		},
+		testscript.Handlers{Foreground: func(inv *testscript.Invocation) (testscript.Task, error) {
 			return nil, inv.InScope(func(s *testscript.Scope) error {
 				return inv.Start(testscript.Call{Scope: s, Name: "worker"}, "owned").Err
 			})
-		}}))
+		}},
+	))
 
 	err := h.runErr(t, "spawnscoped\n")
 	if !strings.Contains(err.Error(), `"owned"`) || !strings.Contains(err.Error(), "scope is closing") {
@@ -260,7 +312,11 @@ func TestScopeSelectionInheritsContext(t *testing.T) {
 		h := newHarness(t, context.Background(), nil, nil)
 		var selected *testscript.Scope
 		mustRegister(t, h, "opener", testscript.Command(
-			testscript.CmdUsage{Summary: "derive the scope's opening context and open the scope", Block: "<action...>"}, testscript.Handlers{Foreground: func(inv *testscript.Invocation) (testscript.Task, error) {
+			testscript.CmdUsage{
+				Summary: "derive the scope's opening context and open the scope",
+				Block:   "<action...>",
+			},
+			testscript.Handlers{Foreground: func(inv *testscript.Invocation) (testscript.Task, error) {
 				return nil, inv.Invoke(testscript.Call{
 					Name:  "scopedsetup",
 					Block: inv.Block(),
@@ -268,36 +324,54 @@ func TestScopeSelectionInheritsContext(t *testing.T) {
 						return context.WithValue(p, scopeKey{}, "scope"), func() {}
 					},
 				}).Err
-			}}))
+			}},
+		))
 		mustRegister(t, h, "scopedsetup", testscript.Command(
-			testscript.CmdUsage{Summary: "open the scope, bind the probe into it, run the body", Block: "<action...>"}, testscript.Handlers{Foreground: func(inv *testscript.Invocation) (testscript.Task, error) {
+			testscript.CmdUsage{
+				Summary: "open the scope, bind the probe into it, run the body",
+				Block:   "<action...>",
+			},
+			testscript.Handlers{Foreground: func(inv *testscript.Invocation) (testscript.Task, error) {
 				return nil, inv.InScope(func(s *testscript.Scope) error {
 					selected = s
 					if err := s.Bind("probe", testscript.Command(
-						testscript.CmdUsage{Summary: "report the invocation context"}, testscript.Handlers{Foreground: func(inv *testscript.Invocation) (testscript.Task, error) {
+						testscript.CmdUsage{
+							Summary: "report the invocation context",
+						},
+						testscript.Handlers{Foreground: func(inv *testscript.Invocation) (testscript.Task, error) {
 							h.appendLog("ctx=" + strconv.Quote(fmt.Sprint(inv.Context().Value(scopeKey{}))))
 							return nil, nil
-						}})); err != nil {
+						}},
+					)); err != nil {
 						return err
 					}
 					// The body runs outside the selected scope: the
 					// forwarder is the execution that crosses into it.
 					return inv.Invoke(testscript.Call{Block: inv.Block()}).Err
 				})
-			}}))
+			}},
+		))
 		mustRegister(t, h, "dispatcher", testscript.Command(
-			testscript.CmdUsage{Summary: "derive the invocation context, then run the forwarder"}, testscript.Handlers{Foreground: func(inv *testscript.Invocation) (testscript.Task, error) {
+			testscript.CmdUsage{
+				Summary: "derive the invocation context, then run the forwarder",
+			},
+			testscript.Handlers{Foreground: func(inv *testscript.Invocation) (testscript.Task, error) {
 				return nil, inv.Invoke(testscript.Call{
 					Name: "forwarder",
 					Derive: func(p context.Context) (context.Context, context.CancelFunc) {
 						return context.WithValue(p, scopeKey{}, intermediateValue), func() {}
 					},
 				}).Err
-			}}))
+			}},
+		))
 		mustRegister(t, h, "forwarder", testscript.Command(
-			testscript.CmdUsage{Summary: "dispatch into the scope without a derivation"}, testscript.Both(func(inv *testscript.Invocation) (testscript.Task, error) {
+			testscript.CmdUsage{
+				Summary: "dispatch into the scope without a derivation",
+			},
+			testscript.Both(func(inv *testscript.Invocation) (testscript.Task, error) {
 				return nil, inv.Forward(testscript.Call{Scope: selected, Name: "probe"}).Err
-			})))
+			}),
+		))
 
 		// The observed value is the dispatching invocation's derivation.
 		return h, "ctx=" + strconv.Quote(intermediateValue)
@@ -326,7 +400,10 @@ func TestScopeSelectionInheritsContext(t *testing.T) {
 func TestInvokeBlockWithoutBlock(t *testing.T) {
 	h := newHarness(t, context.Background(), nil, nil)
 	mustRegister(t, h, "blockless", testscript.Command(
-		testscript.CmdUsage{Summary: "try to execute a block it does not have"}, testscript.Handlers{Foreground: func(inv *testscript.Invocation) (testscript.Task, error) {
+		testscript.CmdUsage{
+			Summary: "try to execute a block it does not have",
+		},
+		testscript.Handlers{Foreground: func(inv *testscript.Invocation) (testscript.Task, error) {
 			res := inv.InvokeBlock()
 			if res.Err == nil {
 				return nil, errors.New("want the missing block rejected")
@@ -336,9 +413,13 @@ func TestInvokeBlockWithoutBlock(t *testing.T) {
 			}
 			h.appendLog("rejected: " + res.Err.Error())
 			return nil, nil
-		}}))
+		}},
+	))
 	mustRegister(t, h, "scopedless", testscript.Command(
-		testscript.CmdUsage{Summary: "try to execute a scoped block it does not have"}, testscript.Handlers{Foreground: func(inv *testscript.Invocation) (testscript.Task, error) {
+		testscript.CmdUsage{
+			Summary: "try to execute a scoped block it does not have",
+		},
+		testscript.Handlers{Foreground: func(inv *testscript.Invocation) (testscript.Task, error) {
 			res := inv.InvokeScopedBlock(func(*testscript.Scope) error { return nil })
 			if res.Err == nil {
 				return nil, errors.New("want the missing block rejected")
@@ -348,7 +429,8 @@ func TestInvokeBlockWithoutBlock(t *testing.T) {
 			}
 			h.appendLog("rejected: " + res.Err.Error())
 			return nil, nil
-		}}))
+		}},
+	))
 
 	h.run(t, "blockless\nscopedless\n")
 	if len(h.log) != 2 {
@@ -371,12 +453,20 @@ func TestInvokeScopedBlockSetupFailure(t *testing.T) {
 	newH := func(t *testing.T, cleanupErr error) *harness {
 		h := newHarness(t, context.Background(), nil, nil)
 		mustRegister(t, h, "inside", testscript.Command(
-			testscript.CmdUsage{Summary: "record a body execution"}, testscript.Handlers{Foreground: func(inv *testscript.Invocation) (testscript.Task, error) {
+			testscript.CmdUsage{
+				Summary: "record a body execution",
+			},
+			testscript.Handlers{Foreground: func(inv *testscript.Invocation) (testscript.Task, error) {
 				h.appendLog("body ran")
 				return nil, nil
-			}}))
+			}},
+		))
 		mustRegister(t, h, "withsetup", testscript.Command(
-			testscript.CmdUsage{Summary: "acquire, then run the block", Block: "<action...>"}, testscript.Handlers{Foreground: func(inv *testscript.Invocation) (testscript.Task, error) {
+			testscript.CmdUsage{
+				Summary: "acquire, then run the block",
+				Block:   "<action...>",
+			},
+			testscript.Handlers{Foreground: func(inv *testscript.Invocation) (testscript.Task, error) {
 				return nil, inv.InvokeScopedBlock(func(s *testscript.Scope) error {
 					if err := s.OnCleanup(func(context.Context) error {
 						h.appendLog("cleanup")
@@ -386,7 +476,8 @@ func TestInvokeScopedBlockSetupFailure(t *testing.T) {
 					}
 					return testscript.OperationFailed(errors.New("setup boom"))
 				}).Err
-			}}))
+			}},
+		))
 		return h
 	}
 

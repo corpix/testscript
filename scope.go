@@ -30,13 +30,7 @@ import (
 // Like every other access to the state, a Scope must be used on the goroutine
 // that is executing the script.
 type Scope struct {
-	engine *Engine
-	state  *State
-	parent *Scope
-	ctx    context.Context
-
-	cmds   map[string]Cmd
-	values map[any]any
+	ctx context.Context
 
 	// lineage carries the scope's cancellation ancestry: derived from the
 	// parent scope's lineage — the root's from the state's base context —
@@ -46,31 +40,39 @@ type Scope struct {
 	// running operations independently of the disposal walk, while the
 	// opening invocation's disposal does not. The lineage is unrelated to
 	// the opening invocation's context: operations deliberately outlive it.
-	lineage       context.Context
+	lineage context.Context
+	engine  *Engine
+	state   *State
+	parent  *Scope
+
+	cmds   map[string]Cmd
+	values map[any]any
+
 	cancelLineage context.CancelFunc
 
+	byName map[string]*Operation
+
 	cleanups []func(context.Context) error
+
+	// operations started in this scope, in start order; named operations are
+	// also registered in byName until they are collected
+	ops []*Operation
+
+	// closingChildren are child scopes whose disposal failed and that stay
+	// registered for the retry; each detaches itself when its disposal
+	// completes.
+	closingChildren []*Scope
 
 	// cleanupsRun marks that the registered cleanups have run: a failed
 	// disposal does not run them, and later teardown attempts do not
 	// repeat them.
 	cleanupsRun bool
 
-	// operations started in this scope, in start order; named operations are
-	// also registered in byName until they are collected
-	ops    []*Operation
-	byName map[string]*Operation
-
 	// closing marks that disposal has begun: new work is rejected. A scope
 	// whose operations did not stop in time stays closing until they
 	// terminate and disposal is retried.
 	closing  bool
 	disposed bool
-
-	// closingChildren are child scopes whose disposal failed and that stay
-	// registered for the retry; each detaches itself when its disposal
-	// completes.
-	closingChildren []*Scope
 }
 
 // finalize attempts to close the scope: it cancels and joins the operations
@@ -145,8 +147,17 @@ func (s *Scope) finalize(deadline time.Time) error {
 		// operations may still be using the resources they would release —
 		// and the disposal is retried once they terminate. The outcomes
 		// already joined are reported alongside.
-		return joinErr(opErr, internal(fmt.Errorf("operation(s) %s did not stop within the shutdown bound (exceeded by %s); %d cleanup(s) were not run",
-			strings.Join(stuck, ", "), time.Since(deadline), len(s.cleanups))))
+		return joinErr(
+			opErr,
+			internal(
+				fmt.Errorf(
+					"operation(s) %s did not stop within the shutdown bound (exceeded by %s); %d cleanup(s) were not run",
+					strings.Join(stuck, ", "),
+					time.Since(deadline),
+					len(s.cleanups),
+				),
+			),
+		)
 	}
 
 	// Every child in this list has begun its own disposal — scopes whose

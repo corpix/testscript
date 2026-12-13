@@ -64,7 +64,15 @@ func (r *scriptResult) Text() string {
 // runScript does not close the State: tests that start background commands
 // must call CloseAndWait themselves. An optional final ExecuteOptions runs
 // the script through ExecuteWith with that log as its transcript writer.
-func runScript(t *testing.T, ctx context.Context, e *Engine, env []string, files map[string]string, script string, opts ...ExecuteOptions) *scriptResult {
+func runScript(
+	t *testing.T,
+	ctx context.Context,
+	e *Engine,
+	env []string,
+	files map[string]string,
+	script string,
+	opts ...ExecuteOptions,
+) *scriptResult {
 	t.Helper()
 	if env == nil {
 		env = []string{"PATH=" + os.Getenv("PATH")}
@@ -72,10 +80,10 @@ func runScript(t *testing.T, ctx context.Context, e *Engine, env []string, files
 	dir := t.TempDir()
 	for name, data := range files {
 		path := filepath.Join(dir, name)
-		if err := os.MkdirAll(filepath.Dir(path), 0777); err != nil {
+		if err := os.MkdirAll(filepath.Dir(path), 0o777); err != nil {
 			t.Fatal(err)
 		}
-		if err := os.WriteFile(path, []byte(data), 0666); err != nil {
+		if err := os.WriteFile(path, []byte(data), 0o666); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -420,9 +428,12 @@ func TestToleratedCancellationAttribution(t *testing.T) {
 // afterwards, without leaking the rejected command into the registry.
 func TestRegistryFreezesAtFirstExecution(t *testing.T) {
 	e := NewEngine()
-	if err := e.Register("note", Command(CmdUsage{Summary: "note"}, Handlers{Foreground: func(inv *Invocation) (Task, error) {
-		return nil, nil
-	}})); err != nil {
+	if err := e.Register(
+		"note",
+		Command(CmdUsage{Summary: "note"}, Handlers{Foreground: func(inv *Invocation) (Task, error) {
+			return nil, nil
+		}}),
+	); err != nil {
 		t.Fatal(err)
 	}
 
@@ -431,9 +442,12 @@ func TestRegistryFreezesAtFirstExecution(t *testing.T) {
 		t.Fatal(res.Err)
 	}
 
-	err := e.Register("late", Command(CmdUsage{Summary: "late"}, Handlers{Foreground: func(inv *Invocation) (Task, error) {
-		return nil, nil
-	}}))
+	err := e.Register(
+		"late",
+		Command(CmdUsage{Summary: "late"}, Handlers{Foreground: func(inv *Invocation) (Task, error) {
+			return nil, nil
+		}}),
+	)
 	if err == nil {
 		t.Fatal("Register after Execute succeeded; want a freeze error")
 	}
@@ -466,9 +480,12 @@ func TestRegistrySurvivesConcurrentExecution(t *testing.T) {
 		wg.Add(2)
 		go func(i int) {
 			defer wg.Done()
-			_ = e.Register(fmt.Sprintf("cmd%d", i), Command(CmdUsage{Summary: "x"}, Handlers{Foreground: func(inv *Invocation) (Task, error) {
-				return nil, nil
-			}}))
+			_ = e.Register(
+				fmt.Sprintf("cmd%d", i),
+				Command(CmdUsage{Summary: "x"}, Handlers{Foreground: func(inv *Invocation) (Task, error) {
+					return nil, nil
+				}}),
+			)
 		}(i)
 		go func(s *State) {
 			defer wg.Done()
@@ -497,16 +514,22 @@ func TestRootScopeSpansTheState(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	_ = e.Register("probe", Command(CmdUsage{Summary: "probe"}, Handlers{Foreground: func(inv *Invocation) (Task, error) {
-		topLevel = inv.scope
-		return nil, nil
-	}}))
-	_ = e.Register("inscope", Command(CmdUsage{Summary: "open a scope"}, Handlers{Foreground: func(inv *Invocation) (Task, error) {
-		return nil, inv.InScope(func(sc *Scope) error {
-			child = sc
-			return nil
-		})
-	}}))
+	_ = e.Register(
+		"probe",
+		Command(CmdUsage{Summary: "probe"}, Handlers{Foreground: func(inv *Invocation) (Task, error) {
+			topLevel = inv.scope
+			return nil, nil
+		}}),
+	)
+	_ = e.Register(
+		"inscope",
+		Command(CmdUsage{Summary: "open a scope"}, Handlers{Foreground: func(inv *Invocation) (Task, error) {
+			return nil, inv.InScope(func(sc *Scope) error {
+				child = sc
+				return nil
+			})
+		}}),
+	)
 
 	script := "probe\ninscope\n"
 	if err := e.Execute(s, "testscript.txt", bufio.NewReader(strings.NewReader(script)), io.Discard); err != nil {
@@ -539,14 +562,18 @@ func TestRootScopeSpansTheState(t *testing.T) {
 func TestDerivedContextCannotDetachFromParent(t *testing.T) {
 	e := testEngine()
 	_ = e.Register("supervise", Command(
-		CmdUsage{Summary: "invoke cancelsleep under a derived context"}, Handlers{Foreground: func(inv *Invocation) (Task, error) {
+		CmdUsage{
+			Summary: "invoke cancelsleep under a derived context",
+		},
+		Handlers{Foreground: func(inv *Invocation) (Task, error) {
 			return nil, inv.Invoke(Call{
 				Name: "cancelsleep",
 				Derive: func(parent context.Context) (context.Context, context.CancelFunc) {
 					return context.WithCancel(parent)
 				},
 			}).Err
-		}}))
+		}},
+	))
 
 	res := runScript(t, context.Background(), e, nil, nil, "supervise\n")
 	want := "testscript.txt:1: supervise: testscript.txt:1: cancelsleep: context canceled"
@@ -560,14 +587,18 @@ func TestDerivedContextCannotDetachFromParent(t *testing.T) {
 func TestDeriveMustReturnCancel(t *testing.T) {
 	e := testEngine()
 	_ = e.Register("supervise", Command(
-		CmdUsage{Summary: "derive without a cancel function"}, Handlers{Foreground: func(inv *Invocation) (Task, error) {
+		CmdUsage{
+			Summary: "derive without a cancel function",
+		},
+		Handlers{Foreground: func(inv *Invocation) (Task, error) {
 			return nil, inv.Invoke(Call{
 				Name: "cancelsleep",
 				Derive: func(parent context.Context) (context.Context, context.CancelFunc) {
 					return context.WithoutCancel(parent), nil
 				},
 			}).Err
-		}}))
+		}},
+	))
 
 	res := runScript(t, context.Background(), e, nil, nil, "supervise\n")
 	if !strings.Contains(res.Text(), "Derive must return a context and a cancel function") {
@@ -580,14 +611,18 @@ func TestDeriveMustReturnCancel(t *testing.T) {
 // cancellation tests deterministic: there is no timer racing the dispatcher.
 func cancelsleep() Cmd {
 	return Command(
-		CmdUsage{Summary: "cancel the script context, then block until cancelled"}, Both(func(inv *Invocation) (Task, error) {
+		CmdUsage{
+			Summary: "cancel the script context, then block until cancelled",
+		},
+		Both(func(inv *Invocation) (Task, error) {
 			inv.State.cancel()
 			ctx := inv.Context()
 			return func(context.Context) (string, string, error) {
 				<-ctx.Done()
 				return "", "", ctx.Err()
 			}, nil
-		}))
+		}),
+	)
 }
 
 // hang returns an async command that blocks until the state's context is done
@@ -761,7 +796,10 @@ func TestCloseAndWaitReapsPendingBackgroundCommands(t *testing.T) {
 	if closeErr == nil || closeErr.Error() != want {
 		t.Fatalf("CloseAndWait: %v; want %q", closeErr, want)
 	}
-	if want := "[background <anonymous> completed] fail (ELAPSED)\n[context canceled]\n"; testElapsed.ReplaceAllString(closeLog.String(), "(ELAPSED)") != want {
+	if want := "[background <anonymous> completed] fail (ELAPSED)\n[context canceled]\n"; testElapsed.ReplaceAllString(
+		closeLog.String(),
+		"(ELAPSED)",
+	) != want {
 		t.Errorf("close log = %q; want %q", closeLog.String(), want)
 	}
 	if !strings.Contains(res.Transcript, "> sleep 60s &") {
@@ -778,7 +816,14 @@ stdout -count=1 $PAT
 grep -q $PAT data.txt
 `
 	files := map[string]string{"data.txt": "abc\na.c\n"}
-	res := runScript(t, context.Background(), testEngine(), []string{"PATH=" + os.Getenv("PATH"), "PAT=a.c"}, files, script)
+	res := runScript(
+		t,
+		context.Background(),
+		testEngine(),
+		[]string{"PATH=" + os.Getenv("PATH"), "PAT=a.c"},
+		files,
+		script,
+	)
 	if res.Err != nil {
 		t.Fatalf("execute: %v", res.Err)
 	}

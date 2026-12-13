@@ -19,16 +19,12 @@ import (
 // Task returned from the same execution has returned; they must not modify
 // the slices.
 type Invocation struct {
+	// ctx is the context governing this invocation: the state's base
+	// context, or a context derived from it for this invocation.
+	ctx context.Context
+
 	// State is the state of the script in which the command runs.
 	State *State
-
-	// Args holds the command's arguments, with variables expanded.
-	Args []string
-
-	// Raw holds the command's arguments as written, unexpanded. Handlers that
-	// forward arguments to other commands pass Raw values on, so that the
-	// receiving command's own expansion rules apply.
-	Raw []Arg
 
 	// engine is the engine whose command registry resolved the statement.
 	engine *Engine
@@ -38,19 +34,9 @@ type Invocation struct {
 	// may not.
 	stmt *stmt
 
-	// ctx is the context governing this invocation: the state's base
-	// context, or a context derived from it for this invocation.
-	ctx context.Context
-
 	// scope is the scope the invocation runs in, or nil when it resolves
 	// directly against the engine-level registry.
 	scope *Scope
-
-	// Background reports that the statement this invocation executes asked
-	// for background execution, and OperationName holds the operation name
-	// its trailing &name marker carried, if any.
-	Background    bool
-	OperationName string
 
 	// block is the block supplied to the command, or nil.
 	block *Block
@@ -63,7 +49,21 @@ type Invocation struct {
 	// the statement carries a & marker and a nested call has been made. A
 	// Forward from this statement continues it; foreground statements hold
 	// none and start independent operations through Start.
-	operation *Operation
+	operation     *Operation
+	OperationName string
+
+	// Args holds the command's arguments, with variables expanded.
+	Args []string
+
+	// Raw holds the command's arguments as written, unexpanded. Handlers that
+	// forward arguments to other commands pass Raw values on, so that the
+	// receiving command's own expansion rules apply.
+	Raw []Arg
+
+	// Background reports that the statement this invocation executes asked
+	// for background execution, and OperationName holds the operation name
+	// its trailing &name marker carried, if any.
+	Background bool
 }
 
 // Block returns the block supplied to the command, or nil when the command
@@ -177,12 +177,6 @@ const maxInvokeDepth = 100
 // line. Pass forwarded [Invocation.Raw] fragments to preserve quoting, and
 // [Literal] for arguments computed programmatically, which are never expanded.
 type Call struct {
-	// Name is the name the command is registered under.
-	Name string
-
-	// Args are the command's arguments, unexpanded.
-	Args []Arg
-
 	// Scope, when non-nil, selects the execution boundary: command
 	// resolution walks that scope and its parents ahead of the engine-level
 	// registry, and background work started under the call is owned by that
@@ -212,6 +206,12 @@ type Call struct {
 	// deadlines; that is the author's contract to keep.
 	Derive func(parent context.Context) (context.Context, context.CancelFunc)
 
+	// Name is the name the command is registered under.
+	Name string
+
+	// Args are the command's arguments, unexpanded.
+	Args []Arg
+
 	// CaptureOutput opens a capture for the nested execution: the command's
 	// stdout and stderr — and the output of every nested invocation it starts
 	// — are returned in the [Result] for the caller to route, and are kept
@@ -224,16 +224,16 @@ type Call struct {
 // A Result reports the outcome of a nested invocation started with
 // [Invocation.Invoke], [Invocation.Start], or [Invocation.Forward].
 type Result struct {
+	// Err is the classified outcome: nil on success, otherwise the error as a
+	// script statement would have produced it, framed with the nested
+	// statement's location.
+	Err error
+
 	// Stdout and Stderr hold the nested command's output as its task
 	// reported it. They are populated for every invocation; with
 	// [Call.CaptureOutput] they are the only copy.
 	Stdout string
 	Stderr string
-
-	// Err is the classified outcome: nil on success, otherwise the error as a
-	// script statement would have produced it, framed with the nested
-	// statement's location.
-	Err error
 
 	skipped bool
 }
@@ -722,7 +722,12 @@ func (inv *Invocation) waitOperations(names []string) error {
 				continue
 			}
 			if op.pending() {
-				evalErrs = joinErr(evalErrs, internal(fmt.Errorf("wait for operation %s: it has not been started", strconv.Quote(op.displayName()))))
+				evalErrs = joinErr(
+					evalErrs,
+					internal(
+						fmt.Errorf("wait for operation %s: it has not been started", strconv.Quote(op.displayName())),
+					),
+				)
 				continue
 			}
 			join(op)

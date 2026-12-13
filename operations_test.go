@@ -118,7 +118,12 @@ func TestNamedOperationsWaitAndCancel(t *testing.T) {
 func TestOperationNameCollision(t *testing.T) {
 	h := newOperationHarness(t)
 	var log bytes.Buffer
-	err := h.engine.Execute(h.state, "testscript.txt", bufio.NewReader(strings.NewReader("worker &first\nworker &first\n")), &log)
+	err := h.engine.Execute(
+		h.state,
+		"testscript.txt",
+		bufio.NewReader(strings.NewReader("worker &first\nworker &first\n")),
+		&log,
+	)
 	if err == nil || !strings.Contains(err.Error(), "already used by an unfinished operation") {
 		t.Fatalf("execute error = %v; want a name collision", err)
 	}
@@ -153,11 +158,15 @@ func TestWaitUnknownOperation(t *testing.T) {
 func TestOperationOutputCollectedByWait(t *testing.T) {
 	h := newOperationHarness(t)
 	mustRegister(t, h, "emitter", testscript.Command(
-		testscript.CmdUsage{Summary: "emit output in the background"}, testscript.Both(func(inv *testscript.Invocation) (testscript.Task, error) {
+		testscript.CmdUsage{
+			Summary: "emit output in the background",
+		},
+		testscript.Both(func(inv *testscript.Invocation) (testscript.Task, error) {
 			return func(context.Context) (string, string, error) {
 				return "emitted\n", "", nil
 			}, nil
-		})))
+		}),
+	))
 	h.run(t, "emitter &first\nwait *first\n")
 
 	if want := "emitted\n"; h.state.Stdout() != want {
@@ -168,7 +177,11 @@ func TestOperationOutputCollectedByWait(t *testing.T) {
 func TestModifierComposesWithBackground(t *testing.T) {
 	h := newOperationHarness(t)
 	mustRegister(t, h, "modifier", testscript.Command(
-		testscript.CmdUsage{Summary: "invoke the named command", Args: "<ignored> <command> [arg...]"}, testscript.Both(func(inv *testscript.Invocation) (testscript.Task, error) {
+		testscript.CmdUsage{
+			Summary: "invoke the named command",
+			Args:    "<ignored> <command> [arg...]",
+		},
+		testscript.Both(func(inv *testscript.Invocation) (testscript.Task, error) {
 			if len(inv.Args) < 2 {
 				return nil, testscript.ErrUsage
 			}
@@ -176,7 +189,8 @@ func TestModifierComposesWithBackground(t *testing.T) {
 				Name: inv.Args[1],
 				Args: inv.Raw[2:],
 			}).Err
-		})))
+		}),
+	))
 
 	h.run(t, "modifier x worker &first\ncancel *first\nwait *first\nprobe first\n")
 
@@ -193,12 +207,16 @@ func TestOperationSurvivesInitiatingInvocation(t *testing.T) {
 	h := newOperationHarness(t)
 	release := make(chan struct{})
 	mustRegister(t, h, "held", testscript.Command(
-		testscript.CmdUsage{Summary: "hold until released"}, testscript.Both(func(inv *testscript.Invocation) (testscript.Task, error) {
+		testscript.CmdUsage{
+			Summary: "hold until released",
+		},
+		testscript.Both(func(inv *testscript.Invocation) (testscript.Task, error) {
 			return func(context.Context) (string, string, error) {
 				<-release
 				return "", "", nil
 			}, nil
-		})))
+		}),
+	))
 
 	h.run(t, "held &first\nprobe first\n")
 	if want := []string{"running first"}; strings.Join(h.log, "|") != strings.Join(want, "|") {
@@ -217,11 +235,15 @@ func TestOperationSurvivesInitiatingInvocation(t *testing.T) {
 func TestScopeOwnedOperation(t *testing.T) {
 	h := newOperationHarness(t)
 	mustRegister(t, h, "scopedworker", testscript.Command(
-		testscript.CmdUsage{Summary: "start a worker owned by the scope"}, testscript.Handlers{Foreground: func(inv *testscript.Invocation) (testscript.Task, error) {
+		testscript.CmdUsage{
+			Summary: "start a worker owned by the scope",
+		},
+		testscript.Handlers{Foreground: func(inv *testscript.Invocation) (testscript.Task, error) {
 			return nil, inv.InScope(func(s *testscript.Scope) error {
 				return inv.Start(testscript.Call{Scope: s, Name: "worker"}, "w").Err
 			})
-		}}))
+		}},
+	))
 
 	err := h.runErr(t, "scopedworker\n")
 	if !strings.Contains(err.Error(), `"w"`) || !strings.Contains(err.Error(), "scope is closing") {
@@ -236,11 +258,15 @@ func TestScopeOwnedOperation(t *testing.T) {
 func TestBackgroundDelegationThroughScopeContinues(t *testing.T) {
 	h := newOperationHarness(t)
 	mustRegister(t, h, "wrapS", testscript.Command(
-		testscript.CmdUsage{Summary: "dispatch a background worker through an internal scope"}, testscript.Both(func(inv *testscript.Invocation) (testscript.Task, error) {
+		testscript.CmdUsage{
+			Summary: "dispatch a background worker through an internal scope",
+		},
+		testscript.Both(func(inv *testscript.Invocation) (testscript.Task, error) {
 			return nil, inv.InScope(func(s *testscript.Scope) error {
 				return inv.Forward(testscript.Call{Scope: s, Name: "worker"}).Err
 			})
-		})))
+		}),
+	))
 
 	h.run(t, "wrapS &w\nprobe w\n")
 	if want := []string{"start w", "running w"}; strings.Join(h.log, "|") != strings.Join(want, "|") {
@@ -253,11 +279,15 @@ func TestBackgroundDelegationThroughScopeContinues(t *testing.T) {
 		t.Fatalf("close = %v; want the operation reported", err)
 	}
 }
+
 func TestDelegationAccounting(t *testing.T) {
 	h := newOperationHarness(t)
 
 	mustRegister(t, h, "fallback", testscript.Command(
-		testscript.CmdUsage{Summary: "delegate, then fall back to its own worker"}, testscript.Both(func(inv *testscript.Invocation) (testscript.Task, error) {
+		testscript.CmdUsage{
+			Summary: "delegate, then fall back to its own worker",
+		},
+		testscript.Both(func(inv *testscript.Invocation) (testscript.Task, error) {
 			if err := inv.Forward(testscript.Call{Name: "nosuch"}).Err; err == nil {
 				return nil, errors.New("want the nested call to fail")
 			}
@@ -265,19 +295,28 @@ func TestDelegationAccounting(t *testing.T) {
 				h.appendLog("fallback ran")
 				return "", "", nil
 			}, nil
-		})))
+		}),
+	))
 	mustRegister(t, h, "swallow", testscript.Command(
-		testscript.CmdUsage{Summary: "delegate and hide the nested failure"}, testscript.Both(func(inv *testscript.Invocation) (testscript.Task, error) {
+		testscript.CmdUsage{
+			Summary: "delegate and hide the nested failure",
+		},
+		testscript.Both(func(inv *testscript.Invocation) (testscript.Task, error) {
 			_ = inv.Forward(testscript.Call{Name: "nosuch"}).Err
 			return nil, nil
-		})))
+		}),
+	))
 	mustRegister(t, h, "twice", testscript.Command(
-		testscript.CmdUsage{Summary: "forward the background intent twice"}, testscript.Both(func(inv *testscript.Invocation) (testscript.Task, error) {
+		testscript.CmdUsage{
+			Summary: "forward the background intent twice",
+		},
+		testscript.Both(func(inv *testscript.Invocation) (testscript.Task, error) {
 			if err := inv.Forward(testscript.Call{Name: "worker"}).Err; err != nil {
 				return nil, err
 			}
 			return nil, inv.Forward(testscript.Call{Name: "worker"}).Err
-		})))
+		}),
+	))
 
 	h.run(t, "fallback &fb\nwait *fb\n")
 	if want := "fallback ran"; strings.Join(h.log, "|") != want {
@@ -311,7 +350,10 @@ func TestDelegationAccounting(t *testing.T) {
 func TestBackgroundDelegationThroughScopeCollectsInside(t *testing.T) {
 	h := newOperationHarness(t)
 	mustRegister(t, h, "wrapcollect", testscript.Command(
-		testscript.CmdUsage{Summary: "delegate through an internal scope and collect"}, testscript.Both(func(inv *testscript.Invocation) (testscript.Task, error) {
+		testscript.CmdUsage{
+			Summary: "delegate through an internal scope and collect",
+		},
+		testscript.Both(func(inv *testscript.Invocation) (testscript.Task, error) {
 			return nil, inv.InScope(func(s *testscript.Scope) error {
 				if err := inv.Forward(testscript.Call{Scope: s, Name: "worker"}).Err; err != nil {
 					return err
@@ -326,7 +368,8 @@ func TestBackgroundDelegationThroughScopeCollectsInside(t *testing.T) {
 				op.Collect(context.Background())
 				return nil
 			})
-		})))
+		}),
+	))
 
 	h.run(t, "wrapcollect &w\n")
 	if want := "start w|cause canceled by request"; strings.Join(h.log, "|") != want {
@@ -363,31 +406,43 @@ func TestTeardownStuckChildDefersParentDisposal(t *testing.T) {
 		return append([]string(nil), order...)
 	}
 	mustRegister(t, h, "stuck", testscript.Command(
-		testscript.CmdUsage{Summary: "ignore cancellation until released"}, testscript.Both(func(inv *testscript.Invocation) (testscript.Task, error) {
+		testscript.CmdUsage{
+			Summary: "ignore cancellation until released",
+		},
+		testscript.Both(func(inv *testscript.Invocation) (testscript.Task, error) {
 			return func(context.Context) (string, string, error) {
 				<-release
 				record("terminated")
 				return "", "", nil
 			}, nil
-		})))
+		}),
+	))
 	mustRegister(t, h, "inner", testscript.Command(
-		testscript.CmdUsage{Summary: "open a scope holding the stuck operation"}, testscript.Handlers{Foreground: func(inv *testscript.Invocation) (testscript.Task, error) {
+		testscript.CmdUsage{
+			Summary: "open a scope holding the stuck operation",
+		},
+		testscript.Handlers{Foreground: func(inv *testscript.Invocation) (testscript.Task, error) {
 			return nil, inv.InScope(func(g *testscript.Scope) error {
 				if err := g.OnCleanup(func(context.Context) error { record("cleanup G"); return nil }); err != nil {
 					return err
 				}
 				return inv.Start(testscript.Call{Scope: g, Name: "stuck"}, "").Err
 			})
-		}}))
+		}},
+	))
 	mustRegister(t, h, "outer", testscript.Command(
-		testscript.CmdUsage{Summary: "open a scope around the inner one"}, testscript.Handlers{Foreground: func(inv *testscript.Invocation) (testscript.Task, error) {
+		testscript.CmdUsage{
+			Summary: "open a scope around the inner one",
+		},
+		testscript.Handlers{Foreground: func(inv *testscript.Invocation) (testscript.Task, error) {
 			return nil, inv.InScope(func(s *testscript.Scope) error {
 				if err := s.OnCleanup(func(context.Context) error { record("cleanup C"); return nil }); err != nil {
 					return err
 				}
 				return inv.Invoke(testscript.Call{Scope: s, Name: "inner"}).Err
 			})
-		}}))
+		}},
+	))
 
 	var log bytes.Buffer
 	err := h.engine.Execute(h.state, "testscript.txt", bufio.NewReader(strings.NewReader("outer\n")), &log)
@@ -422,28 +477,43 @@ func TestStuckJoinKeepsSiblingsAndOutcomes(t *testing.T) {
 	release := make(chan struct{})
 	stopped := make(chan struct{})
 	mustRegister(t, h, "stuck", testscript.Command(
-		testscript.CmdUsage{Summary: "ignore cancellation until released"}, testscript.Both(func(inv *testscript.Invocation) (testscript.Task, error) {
+		testscript.CmdUsage{
+			Summary: "ignore cancellation until released",
+		},
+		testscript.Both(func(inv *testscript.Invocation) (testscript.Task, error) {
 			return func(context.Context) (string, string, error) {
 				<-release
 				return "", "", nil
 			}, nil
-		})))
+		}),
+	))
 	mustRegister(t, h, "quitter", testscript.Command(
-		testscript.CmdUsage{Summary: "stop when canceled"}, testscript.Both(func(inv *testscript.Invocation) (testscript.Task, error) {
+		testscript.CmdUsage{
+			Summary: "stop when canceled",
+		},
+		testscript.Both(func(inv *testscript.Invocation) (testscript.Task, error) {
 			return func(ctx context.Context) (string, string, error) {
 				<-ctx.Done()
 				close(stopped)
 				return "", "", ctx.Err()
 			}, nil
-		})))
+		}),
+	))
 	mustRegister(t, h, "failer", testscript.Command(
-		testscript.CmdUsage{Summary: "fail immediately"}, testscript.Both(func(inv *testscript.Invocation) (testscript.Task, error) {
+		testscript.CmdUsage{
+			Summary: "fail immediately",
+		},
+		testscript.Both(func(inv *testscript.Invocation) (testscript.Task, error) {
 			return func(context.Context) (string, string, error) {
 				return "", "", errors.New("boom")
 			}, nil
-		})))
+		}),
+	))
 	mustRegister(t, h, "trio", testscript.Command(
-		testscript.CmdUsage{Summary: "start a stuck, a cooperative, and a failing operation"}, testscript.Handlers{Foreground: func(inv *testscript.Invocation) (testscript.Task, error) {
+		testscript.CmdUsage{
+			Summary: "start a stuck, a cooperative, and a failing operation",
+		},
+		testscript.Handlers{Foreground: func(inv *testscript.Invocation) (testscript.Task, error) {
 			return nil, inv.InScope(func(s *testscript.Scope) error {
 				for _, c := range []struct{ cmd, op string }{
 					{"stuck", "a"},
@@ -456,7 +526,8 @@ func TestStuckJoinKeepsSiblingsAndOutcomes(t *testing.T) {
 				}
 				return nil
 			})
-		}}))
+		}},
+	))
 
 	var log bytes.Buffer
 	err := h.engine.Execute(h.state, "testscript.txt", bufio.NewReader(strings.NewReader("trio\n")), &log)
@@ -489,14 +560,21 @@ func TestStuckJoinKeepsSiblingsAndOutcomes(t *testing.T) {
 func TestForegroundLaunchesMultipleBackgroundOperations(t *testing.T) {
 	h := newOperationHarness(t)
 	mustRegister(t, h, "pair", testscript.Command(
-		testscript.CmdUsage{Summary: "start two workers directly"}, testscript.Handlers{Foreground: func(inv *testscript.Invocation) (testscript.Task, error) {
+		testscript.CmdUsage{
+			Summary: "start two workers directly",
+		},
+		testscript.Handlers{Foreground: func(inv *testscript.Invocation) (testscript.Task, error) {
 			if err := inv.Start(testscript.Call{Name: "worker"}, "first").Err; err != nil {
 				return nil, err
 			}
 			return nil, inv.Start(testscript.Call{Name: "worker"}, "second").Err
-		}}))
+		}},
+	))
 	mustRegister(t, h, "scopedpair", testscript.Command(
-		testscript.CmdUsage{Summary: "start two workers through one handler-opened scope"}, testscript.Handlers{Foreground: func(inv *testscript.Invocation) (testscript.Task, error) {
+		testscript.CmdUsage{
+			Summary: "start two workers through one handler-opened scope",
+		},
+		testscript.Handlers{Foreground: func(inv *testscript.Invocation) (testscript.Task, error) {
 			return nil, inv.InScope(func(s *testscript.Scope) error {
 				for _, name := range []string{"s1", "s2"} {
 					if err := inv.Start(testscript.Call{Scope: s, Name: "worker"}, name).Err; err != nil {
@@ -505,16 +583,21 @@ func TestForegroundLaunchesMultipleBackgroundOperations(t *testing.T) {
 				}
 				return nil
 			})
-		}}))
+		}},
+	))
 	mustRegister(t, h, "retryforwards", testscript.Command(
-		testscript.CmdUsage{Summary: "forward until a nested call registers"}, testscript.Both(func(inv *testscript.Invocation) (testscript.Task, error) {
+		testscript.CmdUsage{
+			Summary: "forward until a nested call registers",
+		},
+		testscript.Both(func(inv *testscript.Invocation) (testscript.Task, error) {
 			if err := inv.Forward(testscript.Call{Name: "nosuch"}).Err; err == nil {
 				return nil, errors.New("want the first forward to fail")
 			}
 			// The retry keeps the statement's operation name: the forward
 			// continues the reservation.
 			return nil, inv.Forward(testscript.Call{Name: "worker"}).Err
-		})))
+		}),
+	))
 
 	h.run(t, "pair\ncancel *first\nwait *first\ncancel *second\nwait *second\n"+
 		"retryforwards &retry\ncancel *retry\nwait *retry\n")
@@ -553,7 +636,11 @@ func TestBackgroundExpectationFollowsTheIntent(t *testing.T) {
 	newH := func(t *testing.T) *harness {
 		h := newOperationHarness(t)
 		mustRegister(t, h, "modifier", testscript.Command(
-			testscript.CmdUsage{Summary: "invoke the named command", Args: "<ignored> <command> [arg...]"}, testscript.Both(func(inv *testscript.Invocation) (testscript.Task, error) {
+			testscript.CmdUsage{
+				Summary: "invoke the named command",
+				Args:    "<ignored> <command> [arg...]",
+			},
+			testscript.Both(func(inv *testscript.Invocation) (testscript.Task, error) {
 				if len(inv.Args) < 2 {
 					return nil, testscript.ErrUsage
 				}
@@ -561,20 +648,29 @@ func TestBackgroundExpectationFollowsTheIntent(t *testing.T) {
 					Name: inv.Args[1],
 					Args: inv.Raw[2:],
 				}).Err
-			})))
+			}),
+		))
 		mustRegister(t, h, "wait", testscript.Wait())
 		mustRegister(t, h, "failingworker", testscript.Command(
-			testscript.CmdUsage{Summary: "fail in the background"}, testscript.Both(func(inv *testscript.Invocation) (testscript.Task, error) {
+			testscript.CmdUsage{
+				Summary: "fail in the background",
+			},
+			testscript.Both(func(inv *testscript.Invocation) (testscript.Task, error) {
 				return func(context.Context) (string, string, error) {
 					return "", "", testscript.OperationFailed(errors.New("worker boom"))
 				}, nil
-			})))
+			}),
+		))
 		mustRegister(t, h, "idleworker", testscript.Command(
-			testscript.CmdUsage{Summary: "succeed in the background"}, testscript.Both(func(inv *testscript.Invocation) (testscript.Task, error) {
+			testscript.CmdUsage{
+				Summary: "succeed in the background",
+			},
+			testscript.Both(func(inv *testscript.Invocation) (testscript.Task, error) {
 				return func(context.Context) (string, string, error) {
 					return "", "", nil
 				}, nil
-			})))
+			}),
+		))
 		return h
 	}
 
@@ -610,13 +706,17 @@ func TestStateCancellationReachesOperations(t *testing.T) {
 
 	stopped := make(chan struct{})
 	mustRegister(t, h, "stops", testscript.Command(
-		testscript.CmdUsage{Summary: "stop when canceled"}, testscript.Both(func(inv *testscript.Invocation) (testscript.Task, error) {
+		testscript.CmdUsage{
+			Summary: "stop when canceled",
+		},
+		testscript.Both(func(inv *testscript.Invocation) (testscript.Task, error) {
 			return func(ctx context.Context) (string, string, error) {
 				<-ctx.Done()
 				close(stopped)
 				return "", "", ctx.Err()
 			}, nil
-		})))
+		}),
+	))
 
 	h.run(t, "stops &first\n")
 	cancelCause(errors.New("shutting down"))
@@ -642,7 +742,11 @@ func TestWaitRespectsInvocationContext(t *testing.T) {
 	h := newOperationHarness(t)
 	mustRegister(t, h, "wait", testscript.Wait())
 	mustRegister(t, h, "boundedwait", testscript.Command(
-		testscript.CmdUsage{Summary: "wait under a deadline", Args: "wait [name...]"}, testscript.Handlers{Foreground: func(inv *testscript.Invocation) (testscript.Task, error) {
+		testscript.CmdUsage{
+			Summary: "wait under a deadline",
+			Args:    "wait [name...]",
+		},
+		testscript.Handlers{Foreground: func(inv *testscript.Invocation) (testscript.Task, error) {
 			res := inv.Invoke(testscript.Call{
 				Name: inv.Args[0],
 				Args: inv.Raw[1:],
@@ -655,7 +759,8 @@ func TestWaitRespectsInvocationContext(t *testing.T) {
 			}
 			h.appendLog("interrupted: " + res.Err.Error())
 			return nil, nil
-		}}))
+		}},
+	))
 
 	h.run(t, "worker &first\nboundedwait wait *first\nprobe first\ncancel *first\nwait *first\nprobe first\n")
 	want := []string{
@@ -679,24 +784,36 @@ func TestCollectedOperationUnderInheritedCapture(t *testing.T) {
 	h := newOperationHarness(t)
 	mustRegister(t, h, "wait", testscript.Wait())
 	mustRegister(t, h, "emitter", testscript.Command(
-		testscript.CmdUsage{Summary: "emit output in the background"}, testscript.Both(func(inv *testscript.Invocation) (testscript.Task, error) {
+		testscript.CmdUsage{
+			Summary: "emit output in the background",
+		},
+		testscript.Both(func(inv *testscript.Invocation) (testscript.Task, error) {
 			return func(context.Context) (string, string, error) {
 				return "emitted\n", "", nil
 			}, nil
-		})))
+		}),
+	))
 	mustRegister(t, h, "inner", testscript.Command(
-		testscript.CmdUsage{Summary: "start an emitter and wait for it"}, testscript.Handlers{Foreground: func(inv *testscript.Invocation) (testscript.Task, error) {
+		testscript.CmdUsage{
+			Summary: "start an emitter and wait for it",
+		},
+		testscript.Handlers{Foreground: func(inv *testscript.Invocation) (testscript.Task, error) {
 			if err := inv.Start(testscript.Call{Name: "emitter"}, "c").Err; err != nil {
 				return nil, err
 			}
 			return nil, inv.Invoke(testscript.Call{Name: "wait", Args: []testscript.Arg{testscript.Literal("c")}}).Err
-		}}))
+		}},
+	))
 	mustRegister(t, h, "supervise", testscript.Command(
-		testscript.CmdUsage{Summary: "capture the nested execution"}, testscript.Handlers{Foreground: func(inv *testscript.Invocation) (testscript.Task, error) {
+		testscript.CmdUsage{
+			Summary: "capture the nested execution",
+		},
+		testscript.Handlers{Foreground: func(inv *testscript.Invocation) (testscript.Task, error) {
 			res := inv.Invoke(testscript.Call{Name: "inner", CaptureOutput: true})
 			h.appendLog("captured:" + res.Stdout)
 			return nil, res.Err
-		}}))
+		}},
+	))
 
 	var log bytes.Buffer
 	err := h.engine.Execute(h.state, "testscript.txt", bufio.NewReader(strings.NewReader("supervise\nwait *c\n")), &log)
@@ -727,23 +844,35 @@ func TestWaitPrefersCompletion(t *testing.T) {
 	h := newOperationHarness(t)
 	mustRegister(t, h, "wait", testscript.Wait())
 	mustRegister(t, h, "idleworker", testscript.Command(
-		testscript.CmdUsage{Summary: "succeed in the background"}, testscript.Both(func(inv *testscript.Invocation) (testscript.Task, error) {
+		testscript.CmdUsage{
+			Summary: "succeed in the background",
+		},
+		testscript.Both(func(inv *testscript.Invocation) (testscript.Task, error) {
 			return func(context.Context) (string, string, error) {
 				return "", "", nil
 			}, nil
-		})))
+		}),
+	))
 	mustRegister(t, h, "sleeper", testscript.Command(
-		testscript.CmdUsage{Summary: "run until canceled"}, testscript.Both(func(inv *testscript.Invocation) (testscript.Task, error) {
+		testscript.CmdUsage{
+			Summary: "run until canceled",
+		},
+		testscript.Both(func(inv *testscript.Invocation) (testscript.Task, error) {
 			return func(ctx context.Context) (string, string, error) {
 				<-ctx.Done()
 				return "", "", ctx.Err()
 			}, nil
-		})))
+		}),
+	))
 	// spentwait waits under a context that is spent at birth: every wait it
 	// performs faces the both-ready case, so any collection proves that
 	// completion wins.
 	mustRegister(t, h, "spentwait", testscript.Command(
-		testscript.CmdUsage{Summary: "wait under an already-expired context", Args: "wait [name...]"}, testscript.Handlers{Foreground: func(inv *testscript.Invocation) (testscript.Task, error) {
+		testscript.CmdUsage{
+			Summary: "wait under an already-expired context",
+			Args:    "wait [name...]",
+		},
+		testscript.Handlers{Foreground: func(inv *testscript.Invocation) (testscript.Task, error) {
 			res := inv.Invoke(testscript.Call{
 				Name: inv.Args[0],
 				Args: inv.Raw[1:],
@@ -756,21 +885,31 @@ func TestWaitPrefersCompletion(t *testing.T) {
 			}
 			h.appendLog("spent-ok")
 			return nil, nil
-		}}))
+		}},
+	))
 	// syncdone blocks until the named operation's completion is observable,
 	// without collecting it: the synchronization point that makes the
 	// both-ready case deterministic.
 	mustRegister(t, h, "syncdone", testscript.Command(
-		testscript.CmdUsage{Summary: "block until the operation completes", Args: "name"}, testscript.Handlers{Foreground: func(inv *testscript.Invocation) (testscript.Task, error) {
+		testscript.CmdUsage{
+			Summary: "block until the operation completes",
+			Args:    "name",
+		},
+		testscript.Handlers{Foreground: func(inv *testscript.Invocation) (testscript.Task, error) {
 			op, ok := inv.Operation(inv.Args[0])
 			if !ok {
 				return nil, testscript.ErrUsage
 			}
 			<-op.Done()
 			return nil, nil
-		}}))
+		}},
+	))
 	mustRegister(t, h, "boundedwait", testscript.Command(
-		testscript.CmdUsage{Summary: "wait under a deadline", Args: "wait [name...]"}, testscript.Handlers{Foreground: func(inv *testscript.Invocation) (testscript.Task, error) {
+		testscript.CmdUsage{
+			Summary: "wait under a deadline",
+			Args:    "wait [name...]",
+		},
+		testscript.Handlers{Foreground: func(inv *testscript.Invocation) (testscript.Task, error) {
 			res := inv.Invoke(testscript.Call{
 				Name: inv.Args[0],
 				Args: inv.Raw[1:],
@@ -783,7 +922,8 @@ func TestWaitPrefersCompletion(t *testing.T) {
 			}
 			h.appendLog("interrupted: " + res.Err.Error())
 			return nil, nil
-		}}))
+		}},
+	))
 
 	h.run(t, "sleeper &a\nidleworker &c\nsyncdone c\n"+
 		"spentwait wait *c\n"+ // both ready: c is collected under the spent context
@@ -815,23 +955,35 @@ func TestWaitPrefersCompletion(t *testing.T) {
 func TestDisposalInsideLiveCaptureKeepsSinkRouting(t *testing.T) {
 	h := newOperationHarness(t)
 	mustRegister(t, h, "emitter", testscript.Command(
-		testscript.CmdUsage{Summary: "emit output in the background"}, testscript.Both(func(inv *testscript.Invocation) (testscript.Task, error) {
+		testscript.CmdUsage{
+			Summary: "emit output in the background",
+		},
+		testscript.Both(func(inv *testscript.Invocation) (testscript.Task, error) {
 			return func(context.Context) (string, string, error) {
 				return "emitted\n", "", nil
 			}, nil
-		})))
+		}),
+	))
 	mustRegister(t, h, "inner", testscript.Command(
-		testscript.CmdUsage{Summary: "scope an emitter and collect it at the scope's disposal"}, testscript.Handlers{Foreground: func(inv *testscript.Invocation) (testscript.Task, error) {
+		testscript.CmdUsage{
+			Summary: "scope an emitter and collect it at the scope's disposal",
+		},
+		testscript.Handlers{Foreground: func(inv *testscript.Invocation) (testscript.Task, error) {
 			return nil, inv.InScope(func(s *testscript.Scope) error {
 				return inv.Start(testscript.Call{Scope: s, Name: "emitter"}, "c").Err
 			})
-		}}))
+		}},
+	))
 	mustRegister(t, h, "supervise", testscript.Command(
-		testscript.CmdUsage{Summary: "capture the nested execution"}, testscript.Handlers{Foreground: func(inv *testscript.Invocation) (testscript.Task, error) {
+		testscript.CmdUsage{
+			Summary: "capture the nested execution",
+		},
+		testscript.Handlers{Foreground: func(inv *testscript.Invocation) (testscript.Task, error) {
 			res := inv.Invoke(testscript.Call{Name: "inner", CaptureOutput: true})
 			h.appendLog("captured:" + res.Stdout)
 			return nil, res.Err
-		}}))
+		}},
+	))
 
 	out := h.run(t, "supervise\n")
 	if want := "captured:emitted\n"; !slices.Contains(h.log, want) {
@@ -856,21 +1008,29 @@ func TestDisposalInsideLiveCaptureKeepsSinkRouting(t *testing.T) {
 func TestCloseAndWaitDuringExecutionIsRejected(t *testing.T) {
 	h := newOperationHarness(t)
 	mustRegister(t, h, "premature", testscript.Command(
-		testscript.CmdUsage{Summary: "call CloseAndWait from a handler"}, testscript.Handlers{Foreground: func(inv *testscript.Invocation) (testscript.Task, error) {
+		testscript.CmdUsage{
+			Summary: "call CloseAndWait from a handler",
+		},
+		testscript.Handlers{Foreground: func(inv *testscript.Invocation) (testscript.Task, error) {
 			if err := inv.State.CloseAndWait(io.Discard); err == nil ||
 				!strings.Contains(err.Error(), "during active execution") {
 				return nil, fmt.Errorf("CloseAndWait = %v; want the active-execution rejection", err)
 			}
 			h.appendLog("rejected")
 			return nil, nil
-		}}))
+		}},
+	))
 	mustRegister(t, h, "worker", testscript.Command(
-		testscript.CmdUsage{Summary: "run in the background until canceled"}, testscript.Both(func(inv *testscript.Invocation) (testscript.Task, error) {
+		testscript.CmdUsage{
+			Summary: "run in the background until canceled",
+		},
+		testscript.Both(func(inv *testscript.Invocation) (testscript.Task, error) {
 			return func(ctx context.Context) (string, string, error) {
 				<-ctx.Done()
 				return "", "", ctx.Err()
 			}, nil
-		})))
+		}),
+	))
 
 	h.run(t, "worker &first\npremature\ncancel *first\nwait *first\n")
 	if !slices.Contains(h.log, "rejected") {
@@ -886,19 +1046,31 @@ func TestCollectEvaluatesTheExpectation(t *testing.T) {
 	newH := func(t *testing.T) *harness {
 		h := newOperationHarness(t)
 		mustRegister(t, h, "idleworker", testscript.Command(
-			testscript.CmdUsage{Summary: "succeed in the background"}, testscript.Both(func(inv *testscript.Invocation) (testscript.Task, error) {
+			testscript.CmdUsage{
+				Summary: "succeed in the background",
+			},
+			testscript.Both(func(inv *testscript.Invocation) (testscript.Task, error) {
 				return func(context.Context) (string, string, error) {
 					return "", "", nil
 				}, nil
-			})))
+			}),
+		))
 		mustRegister(t, h, "failingworker", testscript.Command(
-			testscript.CmdUsage{Summary: "fail in the background"}, testscript.Both(func(inv *testscript.Invocation) (testscript.Task, error) {
+			testscript.CmdUsage{
+				Summary: "fail in the background",
+			},
+			testscript.Both(func(inv *testscript.Invocation) (testscript.Task, error) {
 				return func(context.Context) (string, string, error) {
 					return "", "", testscript.OperationFailed(errors.New("worker boom"))
 				}, nil
-			})))
+			}),
+		))
 		mustRegister(t, h, "supcollect", testscript.Command(
-			testscript.CmdUsage{Summary: "collect the named operation directly", Args: "name"}, testscript.Handlers{Foreground: func(inv *testscript.Invocation) (testscript.Task, error) {
+			testscript.CmdUsage{
+				Summary: "collect the named operation directly",
+				Args:    "name",
+			},
+			testscript.Handlers{Foreground: func(inv *testscript.Invocation) (testscript.Task, error) {
 				op, ok := inv.Operation(inv.Args[0])
 				if !ok {
 					return nil, testscript.ErrUsage
@@ -914,7 +1086,8 @@ func TestCollectEvaluatesTheExpectation(t *testing.T) {
 				}
 				h.appendLog(verdict)
 				return nil, res.Err
-			}}))
+			}},
+		))
 		return h
 	}
 
@@ -940,22 +1113,39 @@ func TestDisposalCollectionRoutesToState(t *testing.T) {
 	h := newOperationHarness(t)
 	mustRegister(t, h, "wait", testscript.Wait())
 	mustRegister(t, h, "emitter", testscript.Command(
-		testscript.CmdUsage{Summary: "emit output in the background"}, testscript.Both(func(inv *testscript.Invocation) (testscript.Task, error) {
+		testscript.CmdUsage{
+			Summary: "emit output in the background",
+		},
+		testscript.Both(func(inv *testscript.Invocation) (testscript.Task, error) {
 			return func(context.Context) (string, string, error) {
 				return "emitted\n", "", nil
 			}, nil
-		})))
+		}),
+	))
 	mustRegister(t, h, "inner", testscript.Command(
-		testscript.CmdUsage{Summary: "start an emitter and leave it running"}, testscript.Handlers{Foreground: func(inv *testscript.Invocation) (testscript.Task, error) {
+		testscript.CmdUsage{
+			Summary: "start an emitter and leave it running",
+		},
+		testscript.Handlers{Foreground: func(inv *testscript.Invocation) (testscript.Task, error) {
 			return nil, inv.Start(testscript.Call{Name: "emitter"}, "c").Err
-		}}))
+		}},
+	))
 	mustRegister(t, h, "supervise", testscript.Command(
-		testscript.CmdUsage{Summary: "capture the nested execution"}, testscript.Handlers{Foreground: func(inv *testscript.Invocation) (testscript.Task, error) {
+		testscript.CmdUsage{
+			Summary: "capture the nested execution",
+		},
+		testscript.Handlers{Foreground: func(inv *testscript.Invocation) (testscript.Task, error) {
 			return nil, inv.Invoke(testscript.Call{Name: "inner", CaptureOutput: true}).Err
-		}}))
+		}},
+	))
 
 	var log bytes.Buffer
-	if err := h.engine.Execute(h.state, "testscript.txt", bufio.NewReader(strings.NewReader("supervise\n")), &log); err != nil {
+	if err := h.engine.Execute(
+		h.state,
+		"testscript.txt",
+		bufio.NewReader(strings.NewReader("supervise\n")),
+		&log,
+	); err != nil {
 		t.Fatalf("execute: %v", err)
 	}
 	if err := h.state.CloseAndWait(&log); err != nil {
@@ -976,28 +1166,43 @@ func TestStaleInvocationCannotRegisterOperations(t *testing.T) {
 	h := newOperationHarness(t)
 	var retained *testscript.Invocation
 	mustRegister(t, h, "opener", testscript.Command(
-		testscript.CmdUsage{Summary: "open a scope and retain an invocation from it"}, testscript.Handlers{Foreground: func(inv *testscript.Invocation) (testscript.Task, error) {
+		testscript.CmdUsage{
+			Summary: "open a scope and retain an invocation from it",
+		},
+		testscript.Handlers{Foreground: func(inv *testscript.Invocation) (testscript.Task, error) {
 			return nil, inv.InScope(func(s *testscript.Scope) error {
-				return inv.Invoke(testscript.Call{Scope: s, Name: "nest", Args: []testscript.Arg{testscript.Literal("retain")}}).Err
+				return inv.Invoke(
+					testscript.Call{Scope: s, Name: "nest", Args: []testscript.Arg{testscript.Literal("retain")}},
+				).Err
 			})
-		}}))
+		}},
+	))
 	mustRegister(t, h, "nest", testscript.Command(
-		testscript.CmdUsage{Summary: "record the invocation and run a named command", Args: "<command>"}, testscript.Handlers{Foreground: func(inv *testscript.Invocation) (testscript.Task, error) {
+		testscript.CmdUsage{
+			Summary: "record the invocation and run a named command",
+			Args:    "<command>",
+		},
+		testscript.Handlers{Foreground: func(inv *testscript.Invocation) (testscript.Task, error) {
 			if inv.Args[0] == "retain" {
 				retained = inv
 				return nil, nil
 			}
 			return nil, inv.Start(testscript.Call{Name: inv.Args[0]}, "late").Err
-		}}))
+		}},
+	))
 	mustRegister(t, h, "usurp", testscript.Command(
-		testscript.CmdUsage{Summary: "background work through the retained invocation"}, testscript.Handlers{Foreground: func(inv *testscript.Invocation) (testscript.Task, error) {
+		testscript.CmdUsage{
+			Summary: "background work through the retained invocation",
+		},
+		testscript.Handlers{Foreground: func(inv *testscript.Invocation) (testscript.Task, error) {
 			res := retained.Start(testscript.Call{Name: "worker"}, "late")
 			if res.Err == nil {
 				return nil, errors.New("want the stale invocation rejected")
 			}
 			h.appendLog("rejected: " + res.Err.Error())
 			return nil, nil
-		}}))
+		}},
+	))
 
 	h.run(t, "opener nest retain\nusurp\n")
 	var rejected string
@@ -1076,18 +1281,27 @@ func TestBlockHeaderPrefixesAndLocations(t *testing.T) {
 func TestBlockHeaderClaimCollision(t *testing.T) {
 	h := newOperationHarness(t)
 	mustRegister(t, h, "worker", testscript.Command(
-		testscript.CmdUsage{Summary: "run in the background until canceled"}, testscript.Both(func(inv *testscript.Invocation) (testscript.Task, error) {
+		testscript.CmdUsage{
+			Summary: "run in the background until canceled",
+		},
+		testscript.Both(func(inv *testscript.Invocation) (testscript.Task, error) {
 			return func(ctx context.Context) (string, string, error) {
 				<-ctx.Done()
 				return "", "", ctx.Err()
 			}, nil
-		})))
+		}),
+	))
 	mustRegister(t, h, "withclaim", testscript.Command(
-		testscript.CmdUsage{Summary: "background block header claiming a name", Block: "<action...>"}, testscript.Both(func(inv *testscript.Invocation) (testscript.Task, error) {
+		testscript.CmdUsage{
+			Summary: "background block header claiming a name",
+			Block:   "<action...>",
+		},
+		testscript.Both(func(inv *testscript.Invocation) (testscript.Task, error) {
 			return nil, inv.InScope(func(s *testscript.Scope) error {
 				return inv.Invoke(testscript.Call{Scope: s, Block: inv.Block()}).Err
 			})
-		})))
+		}),
+	))
 
 	err := h.runErr(t, "withclaim &op do\nworker &op\nend\n")
 	if !strings.Contains(err.Error(), "already used by an unfinished operation") {
@@ -1110,33 +1324,54 @@ func TestBlockClaimTransferAndDepth(t *testing.T) {
 		h := newOperationHarness(t)
 		mustRegister(t, h, "wait", testscript.Wait())
 		mustRegister(t, h, "worker", testscript.Command(
-			testscript.CmdUsage{Summary: "run in the background until canceled", Block: "<action...>"}, testscript.Both(func(inv *testscript.Invocation) (testscript.Task, error) {
+			testscript.CmdUsage{
+				Summary: "run in the background until canceled",
+				Block:   "<action...>",
+			},
+			testscript.Both(func(inv *testscript.Invocation) (testscript.Task, error) {
 				return func(ctx context.Context) (string, string, error) {
 					<-ctx.Done()
 					return "", "", ctx.Err()
 				}, nil
-			})))
+			}),
+		))
 		mustRegister(t, h, "note", testscript.Command(
-			testscript.CmdUsage{Summary: "record the argument", Args: "what"}, testscript.Handlers{Foreground: func(inv *testscript.Invocation) (testscript.Task, error) {
+			testscript.CmdUsage{
+				Summary: "record the argument",
+				Args:    "what",
+			},
+			testscript.Handlers{Foreground: func(inv *testscript.Invocation) (testscript.Task, error) {
 				h.appendLog(inv.Args[0])
 				return nil, nil
-			}}))
+			}},
+		))
 		mustRegister(t, h, "nested", testscript.Command(
-			testscript.CmdUsage{Summary: "run the block in a nested scope", Block: "<action...>"}, testscript.Both(func(inv *testscript.Invocation) (testscript.Task, error) {
+			testscript.CmdUsage{
+				Summary: "run the block in a nested scope",
+				Block:   "<action...>",
+			},
+			testscript.Both(func(inv *testscript.Invocation) (testscript.Task, error) {
 				return nil, inv.InScope(func(s *testscript.Scope) error {
 					return inv.Invoke(testscript.Call{Scope: s, Block: inv.Block()}).Err
 				})
-			})))
+			}),
+		))
 		// A forwarding modifier that carries the block and the background
 		// intent, overriding the harness default.
 		mustRegister(t, h, "modifier", testscript.Command(
-			testscript.CmdUsage{Summary: "invoke the named command", Args: "<command> [arg...]", Block: "<action...>"}, testscript.Both(func(inv *testscript.Invocation) (testscript.Task, error) {
+			testscript.CmdUsage{
+				Summary: "invoke the named command",
+				Args:    "<command> [arg...]",
+				Block:   "<action...>",
+			},
+			testscript.Both(func(inv *testscript.Invocation) (testscript.Task, error) {
 				return nil, inv.Forward(testscript.Call{
 					Name:  inv.Args[0],
 					Args:  inv.Raw[1:],
 					Block: inv.Block(),
 				}).Err
-			})))
+			}),
+		))
 		return h
 	}
 
@@ -1157,12 +1392,18 @@ func TestBlockClaimTransferAndDepth(t *testing.T) {
 	// after the transferred registration was collected.
 	h = newH(t)
 	mustRegister(t, h, "delegate", testscript.Command(
-		testscript.CmdUsage{Summary: "forward the intent, then run the block", Args: "<command>", Block: "<action...>"}, testscript.Both(func(inv *testscript.Invocation) (testscript.Task, error) {
+		testscript.CmdUsage{
+			Summary: "forward the intent, then run the block",
+			Args:    "<command>",
+			Block:   "<action...>",
+		},
+		testscript.Both(func(inv *testscript.Invocation) (testscript.Task, error) {
 			if err := inv.Forward(testscript.Call{Name: inv.Args[0]}).Err; err != nil {
 				return nil, err
 			}
 			return nil, inv.InvokeBlock().Err
-		})))
+		}),
+	))
 	// The body cancels and collects the transferred registration before
 	// reclaiming the name: the collected claim no longer takes it.
 	h.run(t, "delegate worker &a do\ncancel *a\nwait *a\nworker &a\ncancel *a\nwait *a\nend\n")
@@ -1175,13 +1416,20 @@ func TestBlockClaimTransferAndDepth(t *testing.T) {
 func TestCaptureClosedOnPanic(t *testing.T) {
 	h := newOperationHarness(t)
 	mustRegister(t, h, "emitter", testscript.Command(
-		testscript.CmdUsage{Summary: "emit output in the background"}, testscript.Both(func(inv *testscript.Invocation) (testscript.Task, error) {
+		testscript.CmdUsage{
+			Summary: "emit output in the background",
+		},
+		testscript.Both(func(inv *testscript.Invocation) (testscript.Task, error) {
 			return func(context.Context) (string, string, error) {
 				return "emitted\n", "", nil
 			}, nil
-		})))
+		}),
+	))
 	mustRegister(t, h, "paniccap", testscript.Command(
-		testscript.CmdUsage{Summary: "capture a nested execution that panics"}, testscript.Handlers{Foreground: func(inv *testscript.Invocation) (testscript.Task, error) {
+		testscript.CmdUsage{
+			Summary: "capture a nested execution that panics",
+		},
+		testscript.Handlers{Foreground: func(inv *testscript.Invocation) (testscript.Task, error) {
 			func() {
 				defer func() {
 					if r := recover(); r != nil {
@@ -1191,17 +1439,27 @@ func TestCaptureClosedOnPanic(t *testing.T) {
 				_ = inv.Invoke(testscript.Call{Name: "innerpanic", CaptureOutput: true})
 			}()
 			return nil, nil
-		}}))
+		}},
+	))
 	mustRegister(t, h, "innerpanic", testscript.Command(
-		testscript.CmdUsage{Summary: "start an emitter and panic"}, testscript.Handlers{Foreground: func(inv *testscript.Invocation) (testscript.Task, error) {
+		testscript.CmdUsage{
+			Summary: "start an emitter and panic",
+		},
+		testscript.Handlers{Foreground: func(inv *testscript.Invocation) (testscript.Task, error) {
 			if err := inv.Start(testscript.Call{Name: "emitter"}, "c").Err; err != nil {
 				return nil, err
 			}
 			panic("captured explosion")
-		}}))
+		}},
+	))
 
 	var log bytes.Buffer
-	if err := h.engine.Execute(h.state, "testscript.txt", bufio.NewReader(strings.NewReader("paniccap\n")), &log); err != nil {
+	if err := h.engine.Execute(
+		h.state,
+		"testscript.txt",
+		bufio.NewReader(strings.NewReader("paniccap\n")),
+		&log,
+	); err != nil {
 		t.Fatalf("execute: %v", err)
 	}
 	if !slices.Contains(h.log, "recovered") {
@@ -1223,7 +1481,10 @@ func TestTeardownOrdering(t *testing.T) {
 	h := newOperationHarness(t)
 	var order []string
 	mustRegister(t, h, "resource", testscript.Command(
-		testscript.CmdUsage{Summary: "open a resource, start an operation using it, close after"}, testscript.Handlers{Foreground: func(inv *testscript.Invocation) (testscript.Task, error) {
+		testscript.CmdUsage{
+			Summary: "open a resource, start an operation using it, close after",
+		},
+		testscript.Handlers{Foreground: func(inv *testscript.Invocation) (testscript.Task, error) {
 			return nil, inv.InScope(func(s *testscript.Scope) error {
 				if err := s.OnCleanup(func(context.Context) error {
 					order = append(order, "close")
@@ -1233,16 +1494,21 @@ func TestTeardownOrdering(t *testing.T) {
 				}
 				return inv.Start(testscript.Call{Scope: s, Name: "user"}, "").Err
 			})
-		}}))
+		}},
+	))
 	mustRegister(t, h, "user", testscript.Command(
-		testscript.CmdUsage{Summary: "use the resource until canceled"}, testscript.Both(func(inv *testscript.Invocation) (testscript.Task, error) {
+		testscript.CmdUsage{
+			Summary: "use the resource until canceled",
+		},
+		testscript.Both(func(inv *testscript.Invocation) (testscript.Task, error) {
 			ctx := inv.Context()
 			return func(context.Context) (string, string, error) {
 				<-ctx.Done()
 				order = append(order, "user done")
 				return "", "", ctx.Err()
 			}, nil
-		})))
+		}),
+	))
 
 	// The scope disposal cancels the operation; the cleanup runs only after
 	// the operation has terminated. The uncollected disposal cancellation
@@ -1278,15 +1544,22 @@ func TestStuckOperationFailClosedAndRetry(t *testing.T) {
 		return append([]string(nil), order...)
 	}
 	mustRegister(t, h, "stuck", testscript.Command(
-		testscript.CmdUsage{Summary: "ignore cancellation until released"}, testscript.Both(func(inv *testscript.Invocation) (testscript.Task, error) {
+		testscript.CmdUsage{
+			Summary: "ignore cancellation until released",
+		},
+		testscript.Both(func(inv *testscript.Invocation) (testscript.Task, error) {
 			return func(context.Context) (string, string, error) {
 				<-release
 				record("terminated")
 				return "", "", nil
 			}, nil
-		})))
+		}),
+	))
 	mustRegister(t, h, "scopedstuck", testscript.Command(
-		testscript.CmdUsage{Summary: "scope with the stuck operation and a cleanup"}, testscript.Handlers{Foreground: func(inv *testscript.Invocation) (testscript.Task, error) {
+		testscript.CmdUsage{
+			Summary: "scope with the stuck operation and a cleanup",
+		},
+		testscript.Handlers{Foreground: func(inv *testscript.Invocation) (testscript.Task, error) {
 			return nil, inv.InScope(func(s *testscript.Scope) error {
 				if err := s.OnCleanup(func(context.Context) error {
 					record("cleanup")
@@ -1296,7 +1569,8 @@ func TestStuckOperationFailClosedAndRetry(t *testing.T) {
 				}
 				return inv.Start(testscript.Call{Scope: s, Name: "stuck"}, "").Err
 			})
-		}}))
+		}},
+	))
 
 	var log bytes.Buffer
 	err := h.engine.Execute(h.state, "testscript.txt", bufio.NewReader(strings.NewReader("scopedstuck\n")), &log)
@@ -1341,30 +1615,47 @@ func TestTeardownDrainCancelsOwnedOperations(t *testing.T) {
 
 	release := make(chan struct{})
 	mustRegister(t, h, "stuck", testscript.Command(
-		testscript.CmdUsage{Summary: "ignore cancellation until released"}, testscript.Both(func(inv *testscript.Invocation) (testscript.Task, error) {
+		testscript.CmdUsage{
+			Summary: "ignore cancellation until released",
+		},
+		testscript.Both(func(inv *testscript.Invocation) (testscript.Task, error) {
 			return func(context.Context) (string, string, error) {
 				<-release
 				return "", "", nil
 			}, nil
-		})))
+		}),
+	))
 	mustRegister(t, h, "scopedstuck", testscript.Command(
-		testscript.CmdUsage{Summary: "scope with the stuck operation"}, testscript.Handlers{Foreground: func(inv *testscript.Invocation) (testscript.Task, error) {
+		testscript.CmdUsage{
+			Summary: "scope with the stuck operation",
+		},
+		testscript.Handlers{Foreground: func(inv *testscript.Invocation) (testscript.Task, error) {
 			return nil, inv.InScope(func(s *testscript.Scope) error {
 				return inv.Start(testscript.Call{Scope: s, Name: "stuck"}, "").Err
 			})
-		}}))
+		}},
+	))
 	stopped := make(chan struct{})
 	mustRegister(t, h, "stops", testscript.Command(
-		testscript.CmdUsage{Summary: "stop when canceled"}, testscript.Both(func(inv *testscript.Invocation) (testscript.Task, error) {
+		testscript.CmdUsage{
+			Summary: "stop when canceled",
+		},
+		testscript.Both(func(inv *testscript.Invocation) (testscript.Task, error) {
 			return func(ctx context.Context) (string, string, error) {
 				<-ctx.Done()
 				close(stopped)
 				return "", "", ctx.Err()
 			}, nil
-		})))
+		}),
+	))
 
 	var log bytes.Buffer
-	err := h.engine.Execute(h.state, "testscript.txt", bufio.NewReader(strings.NewReader("stops &top\nscopedstuck\n")), &log)
+	err := h.engine.Execute(
+		h.state,
+		"testscript.txt",
+		bufio.NewReader(strings.NewReader("stops &top\nscopedstuck\n")),
+		&log,
+	)
 	if err == nil || !strings.Contains(err.Error(), "did not stop") {
 		t.Fatalf("execute error = %v; want the stuck operation reported", err)
 	}
@@ -1394,7 +1685,10 @@ func TestOperationInheritsInvocationDeadline(t *testing.T) {
 	var sawDeadline bool
 	h := newOperationHarness(t)
 	mustRegister(t, h, "bounded", testscript.Command(
-		testscript.CmdUsage{Summary: "derive a deadline for a background worker and join it"}, testscript.Handlers{Foreground: func(inv *testscript.Invocation) (testscript.Task, error) {
+		testscript.CmdUsage{
+			Summary: "derive a deadline for a background worker and join it",
+		},
+		testscript.Handlers{Foreground: func(inv *testscript.Invocation) (testscript.Task, error) {
 			if err := inv.Start(testscript.Call{
 				Name: inv.Args[0],
 				Derive: func(p context.Context) (context.Context, context.CancelFunc) {
@@ -1411,9 +1705,13 @@ func TestOperationInheritsInvocationDeadline(t *testing.T) {
 			}
 			res, _ := op.Collect(context.Background())
 			return nil, res.Err
-		}}))
+		}},
+	))
 	mustRegister(t, h, "deadlinecheck", testscript.Command(
-		testscript.CmdUsage{Summary: "record the invocation deadline"}, testscript.Both(func(inv *testscript.Invocation) (testscript.Task, error) {
+		testscript.CmdUsage{
+			Summary: "record the invocation deadline",
+		},
+		testscript.Both(func(inv *testscript.Invocation) (testscript.Task, error) {
 			d, ok := inv.Context().Deadline()
 			sawDeadline = ok && !d.IsZero()
 			ctx := inv.Context()
@@ -1421,7 +1719,8 @@ func TestOperationInheritsInvocationDeadline(t *testing.T) {
 				<-ctx.Done()
 				return "", "", ctx.Err()
 			}, nil
-		})))
+		}),
+	))
 
 	if err := h.runErr(t, "bounded deadlinecheck\n"); !strings.Contains(err.Error(), "context deadline exceeded") {
 		t.Fatalf("error = %v; want the operation deadline", err)
@@ -1436,7 +1735,10 @@ func TestOperationInheritsInvocationDeadline(t *testing.T) {
 func TestScopeTeardownSurvivesCleanupPanic(t *testing.T) {
 	h := newOperationHarness(t)
 	mustRegister(t, h, "panicky", testscript.Command(
-		testscript.CmdUsage{Summary: "scope with a panicking cleanup and a later one"}, testscript.Handlers{Foreground: func(inv *testscript.Invocation) (testscript.Task, error) {
+		testscript.CmdUsage{
+			Summary: "scope with a panicking cleanup and a later one",
+		},
+		testscript.Handlers{Foreground: func(inv *testscript.Invocation) (testscript.Task, error) {
 			return nil, inv.InScope(func(s *testscript.Scope) error {
 				if err := s.OnCleanup(func(context.Context) error {
 					panic("cleanup exploded")
@@ -1451,7 +1753,8 @@ func TestScopeTeardownSurvivesCleanupPanic(t *testing.T) {
 				}
 				return nil
 			})
-		}}))
+		}},
+	))
 
 	err := h.runErr(t, "panicky\n")
 	if !strings.Contains(err.Error(), "cleanup panicked") {
@@ -1477,7 +1780,12 @@ func TestConcurrentEnginesWithOperations(t *testing.T) {
 				return
 			}
 			text := "worker &w\ncancel *w\nwait *w\n"
-			if err := engine.Execute(s, "testscript.txt", bufio.NewReader(strings.NewReader(text)), io.Discard); err != nil {
+			if err := engine.Execute(
+				s,
+				"testscript.txt",
+				bufio.NewReader(strings.NewReader(text)),
+				io.Discard,
+			); err != nil {
 				t.Errorf("execute: %v", err)
 			}
 		}()
@@ -1490,13 +1798,17 @@ func TestConcurrentEnginesWithOperations(t *testing.T) {
 func newOperationEngine(t *testing.T) *testscript.Engine {
 	engine := testscript.NewEngine()
 	if err := engine.Register("worker", testscript.Command(
-		testscript.CmdUsage{Summary: "worker"}, testscript.Both(func(inv *testscript.Invocation) (testscript.Task, error) {
+		testscript.CmdUsage{
+			Summary: "worker",
+		},
+		testscript.Both(func(inv *testscript.Invocation) (testscript.Task, error) {
 			ctx := inv.Context()
 			return func(context.Context) (string, string, error) {
 				<-ctx.Done()
 				return "", "", ctx.Err()
 			}, nil
-		}))); err != nil {
+		}),
+	)); err != nil {
 		t.Fatal(err)
 	}
 	return engine
@@ -1509,14 +1821,18 @@ func newOperationEngine(t *testing.T) *testscript.Engine {
 func TestIndependentCancellationIsNotConcealed(t *testing.T) {
 	h := newOperationHarness(t)
 	mustRegister(t, h, "selfcancel", testscript.Command(
-		testscript.CmdUsage{Summary: "fail with context.Canceled independently"}, testscript.Both(func(inv *testscript.Invocation) (testscript.Task, error) {
+		testscript.CmdUsage{
+			Summary: "fail with context.Canceled independently",
+		},
+		testscript.Both(func(inv *testscript.Invocation) (testscript.Task, error) {
 			// fails on its own after a short delay: no cancellation is ever
 			// requested for this operation
 			return func(context.Context) (string, string, error) {
 				<-time.After(50 * time.Millisecond)
 				return "", "", fmt.Errorf("inner: %w", context.Canceled)
 			}, nil
-		})))
+		}),
+	))
 
 	err := h.runErr(t, "selfcancel &x\nwait *x\n")
 	if !strings.Contains(err.Error(), "context canceled") {
@@ -1533,11 +1849,15 @@ func TestPanickingBackgroundTaskIsReported(t *testing.T) {
 	h := newOperationHarness(t)
 	mustRegister(t, h, "wait", testscript.Wait())
 	mustRegister(t, h, "panictask", testscript.Command(
-		testscript.CmdUsage{Summary: "panic in the background"}, testscript.Both(func(inv *testscript.Invocation) (testscript.Task, error) {
+		testscript.CmdUsage{
+			Summary: "panic in the background",
+		},
+		testscript.Both(func(inv *testscript.Invocation) (testscript.Task, error) {
 			return func(context.Context) (string, string, error) {
 				panic("background explosion")
 			}, nil
-		})))
+		}),
+	))
 
 	err := h.runErr(t, "panictask &p\nwait *p\n")
 	for _, want := range []string{
@@ -1554,13 +1874,22 @@ func TestPanickingBackgroundTaskIsReported(t *testing.T) {
 	h = newOperationHarness(t)
 	mustRegister(t, h, "wait", testscript.Wait())
 	mustRegister(t, h, "panictask", testscript.Command(
-		testscript.CmdUsage{Summary: "panic in the background"}, testscript.Both(func(inv *testscript.Invocation) (testscript.Task, error) {
+		testscript.CmdUsage{
+			Summary: "panic in the background",
+		},
+		testscript.Both(func(inv *testscript.Invocation) (testscript.Task, error) {
 			return func(context.Context) (string, string, error) {
 				panic("background explosion")
 			}, nil
-		})))
+		}),
+	))
 	var log bytes.Buffer
-	err = h.engine.Execute(h.state, "testscript.txt", bufio.NewReader(strings.NewReader("? panictask &p\nwait *p\n")), &log)
+	err = h.engine.Execute(
+		h.state,
+		"testscript.txt",
+		bufio.NewReader(strings.NewReader("? panictask &p\nwait *p\n")),
+		&log,
+	)
 	if err == nil || !strings.Contains(err.Error(), "operation panicked") {
 		t.Fatalf("execute error = %v; want the panic to stay terminal under ?", err)
 	}
@@ -1576,26 +1905,38 @@ func TestPanickingBackgroundTaskIsReported(t *testing.T) {
 func TestFailedForwardKeepsTheReservation(t *testing.T) {
 	h := newOperationHarness(t)
 	mustRegister(t, h, "worker", testscript.Command(
-		testscript.CmdUsage{Summary: "run in the background until canceled"}, testscript.Both(func(inv *testscript.Invocation) (testscript.Task, error) {
+		testscript.CmdUsage{
+			Summary: "run in the background until canceled",
+		},
+		testscript.Both(func(inv *testscript.Invocation) (testscript.Task, error) {
 			return func(ctx context.Context) (string, string, error) {
 				<-ctx.Done()
 				return "", "", ctx.Err()
 			}, nil
-		})))
+		}),
+	))
 	mustRegister(t, h, "failing", testscript.Command(
-		testscript.CmdUsage{Summary: "fail inside Run"}, testscript.Both(func(*testscript.Invocation) (testscript.Task, error) {
+		testscript.CmdUsage{
+			Summary: "fail inside Run",
+		},
+		testscript.Both(func(*testscript.Invocation) (testscript.Task, error) {
 			return nil, errors.New("no work")
-		})))
+		}),
+	))
 
 	// A retry after a failed forward is legitimate.
 	mustRegister(t, h, "retryforward", testscript.Command(
-		testscript.CmdUsage{Summary: "forward, then retry once"}, testscript.Both(func(inv *testscript.Invocation) (testscript.Task, error) {
+		testscript.CmdUsage{
+			Summary: "forward, then retry once",
+		},
+		testscript.Both(func(inv *testscript.Invocation) (testscript.Task, error) {
 			res := inv.Forward(testscript.Call{Name: "failing"})
 			if res.Err == nil {
 				return nil, res.Err
 			}
 			return nil, inv.Forward(testscript.Call{Name: "worker"}).Err
-		})))
+		}),
+	))
 	h.run(t, "retryforward &op\nprobe op\ncancel *op\nwait *op\nprobe op\n")
 	if want := []string{"running op", "unknown op"}; strings.Join(h.log, "|") != strings.Join(want, "|") {
 		t.Errorf("retry log = %q; want the probe to see exactly one worker behind the retried forward", h.log)
@@ -1604,18 +1945,29 @@ func TestFailedForwardKeepsTheReservation(t *testing.T) {
 	// A handler declaring both capabilities falls back to its own task.
 	h = newOperationHarness(t)
 	mustRegister(t, h, "worker", testscript.Command(
-		testscript.CmdUsage{Summary: "run in the background until canceled"}, testscript.Both(func(inv *testscript.Invocation) (testscript.Task, error) {
+		testscript.CmdUsage{
+			Summary: "run in the background until canceled",
+		},
+		testscript.Both(func(inv *testscript.Invocation) (testscript.Task, error) {
 			return func(ctx context.Context) (string, string, error) {
 				<-ctx.Done()
 				return "", "", ctx.Err()
 			}, nil
-		})))
+		}),
+	))
 	mustRegister(t, h, "failing", testscript.Command(
-		testscript.CmdUsage{Summary: "fail inside Run"}, testscript.Both(func(*testscript.Invocation) (testscript.Task, error) {
+		testscript.CmdUsage{
+			Summary: "fail inside Run",
+		},
+		testscript.Both(func(*testscript.Invocation) (testscript.Task, error) {
 			return nil, errors.New("no work")
-		})))
+		}),
+	))
 	mustRegister(t, h, "fallbackforward", testscript.Command(
-		testscript.CmdUsage{Summary: "forward, then fall back to its own worker"}, testscript.Both(func(inv *testscript.Invocation) (testscript.Task, error) {
+		testscript.CmdUsage{
+			Summary: "forward, then fall back to its own worker",
+		},
+		testscript.Both(func(inv *testscript.Invocation) (testscript.Task, error) {
 			res := inv.Forward(testscript.Call{Name: "failing"})
 			if res.Err == nil {
 				return nil, res.Err
@@ -1624,7 +1976,8 @@ func TestFailedForwardKeepsTheReservation(t *testing.T) {
 				<-ctx.Done()
 				return "", "", ctx.Err()
 			}, nil
-		})))
+		}),
+	))
 	h.run(t, "fallbackforward &op\nprobe op\ncancel *op\nwait *op\nprobe op\n")
 	if want := []string{"running op", "unknown op"}; strings.Join(h.log, "|") != strings.Join(want, "|") {
 		t.Errorf("fallback log = %q; want the probe to see the handler's own worker behind the reservation", h.log)
@@ -1713,14 +2066,21 @@ func TestExecutionModeMatrix(t *testing.T) {
 func TestRefineRestoresAfterFailedForward(t *testing.T) {
 	h := newOperationHarness(t)
 	mustRegister(t, h, "worker", testscript.Command(
-		testscript.CmdUsage{Summary: "run in the background until canceled"}, testscript.Both(func(inv *testscript.Invocation) (testscript.Task, error) {
+		testscript.CmdUsage{
+			Summary: "run in the background until canceled",
+		},
+		testscript.Both(func(inv *testscript.Invocation) (testscript.Task, error) {
 			return func(ctx context.Context) (string, string, error) {
 				<-ctx.Done()
 				return "", "", ctx.Err()
 			}, nil
-		})))
+		}),
+	))
 	mustRegister(t, h, "failing", testscript.Command(
-		testscript.CmdUsage{Summary: "require the derivation, then fail"}, testscript.Both(func(inv *testscript.Invocation) (testscript.Task, error) {
+		testscript.CmdUsage{
+			Summary: "require the derivation, then fail",
+		},
+		testscript.Both(func(inv *testscript.Invocation) (testscript.Task, error) {
 			if inv.Context().Value(refinedKey{}) == nil {
 				return nil, errors.New("forward missing derivation")
 			}
@@ -1741,9 +2101,13 @@ func TestRefineRestoresAfterFailedForward(t *testing.T) {
 				return nil, err
 			}
 			return nil, errors.New("no work")
-		})))
+		}),
+	))
 	mustRegister(t, h, "fallbackforward", testscript.Command(
-		testscript.CmdUsage{Summary: "forward under a derivation, then fall back"}, testscript.Both(func(inv *testscript.Invocation) (testscript.Task, error) {
+		testscript.CmdUsage{
+			Summary: "forward under a derivation, then fall back",
+		},
+		testscript.Both(func(inv *testscript.Invocation) (testscript.Task, error) {
 			res := inv.Forward(testscript.Call{
 				Name: "failing",
 				Derive: func(parent context.Context) (context.Context, context.CancelFunc) {
@@ -1760,10 +2124,12 @@ func TestRefineRestoresAfterFailedForward(t *testing.T) {
 				<-ctx.Done()
 				return "", "", ctx.Err()
 			}, nil
-		})))
+		}),
+	))
 	h.run(t, "fallbackforward &op\nprobe op\ncancel *op\nwait *op\nprobe op\n")
 	want := []string{"running op", "unknown op"}
-	if !slices.Contains(h.log, "cleanup saw derivation") || slices.Contains(h.log, "cleanup missing derivation") || slices.Contains(h.log, "cleanup saw canceled ctx") {
+	if !slices.Contains(h.log, "cleanup saw derivation") || slices.Contains(h.log, "cleanup missing derivation") ||
+		slices.Contains(h.log, "cleanup saw canceled ctx") {
 		t.Errorf("log = %q; want the attempt cleanup to observe the derivation on an uncancelable context", h.log)
 	}
 	if len(h.log) != 1+len(want) || strings.Join(h.log[1:], "|") != strings.Join(want, "|") {
@@ -1777,19 +2143,27 @@ func TestRefineRestoresAfterFailedForward(t *testing.T) {
 func TestCanceledReservationAllowsFreshForward(t *testing.T) {
 	h := newOperationHarness(t)
 	mustRegister(t, h, "worker", testscript.Command(
-		testscript.CmdUsage{Summary: "run in the background until canceled"}, testscript.Both(func(inv *testscript.Invocation) (testscript.Task, error) {
+		testscript.CmdUsage{
+			Summary: "run in the background until canceled",
+		},
+		testscript.Both(func(inv *testscript.Invocation) (testscript.Task, error) {
 			return func(ctx context.Context) (string, string, error) {
 				<-ctx.Done()
 				return "", "", ctx.Err()
 			}, nil
-		})))
+		}),
+	))
 	mustRegister(t, h, "restart", testscript.Command(
-		testscript.CmdUsage{Summary: "discard the reservation, then forward fresh"}, testscript.Both(func(inv *testscript.Invocation) (testscript.Task, error) {
+		testscript.CmdUsage{
+			Summary: "discard the reservation, then forward fresh",
+		},
+		testscript.Both(func(inv *testscript.Invocation) (testscript.Task, error) {
 			if op, ok := inv.Operation(inv.OperationName); ok {
 				op.Cancel()
 			}
 			return nil, inv.Forward(testscript.Call{Name: "worker"}).Err
-		})))
+		}),
+	))
 	h.run(t, "restart &op\nprobe op\ncancel *op\nwait *op\nprobe op\n")
 	if want := []string{"running op", "unknown op"}; strings.Join(h.log, "|") != strings.Join(want, "|") {
 		t.Errorf("log = %q; want exactly one worker behind the fresh forward", h.log)
@@ -1802,24 +2176,32 @@ func TestCanceledReservationAllowsFreshForward(t *testing.T) {
 // started, the satisfied intent rejects any further forward.
 func TestReplacementScoping(t *testing.T) {
 	worker := testscript.Command(
-		testscript.CmdUsage{Summary: "run in the background until canceled"}, testscript.Both(func(inv *testscript.Invocation) (testscript.Task, error) {
+		testscript.CmdUsage{
+			Summary: "run in the background until canceled",
+		},
+		testscript.Both(func(inv *testscript.Invocation) (testscript.Task, error) {
 			return func(ctx context.Context) (string, string, error) {
 				<-ctx.Done()
 				return "", "", ctx.Err()
 			}, nil
-		}))
+		}),
+	)
 
 	// A replacement keeps the reserved name: the handler cannot rename it.
 	h := newOperationHarness(t)
 	mustRegister(t, h, "wait", testscript.Wait())
 	mustRegister(t, h, "worker", worker)
 	mustRegister(t, h, "replace", testscript.Command(
-		testscript.CmdUsage{Summary: "discard the reservation, then forward fresh"}, testscript.Both(func(inv *testscript.Invocation) (testscript.Task, error) {
+		testscript.CmdUsage{
+			Summary: "discard the reservation, then forward fresh",
+		},
+		testscript.Both(func(inv *testscript.Invocation) (testscript.Task, error) {
 			if op, ok := inv.Operation(inv.OperationName); ok {
 				op.Cancel()
 			}
 			return nil, inv.Forward(testscript.Call{Name: "worker"}).Err
-		})))
+		}),
+	))
 	h.run(t, "replace &op\ncancel *op\nwait *op\n")
 
 	// Once the replacement started, the intent is satisfied exactly once:
@@ -1829,7 +2211,10 @@ func TestReplacementScoping(t *testing.T) {
 	h = newOperationHarness(t)
 	mustRegister(t, h, "worker", worker)
 	mustRegister(t, h, "twice", testscript.Command(
-		testscript.CmdUsage{Summary: "replace the reservation, then forward again"}, testscript.Both(func(inv *testscript.Invocation) (testscript.Task, error) {
+		testscript.CmdUsage{
+			Summary: "replace the reservation, then forward again",
+		},
+		testscript.Both(func(inv *testscript.Invocation) (testscript.Task, error) {
 			if op, ok := inv.Operation(inv.OperationName); ok {
 				op.Cancel()
 			}
@@ -1837,9 +2222,15 @@ func TestReplacementScoping(t *testing.T) {
 				return nil, err
 			}
 			return nil, inv.Forward(testscript.Call{Name: "worker"}).Err
-		})))
+		}),
+	))
 	var scriptLog bytes.Buffer
-	execErr := h.engine.Execute(h.state, "testscript.txt", bufio.NewReader(strings.NewReader("twice &op\n")), &scriptLog)
+	execErr := h.engine.Execute(
+		h.state,
+		"testscript.txt",
+		bufio.NewReader(strings.NewReader("twice &op\n")),
+		&scriptLog,
+	)
 	if execErr == nil || !strings.Contains(execErr.Error(), "the background intent has already been satisfied") {
 		t.Fatalf("execute = %v; want the second forward rejected", execErr)
 	}
@@ -1856,19 +2247,27 @@ func TestReplacementScoping(t *testing.T) {
 func TestReplacementInheritsTheIntent(t *testing.T) {
 	failingWorker := func() testscript.Cmd {
 		return testscript.Command(
-			testscript.CmdUsage{Summary: "fail immediately in the background"}, testscript.Both(func(*testscript.Invocation) (testscript.Task, error) {
+			testscript.CmdUsage{
+				Summary: "fail immediately in the background",
+			},
+			testscript.Both(func(*testscript.Invocation) (testscript.Task, error) {
 				return func(context.Context) (string, string, error) {
 					return "", "", testscript.OperationFailed(errors.New("boom"))
 				}, nil
-			}))
+			}),
+		)
 	}
 	restart := testscript.Command(
-		testscript.CmdUsage{Summary: "discard the reservation, then forward fresh"}, testscript.Both(func(inv *testscript.Invocation) (testscript.Task, error) {
+		testscript.CmdUsage{
+			Summary: "discard the reservation, then forward fresh",
+		},
+		testscript.Both(func(inv *testscript.Invocation) (testscript.Task, error) {
 			if op, ok := inv.Operation(inv.OperationName); ok {
 				op.Cancel()
 			}
 			return nil, inv.Forward(testscript.Call{Name: "worker"}).Err
-		}))
+		}),
+	)
 
 	h := newOperationHarness(t)
 	mustRegister(t, h, "worker", failingWorker())
@@ -1898,16 +2297,25 @@ func TestReservedOperationLifecycle(t *testing.T) {
 	h := newOperationHarness(t)
 	mustRegister(t, h, "wait", testscript.Wait())
 	mustRegister(t, h, "worker", testscript.Command(
-		testscript.CmdUsage{Summary: "run in the background until canceled"}, testscript.Both(func(inv *testscript.Invocation) (testscript.Task, error) {
+		testscript.CmdUsage{
+			Summary: "run in the background until canceled",
+		},
+		testscript.Both(func(inv *testscript.Invocation) (testscript.Task, error) {
 			return func(ctx context.Context) (string, string, error) {
 				<-ctx.Done()
 				return "", "", ctx.Err()
 			}, nil
-		})))
+		}),
+	))
 	mustRegister(t, h, "renamer", testscript.Command(
-		testscript.CmdUsage{Summary: "forward to the named command", Block: "<action...>"}, testscript.Both(func(inv *testscript.Invocation) (testscript.Task, error) {
+		testscript.CmdUsage{
+			Summary: "forward to the named command",
+			Block:   "<action...>",
+		},
+		testscript.Both(func(inv *testscript.Invocation) (testscript.Task, error) {
 			return nil, inv.Forward(testscript.Call{Name: "worker"}).Err
-		})))
+		}),
+	))
 	h.run(t, "renamer &first do\nend\ncancel *first\nwait *first\n")
 
 	// A reserved operation fails waits instead of deadlocking: the waiting
@@ -1916,14 +2324,19 @@ func TestReservedOperationLifecycle(t *testing.T) {
 	h = newOperationHarness(t)
 	mustRegister(t, h, "wait", testscript.Wait())
 	mustRegister(t, h, "selfwait", testscript.Command(
-		testscript.CmdUsage{Summary: "wait for this statement's reserved operation", Block: "<action...>"}, testscript.Both(func(inv *testscript.Invocation) (testscript.Task, error) {
+		testscript.CmdUsage{
+			Summary: "wait for this statement's reserved operation",
+			Block:   "<action...>",
+		},
+		testscript.Both(func(inv *testscript.Invocation) (testscript.Task, error) {
 			op, ok := inv.Operation(inv.OperationName)
 			if !ok {
 				return nil, errors.New("reservation missing")
 			}
 			_, err := op.Wait(context.Background())
 			return nil, err
-		})))
+		}),
+	))
 	// A background block header reserves its operation; waiting for a
 	// reserved operation fails deterministically instead of deadlocking
 	// (its initiation depends on the handler returning).
@@ -1937,14 +2350,21 @@ func TestReservedOperationLifecycle(t *testing.T) {
 	// stays owned and reported at the disposal.
 	h = newOperationHarness(t)
 	mustRegister(t, h, "worker", testscript.Command(
-		testscript.CmdUsage{Summary: "run in the background until canceled"}, testscript.Both(func(inv *testscript.Invocation) (testscript.Task, error) {
+		testscript.CmdUsage{
+			Summary: "run in the background until canceled",
+		},
+		testscript.Both(func(inv *testscript.Invocation) (testscript.Task, error) {
 			return func(ctx context.Context) (string, string, error) {
 				<-ctx.Done()
 				return "", "", ctx.Err()
 			}, nil
-		})))
+		}),
+	))
 	mustRegister(t, h, "stranded", testscript.Command(
-		testscript.CmdUsage{Summary: "start a worker and panic"}, testscript.Both(func(inv *testscript.Invocation) (testscript.Task, error) {
+		testscript.CmdUsage{
+			Summary: "start a worker and panic",
+		},
+		testscript.Both(func(inv *testscript.Invocation) (testscript.Task, error) {
 			defer func() {
 				if r := recover(); r != nil {
 					h.appendLog("recovered")
@@ -1954,7 +2374,8 @@ func TestReservedOperationLifecycle(t *testing.T) {
 				return nil, err
 			}
 			panic("handler panicked after reserving")
-		})))
+		}),
+	))
 
 	// A handler that recovers a panic that crossed a delegated forward:
 	// the forward already started the operation — the intent is satisfied —
@@ -1982,7 +2403,10 @@ func TestOperationResource(t *testing.T) {
 	mustRegister(t, h, "cancel", testscript.Cancel())
 	type session struct{ name string }
 	mustRegister(t, h, "openres", testscript.Command(
-		testscript.CmdUsage{Summary: "publish a session resource"}, testscript.Both(func(inv *testscript.Invocation) (testscript.Task, error) {
+		testscript.CmdUsage{
+			Summary: "publish a session resource",
+		},
+		testscript.Both(func(inv *testscript.Invocation) (testscript.Task, error) {
 			res := &session{name: inv.OperationName}
 			if err := inv.Publish(res); err != nil {
 				return nil, err
@@ -1991,9 +2415,14 @@ func TestOperationResource(t *testing.T) {
 				<-ctx.Done()
 				return "", "", ctx.Err()
 			}, nil
-		})))
+		}),
+	))
 	mustRegister(t, h, "peek", testscript.Command(
-		testscript.CmdUsage{Summary: "read the published resource", Args: "name"}, testscript.Handlers{Foreground: func(inv *testscript.Invocation) (testscript.Task, error) {
+		testscript.CmdUsage{
+			Summary: "read the published resource",
+			Args:    "name",
+		},
+		testscript.Handlers{Foreground: func(inv *testscript.Invocation) (testscript.Task, error) {
 			op, ok := inv.Operation(inv.Args[0])
 			if !ok {
 				return nil, errors.New("operation missing")
@@ -2004,7 +2433,8 @@ func TestOperationResource(t *testing.T) {
 			}
 			h.appendLog("peek " + v.(*session).name)
 			return nil, nil
-		}}))
+		}},
+	))
 
 	h.run(t, "openres &s\npeek s\n")
 	if want := []string{"peek s"}; strings.Join(h.log, "|") != strings.Join(want, "|") {
@@ -2022,7 +2452,10 @@ func TestOperationResource(t *testing.T) {
 	h = newOperationHarness(t)
 	var retained *testscript.Operation
 	mustRegister(t, h, "openres", testscript.Command(
-		testscript.CmdUsage{Summary: "publish and retain"}, testscript.Both(func(inv *testscript.Invocation) (testscript.Task, error) {
+		testscript.CmdUsage{
+			Summary: "publish and retain",
+		},
+		testscript.Both(func(inv *testscript.Invocation) (testscript.Task, error) {
 			if err := inv.Publish(&session{name: "r"}); err != nil {
 				return nil, err
 			}
@@ -2031,13 +2464,18 @@ func TestOperationResource(t *testing.T) {
 				<-ctx.Done()
 				return "", "", ctx.Err()
 			}, nil
-		})))
+		}),
+	))
 	mustRegister(t, h, "peekretained", testscript.Command(
-		testscript.CmdUsage{Summary: "read the retained operation's resource"}, testscript.Handlers{Foreground: func(inv *testscript.Invocation) (testscript.Task, error) {
+		testscript.CmdUsage{
+			Summary: "read the retained operation's resource",
+		},
+		testscript.Handlers{Foreground: func(inv *testscript.Invocation) (testscript.Task, error) {
 			_, ok := retained.Resource()
 			h.appendLog(fmt.Sprintf("available=%v", ok))
 			return nil, nil
-		}}))
+		}},
+	))
 
 	h.run(t, "openres &r\npeekretained\n")
 	if want := []string{"available=true"}; strings.Join(h.log, "|") != strings.Join(want, "|") {
@@ -2055,9 +2493,13 @@ func TestOperationResource(t *testing.T) {
 func TestPublishRejections(t *testing.T) {
 	publishH := newOperationHarness(t)
 	mustRegister(t, publishH, "publish", testscript.Command(
-		testscript.CmdUsage{Summary: "publish in the foreground"}, testscript.Handlers{Foreground: func(inv *testscript.Invocation) (testscript.Task, error) {
+		testscript.CmdUsage{
+			Summary: "publish in the foreground",
+		},
+		testscript.Handlers{Foreground: func(inv *testscript.Invocation) (testscript.Task, error) {
 			return nil, inv.Publish("x")
-		}}))
+		}},
+	))
 	err := publishH.runErr(t, "publish\n")
 	if !strings.Contains(err.Error(), "no background reservation to publish into") {
 		t.Fatalf("error = %v; want the foreground publication rejected", err)
@@ -2066,12 +2508,16 @@ func TestPublishRejections(t *testing.T) {
 	// A second publication on the same operation is rejected.
 	h := newOperationHarness(t)
 	mustRegister(t, h, "twice", testscript.Command(
-		testscript.CmdUsage{Summary: "publish twice"}, testscript.Both(func(inv *testscript.Invocation) (testscript.Task, error) {
+		testscript.CmdUsage{
+			Summary: "publish twice",
+		},
+		testscript.Both(func(inv *testscript.Invocation) (testscript.Task, error) {
 			if err := inv.Publish("first"); err != nil {
 				return nil, err
 			}
 			return nil, inv.Publish("second")
-		})))
+		}),
+	))
 	err = h.runErr(t, "twice &t\n")
 	if !strings.Contains(err.Error(), "already published a value") {
 		t.Fatalf("error = %v; want the double publication rejected", err)
@@ -2084,12 +2530,16 @@ func TestPublishRejections(t *testing.T) {
 	// fails and the value never becomes observable.
 	discardH := newOperationHarness(t)
 	mustRegister(t, discardH, "discarder", testscript.Command(
-		testscript.CmdUsage{Summary: "cancel the reservation, then publish"}, testscript.Both(func(inv *testscript.Invocation) (testscript.Task, error) {
+		testscript.CmdUsage{
+			Summary: "cancel the reservation, then publish",
+		},
+		testscript.Both(func(inv *testscript.Invocation) (testscript.Task, error) {
 			if op, ok := inv.Operation(inv.OperationName); ok {
 				op.Cancel()
 			}
 			return nil, inv.Publish("late")
-		})))
+		}),
+	))
 	err = discardH.runErr(t, "discarder &d\n")
 	if !strings.Contains(err.Error(), "no longer pending") {
 		t.Fatalf("error = %v; want the discarded reservation's publication rejected", err)
@@ -2110,7 +2560,10 @@ func TestPublishFailedInitiation(t *testing.T) {
 	var retained *testscript.Operation
 	h := newOperationHarness(t)
 	mustRegister(t, h, "openres", testscript.Command(
-		testscript.CmdUsage{Summary: "publish, then fail initiation"}, testscript.Both(func(inv *testscript.Invocation) (testscript.Task, error) {
+		testscript.CmdUsage{
+			Summary: "publish, then fail initiation",
+		},
+		testscript.Both(func(inv *testscript.Invocation) (testscript.Task, error) {
 			r := &res{name: "lost"}
 			if err := inv.Publish(r); err != nil {
 				return nil, err
@@ -2118,16 +2571,21 @@ func TestPublishFailedInitiation(t *testing.T) {
 			retained, _ = inv.Operation(inv.OperationName)
 			closed = append(closed, r.name)
 			return nil, testscript.OperationFailed(errors.New("open failed after publishing"))
-		})))
+		}),
+	))
 	mustRegister(t, h, "peeklost", testscript.Command(
-		testscript.CmdUsage{Summary: "read the retained operation's resource"}, testscript.Handlers{Foreground: func(inv *testscript.Invocation) (testscript.Task, error) {
+		testscript.CmdUsage{
+			Summary: "read the retained operation's resource",
+		},
+		testscript.Handlers{Foreground: func(inv *testscript.Invocation) (testscript.Task, error) {
 			_, ok := retained.Resource()
 			if ok {
 				return nil, errors.New("the failed producer's value is still published")
 			}
 			h.appendLog("rolled back")
 			return nil, nil
-		}}))
+		}},
+	))
 
 	// The tolerable failure lets the script continue: the engine's rollback
 	// is observable in the same script.
@@ -2153,21 +2611,32 @@ func TestPublishForwardFailureRollsBack(t *testing.T) {
 		h := newOperationHarness(t)
 		mustRegister(t, h, "wait", testscript.Wait())
 		mustRegister(t, h, "worker", testscript.Command(
-			testscript.CmdUsage{Summary: "run in the background until canceled"}, testscript.Both(func(inv *testscript.Invocation) (testscript.Task, error) {
+			testscript.CmdUsage{
+				Summary: "run in the background until canceled",
+			},
+			testscript.Both(func(inv *testscript.Invocation) (testscript.Task, error) {
 				return func(ctx context.Context) (string, string, error) {
 					<-ctx.Done()
 					return "", "", ctx.Err()
 				}, nil
-			})))
+			}),
+		))
 		mustRegister(t, h, "producer", testscript.Command(
-			testscript.CmdUsage{Summary: "publish the dead resource, then fail"}, testscript.Both(func(inv *testscript.Invocation) (testscript.Task, error) {
+			testscript.CmdUsage{
+				Summary: "publish the dead resource, then fail",
+			},
+			testscript.Both(func(inv *testscript.Invocation) (testscript.Task, error) {
 				if err := inv.Publish(&res{name: "dead"}); err != nil {
 					return nil, err
 				}
 				return nil, errors.New("no work")
-			})))
+			}),
+		))
 		mustRegister(t, h, "freshproducer", testscript.Command(
-			testscript.CmdUsage{Summary: "publish the fresh resource"}, testscript.Both(func(inv *testscript.Invocation) (testscript.Task, error) {
+			testscript.CmdUsage{
+				Summary: "publish the fresh resource",
+			},
+			testscript.Both(func(inv *testscript.Invocation) (testscript.Task, error) {
 				if err := inv.Publish(&res{name: "fresh"}); err != nil {
 					return nil, err
 				}
@@ -2175,9 +2644,14 @@ func TestPublishForwardFailureRollsBack(t *testing.T) {
 					<-ctx.Done()
 					return "", "", ctx.Err()
 				}, nil
-			})))
+			}),
+		))
 		mustRegister(t, h, "chain", testscript.Command(
-			testscript.CmdUsage{Summary: "forward to each named command in turn", Args: "<command>..."}, testscript.Both(func(inv *testscript.Invocation) (testscript.Task, error) {
+			testscript.CmdUsage{
+				Summary: "forward to each named command in turn",
+				Args:    "<command>...",
+			},
+			testscript.Both(func(inv *testscript.Invocation) (testscript.Task, error) {
 				for _, name := range inv.Args {
 					if res := inv.Forward(testscript.Call{Name: name}); res.Err == nil {
 						return nil, nil
@@ -2187,9 +2661,14 @@ func TestPublishForwardFailureRollsBack(t *testing.T) {
 					<-ctx.Done()
 					return "", "", ctx.Err()
 				}, nil
-			})))
+			}),
+		))
 		mustRegister(t, h, "peek", testscript.Command(
-			testscript.CmdUsage{Summary: "read the referenced resource", Args: "*ref"}, testscript.Handlers{Foreground: func(inv *testscript.Invocation) (testscript.Task, error) {
+			testscript.CmdUsage{
+				Summary: "read the referenced resource",
+				Args:    "*ref",
+			},
+			testscript.Handlers{Foreground: func(inv *testscript.Invocation) (testscript.Task, error) {
 				op, err := inv.ResolveRef(inv.Raw[0])
 				if err != nil {
 					return nil, err
@@ -2201,7 +2680,8 @@ func TestPublishForwardFailureRollsBack(t *testing.T) {
 				}
 				h.appendLog("serves " + v.(*res).name)
 				return nil, nil
-			}}))
+			}},
+		))
 		return h
 	}
 
@@ -2225,7 +2705,11 @@ func TestPublishForwardFailureRollsBack(t *testing.T) {
 	// the failed attempt does not strip it, and the fallback task serves it.
 	h = newH(t)
 	mustRegister(t, h, "chainpub", testscript.Command(
-		testscript.CmdUsage{Summary: "publish, then forward to each named command in turn", Args: "<command>..."}, testscript.Both(func(inv *testscript.Invocation) (testscript.Task, error) {
+		testscript.CmdUsage{
+			Summary: "publish, then forward to each named command in turn",
+			Args:    "<command>...",
+		},
+		testscript.Both(func(inv *testscript.Invocation) (testscript.Task, error) {
 			if err := inv.Publish(&res{name: "chainval"}); err != nil {
 				return nil, err
 			}
@@ -2238,7 +2722,8 @@ func TestPublishForwardFailureRollsBack(t *testing.T) {
 				<-ctx.Done()
 				return "", "", ctx.Err()
 			}, nil
-		})))
+		}),
+	))
 	h.run(t, "chainpub producer &op\npeek *op\nprobe op\n")
 	if want := []string{"serves chainval", "running op"}; strings.Join(h.log, "|") != strings.Join(want, "|") {
 		t.Errorf("log = %q; want %q", h.log, want)

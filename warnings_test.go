@@ -16,16 +16,33 @@ func TestDeprecationWarnings(t *testing.T) {
 	h := newHarness(t, context.Background(), nil, nil)
 	mustRegister(t, h, "blocky", &blockRecorder{h: h, times: 3})
 	mustRegister(t, h, "oldway", testscript.Command(
-		testscript.CmdUsage{Summary: "use the deprecated form"}, testscript.Handlers{Foreground: func(inv *testscript.Invocation) (testscript.Task, error) {
+		testscript.CmdUsage{
+			Summary: "use the deprecated form",
+		},
+		testscript.Handlers{Foreground: func(inv *testscript.Invocation) (testscript.Task, error) {
 			inv.Deprecate("write newway instead")
 			h.appendLog("oldway ran")
 			return nil, nil
-		}}))
+		}},
+	))
 
 	// blocky re-executes the same statement three times: three runs, one
 	// warning.
 	out := h.run(t, "oldway\noldway\nblocky 3 do\noldway\nend\n")
-	if want := []string{"oldway ran", "oldway ran", "blocky 3 empty=false", "oldway ran", "oldway ran", "oldway ran"}; strings.Join(h.log, "|") != strings.Join(want, "|") {
+	if want := []string{
+		"oldway ran",
+		"oldway ran",
+		"blocky 3 empty=false",
+		"oldway ran",
+		"oldway ran",
+		"oldway ran",
+	}; strings.Join(
+		h.log,
+		"|",
+	) != strings.Join(
+		want,
+		"|",
+	) {
 		t.Errorf("log = %q; want every execution to run", h.log)
 	}
 
