@@ -885,7 +885,7 @@ func iterLines(name, stdout string) (iter.Seq[string], error) {
 //
 // A restoration failure is engine-classified and joins the outcome without
 // replacing a more significant error; on a panic it is logged and the panic
-// unwinds with its original value and stack.
+// unwinds with its original value.
 func iterate(inv *Invocation, name string, values iter.Seq[string]) (err error) {
 	s := inv.State
 	prev, hadPrev := s.LookupEnv(name)
@@ -914,19 +914,11 @@ func iterate(inv *Invocation, name string, values iter.Seq[string]) (err error) 
 		if err := inv.Context().Err(); err != nil {
 			return err
 		}
-		if strings.IndexByte(value, 0) >= 0 {
-			// The sources already rejected NUL values; a source that yields
-			// one anyway must not bind it.
-			return OperationFailed(fmt.Errorf("iteration value for %s contains a NUL byte", name))
-		}
 		bound = true
 		if err := s.Setenv(name, value); err != nil {
 			return internal(fmt.Errorf("set %s: %w", name, err))
 		}
 		if res := inv.InvokeBlock(); res.Err != nil {
-			// The block's outcome propagates as it is: classified failures
-			// and control outcomes alike, through the engine's ordinary
-			// evaluation at the statement.
 			return res.Err
 		}
 	}

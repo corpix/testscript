@@ -49,29 +49,18 @@ func argWant(values ...string) []string {
 	return out
 }
 
-// newIterHarness wires the standard toolbox around the iter command.
-func newIterHarness(t *testing.T, ctx context.Context, env []string) *harness {
+// newIterHarness wires the harness with the argument recorder the iter
+// tests share; the built-in commands, including iter, come from the default
+// engine the harness already configures.
+func newIterHarness(t *testing.T, ctx context.Context) *harness {
 	t.Helper()
-	h := newHarness(t, ctx, env, nil)
-	for name, cmd := range map[string]testscript.Cmd{
-		"iter":    testscript.Iter(),
-		"echo":    testscript.Echo(),
-		"stdout":  testscript.Stdout(),
-		"stderr":  testscript.Stderr(),
-		"env":     testscript.Env(),
-		"capture": testscript.Capture(),
-		"cat":     testscript.Cat(),
-		"exists":  testscript.Exists(),
-		"with":    testscript.With(),
-		"onearg":  &argRecorder{h: h},
-	} {
-		mustRegister(t, h, name, cmd)
-	}
+	h := newHarness(t, ctx, nil, nil)
+	mustRegister(t, h, "onearg", &argRecorder{h: h})
 	return h
 }
 
 func TestIterValuesInOrder(t *testing.T) {
-	h := newIterHarness(t, context.Background(), nil)
+	h := newIterHarness(t, context.Background())
 	out := h.run(t, "iter values HOST router1 router2 router3 do\n    echo $HOST\nend\nstdout '^router3$'\n")
 	if n := strings.Count(out, "> echo $HOST"); n != 3 {
 		t.Errorf("transcript shows %d block executions; want 3:\n%s", n, out)
@@ -82,7 +71,7 @@ func TestIterValuesInOrder(t *testing.T) {
 // iteration value: quoting preserves spaces, an empty argument is one empty
 // value, and no value is word-split, re-expanded, or reinterpreted.
 func TestIterValuesOneArgumentPerValue(t *testing.T) {
-	h := newIterHarness(t, context.Background(), nil)
+	h := newIterHarness(t, context.Background())
 	h.run(t, `env D=RECURSED
 iter values VALUE 'hello world' '' $D '$D' do
     onearg $VALUE
@@ -95,7 +84,7 @@ end
 }
 
 func TestIterValuesEmptySequence(t *testing.T) {
-	h := newIterHarness(t, context.Background(), nil)
+	h := newIterHarness(t, context.Background())
 	out := h.run(t, "iter values ITEM do\n    echo unreachable\nend\necho after\n")
 	if strings.Contains(out, "unreachable") {
 		t.Errorf("transcript = %q; want the block never to execute", out)
@@ -109,7 +98,7 @@ func TestIterValuesEmptySequence(t *testing.T) {
 // the iteration begins: changes made during the iteration do not reach the
 // remaining values.
 func TestIterValuesExpandOnce(t *testing.T) {
-	h := newIterHarness(t, context.Background(), nil)
+	h := newIterHarness(t, context.Background())
 	h.run(t, `env VALUE=initial
 iter values ITEM $VALUE second third do
     env VALUE=changed
@@ -143,7 +132,7 @@ func TestIterLinesTable(t *testing.T) {
 		{"last line without LF", "a\nb", []string{"a", "b"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			h := newIterHarness(t, context.Background(), nil)
+			h := newIterHarness(t, context.Background())
 			mustRegister(t, h, "emit", emitter(tc.input, ""))
 			h.run(t, "emit\niter lines VALUE do\n    onearg $VALUE\nend\n")
 			want := argWant(tc.want...)
@@ -155,7 +144,7 @@ func TestIterLinesTable(t *testing.T) {
 }
 
 func TestIterLinesLongLine(t *testing.T) {
-	h := newIterHarness(t, context.Background(), nil)
+	h := newIterHarness(t, context.Background())
 	long := strings.Repeat("x", 256*1024)
 	mustRegister(t, h, "emit", emitter(long+"\nshort\n", ""))
 	h.run(t, "emit\niter lines L do\n    onearg $L\nend\n")
@@ -169,7 +158,7 @@ func TestIterLinesLongLine(t *testing.T) {
 // the first iteration: output the block produces does not change what the
 // iterator visits.
 func TestIterLinesSnapshot(t *testing.T) {
-	h := newIterHarness(t, context.Background(), nil)
+	h := newIterHarness(t, context.Background())
 	mustRegister(t, h, "emit", emitter("first\nsecond\n", ""))
 	mustRegister(t, h, "loud", emitter("noise\n", ""))
 	h.run(t, `emit
@@ -192,7 +181,7 @@ end
 // variable is never bound, and the classification is absorbable by an
 // expectation like any operation failure.
 func TestIterNULRejected(t *testing.T) {
-	h := newIterHarness(t, context.Background(), nil)
+	h := newIterHarness(t, context.Background())
 	mustRegister(t, h, "emit", emitter("bad\x00value\n", ""))
 	err := h.runErr(t, "env KEEP=before\nemit\niter lines KEEP do\n    onearg unreachable\nend\n")
 	if !errors.Is(err, testscript.ErrOperation) || !strings.Contains(err.Error(), "NUL") {
@@ -206,13 +195,13 @@ func TestIterNULRejected(t *testing.T) {
 	}
 
 	// The `?` prefix tolerates it, and the script continues.
-	h2 := newIterHarness(t, context.Background(), nil)
+	h2 := newIterHarness(t, context.Background())
 	mustRegister(t, h2, "emit", emitter("bad\x00value\n", ""))
 	h2.run(t, "emit\n? iter lines ITEM do\n    onearg unreachable\nend\necho after\n")
 
 	// The values source rejects a NUL value the same way. A parsed script
 	// cannot carry a NUL argument, so the invocation is programmatic.
-	h3 := newIterHarness(t, context.Background(), nil)
+	h3 := newIterHarness(t, context.Background())
 	mustRegister(t, h3, "nulvalues", testscript.Command(
 		testscript.CmdUsage{Summary: "iterate over a value with a NUL byte", Block: "<action...>"},
 		testscript.Handlers{Foreground: func(inv *testscript.Invocation) (testscript.Task, error) {
@@ -240,7 +229,7 @@ func TestIterNULRejected(t *testing.T) {
 // an absent variable becomes absent again, an empty value stays an assigned
 // empty value, and a nonempty value comes back exactly.
 func TestIterRestoresPriorValue(t *testing.T) {
-	h := newIterHarness(t, context.Background(), nil)
+	h := newIterHarness(t, context.Background())
 
 	h.run(t, "iter values A one do\n    onearg $A\nend\n")
 	if _, ok := h.state.LookupEnv("A"); ok {
@@ -271,7 +260,7 @@ func TestIterSubprocessInheritance(t *testing.T) {
 	if _, err := exec.LookPath("sh"); err != nil {
 		t.Skip("sh not available")
 	}
-	h := newIterHarness(t, context.Background(), nil)
+	h := newIterHarness(t, context.Background())
 	h.run(t, `iter values V alice bob do
     exec sh -c 'printf "%s\n" "$V"'
 end
@@ -286,7 +275,7 @@ stdout '^unset$'
 // next iteration assigns its own value, and that the original value is
 // restored regardless — while unrelated assignments persist.
 func TestIterAssignmentsInsideBlock(t *testing.T) {
-	h := newIterHarness(t, context.Background(), nil)
+	h := newIterHarness(t, context.Background())
 	h.run(t, `env ITEM=original
 iter values ITEM first second do
     echo $ITEM
@@ -307,7 +296,7 @@ stdout '^OTHER=persisted$'
 // TestIterNestedSameName pins that the inner iterator restores the outer
 // iterator's current value when it exits.
 func TestIterNestedSameName(t *testing.T) {
-	h := newIterHarness(t, context.Background(), nil)
+	h := newIterHarness(t, context.Background())
 	h.run(t, `env ITEM=original
 iter values ITEM outer1 outer2 do
     onearg $ITEM
@@ -329,7 +318,7 @@ stdout '^ITEM=original$'
 }
 
 func TestIterNestedDistinctNames(t *testing.T) {
-	h := newIterHarness(t, context.Background(), nil)
+	h := newIterHarness(t, context.Background())
 	h.run(t, `iter values HOST r1 r2 do
     iter values IFACE eth0 eth1 do
         onearg $HOST-$IFACE
@@ -345,7 +334,7 @@ end
 // TestIterNestedLines iterates nested iterators over independently captured
 // inputs: the inner source reads the stdout the outer block last produced.
 func TestIterNestedLines(t *testing.T) {
-	h := newIterHarness(t, context.Background(), nil)
+	h := newIterHarness(t, context.Background())
 	mustRegister(t, h, "emitouter", emitter("x\ny\n", ""))
 	mustRegister(t, h, "emitinner", emitter("i\n", ""))
 	h.run(t, `emitouter
@@ -364,8 +353,8 @@ end
 }
 
 func TestIterStateIsolation(t *testing.T) {
-	h1 := newIterHarness(t, context.Background(), nil)
-	h2 := newIterHarness(t, context.Background(), nil)
+	h1 := newIterHarness(t, context.Background())
+	h2 := newIterHarness(t, context.Background())
 	h1.run(t, "iter values V x do\n    onearg $V\nend\n")
 	if _, ok := h2.state.LookupEnv("V"); ok {
 		t.Error("V is set in the second state; want the script states isolated")
@@ -392,7 +381,7 @@ func TestIterRestoresAfterFailures(t *testing.T) {
 		{"removes absent", "", "opfail", false, ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			h := newIterHarness(t, context.Background(), nil)
+			h := newIterHarness(t, context.Background())
 			script := tc.setup + "iter values ITEM first second do\n    " + tc.cmd + "\nend\necho unreachable\n"
 			if err := h.runErr(t, script); err == nil {
 				t.Fatal("the failing block did not fail the script")
@@ -409,7 +398,7 @@ func TestIterRestoresAfterFailures(t *testing.T) {
 // script cleanly — the control outcome propagates untouched — and that the
 // variable is restored on the way out.
 func TestIterRestoresAfterStop(t *testing.T) {
-	h := newIterHarness(t, context.Background(), nil)
+	h := newIterHarness(t, context.Background())
 	out := h.run(t, "env ITEM=original\niter values ITEM first do\nstop\nend\necho unreachable\n")
 	if strings.Contains(out, "unreachable") {
 		t.Errorf("transcript = %q; want the stop to end the script", out)
@@ -427,7 +416,7 @@ func TestIterRestoresAfterStop(t *testing.T) {
 func TestIterRestoresAfterCancellation(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	h := newIterHarness(t, ctx, nil)
+	h := newIterHarness(t, ctx)
 	started := make(chan struct{})
 	mustRegister(t, h, "hang", testscript.Command(
 		testscript.CmdUsage{Summary: "block until the context is done"},
@@ -461,10 +450,57 @@ func TestIterRestoresAfterCancellation(t *testing.T) {
 	}
 }
 
+// TestIterCancellationBetweenIterations pins the per-value cancellation
+// check: the context is spent after a successful block execution, so the
+// next value is not visited, the context outcome propagates, and the bound
+// variable is restored.
+func TestIterCancellationBetweenIterations(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	h := newIterHarness(t, ctx)
+	started := make(chan struct{})
+	release := make(chan struct{})
+	mustRegister(t, h, "hold", testscript.Command(
+		testscript.CmdUsage{Summary: "block until released"},
+		testscript.Handlers{Foreground: func(inv *testscript.Invocation) (testscript.Task, error) {
+			return func(context.Context) (string, string, error) {
+				close(started)
+				<-release
+				return "", "", nil
+			}, nil
+		}},
+	))
+
+	done := make(chan error, 1)
+	go func() {
+		var log bytes.Buffer
+		done <- h.engine.Execute(
+			h.state,
+			"testscript.txt",
+			bufio.NewReader(strings.NewReader("iter values ITEM first second do\nonearg $ITEM\nhold\nend\n")),
+			&log,
+		)
+	}()
+	<-started
+	// The cancellation lands while the first block's task is still running;
+	// the block itself succeeds once released.
+	cancel()
+	close(release)
+	if err := <-done; !errors.Is(err, context.Canceled) {
+		t.Fatalf("error = %v; want the context outcome propagated", err)
+	}
+	if want := argWant("first"); !slices.Equal(h.log, want) {
+		t.Errorf("log = %q; want exactly one block execution", h.log)
+	}
+	if _, ok := h.state.LookupEnv("ITEM"); ok {
+		t.Error("ITEM is set; want the bound variable unbound after the cancellation")
+	}
+}
+
 // TestIterCanceledBeforeBegin pins the cancellation check before the first
 // iteration: nothing is bound and no block executes.
 func TestIterCanceledBeforeBegin(t *testing.T) {
-	h := newIterHarness(t, context.Background(), nil)
+	h := newIterHarness(t, context.Background())
 	mustRegister(t, h, "spentiter", testscript.Command(
 		testscript.CmdUsage{Summary: "iterate under an already-expired context", Block: "<action...>"},
 		testscript.Handlers{Foreground: func(inv *testscript.Invocation) (testscript.Task, error) {
@@ -497,7 +533,7 @@ func TestIterCanceledBeforeBegin(t *testing.T) {
 // TestIterPanicRestoresVariable pins that restoration runs during panic
 // unwinding, and that the panic itself is not swallowed.
 func TestIterPanicRestoresVariable(t *testing.T) {
-	h := newIterHarness(t, context.Background(), nil)
+	h := newIterHarness(t, context.Background())
 	mustRegister(t, h, "panicnow", testscript.Command(
 		testscript.CmdUsage{Summary: "panic"},
 		testscript.Handlers{Foreground: func(inv *testscript.Invocation) (testscript.Task, error) {
@@ -552,7 +588,7 @@ func TestIterBackgroundOperationsKeepOwners(t *testing.T) {
 // TestIterExpectedFailureContinues pins that an expected failure handled
 // inside the block does not terminate the iteration.
 func TestIterExpectedFailureContinues(t *testing.T) {
-	h := newIterHarness(t, context.Background(), nil)
+	h := newIterHarness(t, context.Background())
 	h.run(t, `iter values ITEM first second do
     ? exists missing.txt
     echo $ITEM
@@ -568,7 +604,7 @@ stdout '^second$'
 // failure stops the iteration: later values are not visited, and the
 // original classified outcome reaches the statement.
 func TestIterStopsAfterUnhandledFailure(t *testing.T) {
-	h := newIterHarness(t, context.Background(), nil)
+	h := newIterHarness(t, context.Background())
 	err := h.runErr(t, `iter values ITEM one two three do
     echo $ITEM
     exists missing.txt
@@ -586,7 +622,7 @@ end
 // the buffers hold the last block execution's output, and an empty sequence
 // preserves both streams.
 func TestIterOutputSemantics(t *testing.T) {
-	h := newIterHarness(t, context.Background(), nil)
+	h := newIterHarness(t, context.Background())
 	mustRegister(t, h, "emit", emitter("kept\n", "diag\n"))
 	h.run(t, "iter values I first second third do\n    echo $I\nend\nstdout '^third$'\n")
 
@@ -604,7 +640,7 @@ func TestIterOutputSemantics(t *testing.T) {
 // output in the result, keeps it out of the state's buffers, and restores
 // the variable before the nested invocation returns.
 func TestIterUnderCaptureOutput(t *testing.T) {
-	h := newIterHarness(t, context.Background(), nil)
+	h := newIterHarness(t, context.Background())
 	var res testscript.Result
 	mustRegister(t, h, "itercap", testscript.Command(
 		testscript.CmdUsage{Summary: "iterate under a capture", Block: "<action...>"},
@@ -642,39 +678,12 @@ func TestIterUnderCaptureOutput(t *testing.T) {
 	}
 }
 
-// iterScopeHarness registers the scoped resource commands the with
-// composition shares: open binds use into the scope and registers the
-// closing cleanup, recording every step.
-func iterScopeHarness(t *testing.T) *harness {
-	h := newIterHarness(t, context.Background(), nil)
-	mustRegister(t, h, "open", testscript.Command(
-		testscript.CmdUsage{Summary: "bind use and register a cleanup", Args: "name"},
-		testscript.Handlers{Foreground: func(inv *testscript.Invocation) (testscript.Task, error) {
-			s := inv.Scope()
-			name := inv.Args[0]
-			if err := s.OnCleanup(func(context.Context) error {
-				h.appendLog("close " + name)
-				return nil
-			}); err != nil {
-				return nil, err
-			}
-			return nil, s.Bind("use", testscript.Command(
-				testscript.CmdUsage{Summary: "use " + name},
-				testscript.Handlers{Foreground: func(inv *testscript.Invocation) (testscript.Task, error) {
-					h.appendLog("use " + name)
-					return nil, nil
-				}},
-			))
-		}},
-	))
-	return h
-}
-
 // TestIterScopeSemantics pins that the block executes in the existing scope:
 // commands bound by an enclosing with stay available inside the iteration,
-// and a with inside the block opens a fresh resource per iteration.
+// and a with inside the block opens a fresh resource per iteration. The
+// scoped resource commands come from the with tests' harness.
 func TestIterScopeSemantics(t *testing.T) {
-	h := iterScopeHarness(t)
+	h := withResourceHarness(t)
 	h.run(t, `with open db do
     iter values I one two do
         use
@@ -697,7 +706,7 @@ end
 // propagates as a control outcome — not collapsed into a failure — and the
 // enclosing scope still disposes.
 func TestIterControlOutcomeThroughWith(t *testing.T) {
-	h := iterScopeHarness(t)
+	h := withResourceHarness(t)
 	out := h.run(t, "with open db do\niter values I one do\nstop\nend\nend\necho unreachable\n")
 	if strings.Contains(out, "unreachable") {
 		t.Errorf("transcript = %q; want the stop to end the script", out)
@@ -727,7 +736,7 @@ func TestIterUsage(t *testing.T) {
 		{"background named", "iter values ITEM one &job do\n    onearg $ITEM\nend\n"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			h := newIterHarness(t, context.Background(), nil)
+			h := newIterHarness(t, context.Background())
 			err := h.runErr(t, tc.script)
 			if !errors.Is(err, testscript.ErrUsage) {
 				t.Fatalf("error = %v; want a terminal usage failure", err)
@@ -746,7 +755,7 @@ func TestIterUsage(t *testing.T) {
 		"? iter lines X extra do\nend\n",
 		"! iter values ITEM one & do\nend\n",
 	} {
-		h := newIterHarness(t, context.Background(), nil)
+		h := newIterHarness(t, context.Background())
 		err := h.runErr(t, script)
 		if !errors.Is(err, testscript.ErrUsage) {
 			t.Errorf("%q: error = %v; want the usage failure reported under the expectation", script, err)
@@ -755,7 +764,7 @@ func TestIterUsage(t *testing.T) {
 }
 
 func TestIterHelp(t *testing.T) {
-	h := newIterHarness(t, context.Background(), nil)
+	h := newIterHarness(t, context.Background())
 	mustRegister(t, h, "help", testscript.Help())
 	out := h.run(t, "help iter\n")
 	if !strings.Contains(out, "iter values NAME [VALUE...] | lines NAME") {
