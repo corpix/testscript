@@ -99,6 +99,32 @@
 // Package testscript is particularly good for writing tests; its own execution
 // core is covered by characterization and composition tests.
 //
+// The built-in iter command runs a block once per value of an iteration
+// source. iter values NAME [VALUE...] do ... end iterates its arguments —
+// each argument exactly one value, expanded once before the iteration
+// begins — and iter lines NAME do ... end iterates the lines of the
+// captured stdout, read once before the first iteration: LF delimits, a
+// trailing delimiter adds no final empty value, and every other byte is
+// preserved. A value containing a NUL byte is an operation failure before
+// any iteration runs. NAME is an ordinary environment variable, temporarily
+// bound for the duration of the invocation: statements expand it,
+// subprocesses inherit it, and when the iterator exits — on success,
+// failure, cancellation, or panic — its exact previous state is restored,
+// with an originally absent variable becoming absent again. Each block
+// execution runs in the existing scope; a failing block stops the iteration
+// and reports its outcome, and an empty sequence is a successful invocation
+// whose block never executes. Iterators nest, including on the same name:
+//
+//	iter values NS core edge do
+//	    exec inspect --namespace $NS
+//	    stdout 'ready'
+//	end
+//
+//	exec cat interfaces.txt
+//	iter lines IFACE do
+//	    inspect $IFACE
+//	end
+//
 // # Execution Model
 //
 // Every command execution — a script statement or a nested programmatic
