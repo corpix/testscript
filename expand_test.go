@@ -102,7 +102,7 @@ func TestExpandArgsDeferred(t *testing.T) {
 // TestArgText pins the unexpanded text view used for RegexpArgs.
 func TestArgText(t *testing.T) {
 	arg := Arg{{Text: "pre"}, {Text: "$V", Quoted: true}, {Text: "post"}}
-	if got, want := arg.text(), "pre$Vpost"; got != want {
+	if got, want := arg.Text(), "pre$Vpost"; got != want {
 		t.Errorf("text = %q; want %q", got, want)
 	}
 	if got, want := argTexts([]Arg{arg, Literal("x")}), []string{"pre$Vpost", "x"}; !reflect.DeepEqual(got, want) {

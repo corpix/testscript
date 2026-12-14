@@ -201,6 +201,30 @@ func TestIterSkipRestoresAndSkips(t *testing.T) {
 	})
 }
 
+// TestMatchSkipInsideBranch pins that a skip inside a selected branch is a
+// pure control outcome: it ends the script as a skip, propagating through
+// match untouched.
+func TestMatchSkipInsideBranch(t *testing.T) {
+	t.Run("script", func(t *testing.T) {
+		engine := scripttest.NewEngine()
+		s, err := testscript.NewState(context.Background(), t.TempDir(), os.Environ())
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		tb := &tbRecorder{TB: t}
+		scripttest.Run(tb, engine, s, "inline.txt", strings.NewReader(
+			"match x do\ncase x do\nskip reason\nend\ncase y do\necho unreachable\nend\nend\necho unreachable\n"))
+
+		if !tb.Skipped() {
+			t.Error("the skip inside the branch did not skip the script")
+		}
+		if len(tb.failures) != 0 {
+			t.Errorf("failures = %q; want a pure skip", tb.failures)
+		}
+	})
+}
+
 func TestAll(t *testing.T) {
 	ctx := context.Background()
 	engine := scripttest.NewEngine()

@@ -8,6 +8,7 @@ import (
 	"iter"
 	"os"
 	"os/exec"
+	"path"
 	"path/filepath"
 	"regexp"
 	"runtime"
@@ -44,6 +45,7 @@ func DefaultCmds() map[string]Cmd {
 		"grep":    Grep(),
 		"help":    Help(),
 		"iter":    Iter(),
+		"match":   Match(),
 		"mkdir":   Mkdir(),
 		"mv":      Mv(),
 		"rm":      Rm(),
@@ -925,6 +927,244 @@ func iterate(inv *Invocation, name string, values iter.Seq[string]) (err error) 
 	return nil
 }
 
+// Match runs the branch whose patterns match a value.
+//
+//	match VALUE do
+//	    case [OPTIONS] PATTERN [PATTERN...] do
+//	        ...
+//	    end
+//
+//	    default do
+//	        ...
+//	    end
+//	end
+//
+// The block's immediate statements are structural declarations — case with
+// one or more patterns, or a final default — interpreted by Match itself,
+// not registered commands. The first matching case in source order executes,
+// through the ordinary invocation machinery, in the current scope and under
+// the current context.
+func Match() Cmd {
+	return Command(
+		CmdUsage{
+			Summary: "run the branch whose patterns match a value",
+			Args:    "VALUE",
+			Block:   "<case|default declarations...>",
+			Detail: []string{
+				"Patterns are literal strings by default. --glob applies Go path.Match semantics to the complete value — the pattern must match all of it, and it does not cross slashes; --regexp applies Go regexp matching, unanchored unless the pattern anchors itself. The modes are mutually exclusive, and multiple patterns in one case are a logical OR.",
+				"An unquoted argument that spells an option selects the mode or terminates the options with --; quoted and expanded arguments are always patterns, so expanded data can never become structure. Patterns expand once, when the match statement runs.",
+				"The complete structure is validated, and every case's patterns compiled, before any branch executes: every immediate statement must be a case or a default with a nested block, a case needs at least one pattern, at most one default is permitted and only as the final declaration, and conditions, expectations, and background markers on declarations are rejected. A pattern whose glob or regular expression is invalid is a usage failure naming the pattern's location — in unselected branches too. Unselected branch bodies are never inspected beyond their headers.",
+				"At most one branch executes: the first matching case, the default when nothing matches, or — without a default — no branch at all, which succeeds and preserves both captured streams. No fallthrough, no implicit scope, context, or operation.",
+				"The command cannot run in the background.",
+			},
+		}, Handlers{Foreground: Inline(func(inv *Invocation) error {
+			args := inv.Args
+			if len(args) != 1 {
+				return ErrUsage
+			}
+			if inv.block == nil {
+				return Usage(errors.New("command has no block"))
+			}
+			cases, def, err := matchBranches(inv, inv.block)
+			if err != nil {
+				return err
+			}
+			if err := inv.Context().Err(); err != nil {
+				return err
+			}
+			for i := range cases {
+				ok, err := cases[i].matches(args[0])
+				if err != nil {
+					return err
+				}
+				if ok {
+					return inv.Invoke(Call{Block: cases[i].block}).Err
+				}
+			}
+			if def != nil {
+				return inv.Invoke(Call{Block: def}).Err
+			}
+			return nil
+		})})
+}
+
+// A matchMode is the pattern language of one case declaration.
+type matchMode int
+
+const (
+	matchExact matchMode = iota
+	matchGlob
+	matchRegexp
+)
+
+func (m matchMode) String() string {
+	switch m {
+	case matchGlob:
+		return "--glob"
+	case matchRegexp:
+		return "--regexp"
+	default:
+		return "exact"
+	}
+}
+
+// matchModeFor returns the mode a mode option selects.
+func matchModeFor(option string) matchMode {
+	switch option {
+	case "--glob":
+		return matchGlob
+	case "--regexp":
+		return matchRegexp
+	default:
+		return matchExact
+	}
+}
+
+// A matchCase is one validated case declaration: the expanded patterns with
+// their compiled forms, and the branch to execute on a match.
+type matchCase struct {
+	mode     matchMode
+	patterns []string
+	res      []*regexp.Regexp
+	block    *Block
+}
+
+// matches reports whether value matches any of the case's patterns.
+func (c *matchCase) matches(value string) (bool, error) {
+	for i, pattern := range c.patterns {
+		var ok bool
+		switch c.mode {
+		case matchExact:
+			ok = pattern == value
+		case matchGlob:
+			var err error
+			ok, err = path.Match(pattern, value)
+			if err != nil {
+				// The patterns were validated before any branch ran; a
+				// malformed one cannot reach the match.
+				return false, internal(fmt.Errorf("match: %w", err))
+			}
+		case matchRegexp:
+			ok = c.res[i].MatchString(value)
+		}
+		if ok {
+			return true, nil
+		}
+	}
+	return false, nil
+}
+
+// matchBranches validates the immediate structure of a match block and
+// compiles every case's patterns — in unselected branches too — before any
+// branch executes. It returns the cases in source order and the default
+// branch, or nil when there is none. Structural errors are usage failures
+// naming the offending declaration's location.
+func matchBranches(inv *Invocation, block *Block) ([]matchCase, *Block, error) {
+	var (
+		cases   []matchCase
+		def     *Block
+		defSeen bool
+	)
+	for st := range block.Statements() {
+		header := st.HeaderLocation()
+		switch st.Name() {
+		case "case":
+			if defSeen {
+				return nil, nil, Usage(Locate(header,
+					errors.New("a case declaration cannot follow the default declaration")))
+			}
+			if len(st.Conditions()) > 0 || st.Expectation() != ExpectSuccess || st.Background() {
+				return nil, nil, Usage(Locate(header,
+					errors.New("case declarations take no conditions, expectations, or background markers")))
+			}
+			body := st.Block()
+			if body == nil {
+				return nil, nil, Usage(Locate(st.Location(),
+					errors.New("a case declaration requires a block")))
+			}
+
+			var (
+				mode       = matchExact
+				modeSeen   bool
+				terminated bool
+				patternAs  []Arg
+			)
+			for _, arg := range st.Args() {
+				if !terminated && len(arg) == 1 && !arg[0].Quoted {
+					switch arg.Text() {
+					case "--glob", "--regexp":
+						if modeSeen {
+							return nil, nil, Usage(Locate(arg.Location(),
+								fmt.Errorf("repeated matching mode %q", arg.Text())))
+						}
+						modeSeen = true
+						mode = matchModeFor(arg.Text())
+						continue
+					case "--":
+						terminated = true
+						continue
+					}
+					if strings.HasPrefix(arg.Text(), "--") {
+						return nil, nil, Usage(Locate(arg.Location(),
+							fmt.Errorf("unknown option %q; the matching modes are --glob and --regexp", arg.Text())))
+					}
+				}
+				patternAs = append(patternAs, arg)
+			}
+			if len(patternAs) == 0 {
+				return nil, nil, Usage(Locate(header,
+					errors.New("a case declaration requires at least one pattern")))
+			}
+			patterns, err := inv.Expand(patternAs)
+			if err != nil {
+				return nil, nil, err
+			}
+			c := matchCase{mode: mode, patterns: patterns, block: body}
+			for i, pattern := range patterns {
+				switch mode {
+				case matchGlob:
+					if _, err := path.Match(pattern, ""); err != nil {
+						return nil, nil, Usage(Locate(patternAs[i].Location(),
+							fmt.Errorf("invalid glob pattern %q: %v", pattern, err)))
+					}
+				case matchRegexp:
+					re, err := regexp.Compile(pattern)
+					if err != nil {
+						return nil, nil, Usage(Locate(patternAs[i].Location(),
+							fmt.Errorf("invalid regular expression %q: %v", pattern, err)))
+					}
+					c.res = append(c.res, re)
+				}
+			}
+			cases = append(cases, c)
+		case "default":
+			if defSeen {
+				return nil, nil, Usage(Locate(header,
+					errors.New("a second default declaration")))
+			}
+			if len(st.Conditions()) > 0 || st.Expectation() != ExpectSuccess || st.Background() {
+				return nil, nil, Usage(Locate(header,
+					errors.New("default declarations take no conditions, expectations, or background markers")))
+			}
+			if len(st.Args()) > 0 {
+				return nil, nil, Usage(Locate(st.Args()[0].Location(),
+					errors.New("a default declaration takes no arguments")))
+			}
+			body := st.Block()
+			if body == nil {
+				return nil, nil, Usage(Locate(st.Location(),
+					errors.New("a default declaration requires a block")))
+			}
+			defSeen = true
+			def = body
+		default:
+			return nil, nil, Usage(Locate(header,
+				fmt.Errorf("unexpected %q declaration in a match block; write case or default", st.Name())))
+		}
+	}
+	return cases, def, nil
+}
+
 // Mkdir creates a directory and any needed parent directories.
 func Mkdir() Cmd {
 	return Command(
@@ -1243,7 +1483,7 @@ func Wait() Cmd {
 			for i, arg := range inv.Raw {
 				name, ok := arg.Ref()
 				if !ok {
-					if strings.HasPrefix(arg.text(), "*") || strings.HasPrefix(inv.Args[i], "*") {
+					if strings.HasPrefix(arg.Text(), "*") || strings.HasPrefix(inv.Args[i], "*") {
 						// A star-shaped token that is not a reference (an
 						// invalid name, or an expansion) was meant as one.
 						return nil, errNotRef()
@@ -1278,7 +1518,7 @@ func Cancel() Cmd {
 			}
 			name, ok := inv.Raw[0].Ref()
 			if !ok {
-				if strings.HasPrefix(inv.Raw[0].text(), "*") || strings.HasPrefix(inv.Args[0], "*") {
+				if strings.HasPrefix(inv.Raw[0].Text(), "*") || strings.HasPrefix(inv.Args[0], "*") {
 					return nil, errNotRef()
 				}
 				name = inv.Args[0]

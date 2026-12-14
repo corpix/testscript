@@ -110,8 +110,10 @@ func (arg Arg) Ref() (name string, ok bool) {
 	return text[1:], true
 }
 
-// text returns the unexpanded text of the argument.
-func (arg Arg) text() string {
+// Text returns the unexpanded text of the argument: its fragments joined.
+// Quoting is dropped — the quoted/unquoted distinction lives on the
+// fragments — and expansion never happens here.
+func (arg Arg) Text() string {
 	var sb strings.Builder
 	for _, frag := range arg {
 		sb.WriteString(frag.Text)
@@ -123,7 +125,7 @@ func (arg Arg) text() string {
 func argTexts(args []Arg) []string {
 	texts := make([]string, len(args))
 	for i, arg := range args {
-		texts[i] = arg.text()
+		texts[i] = arg.Text()
 	}
 	return texts
 }

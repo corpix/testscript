@@ -1,0 +1,143 @@
+# match runs the branch whose patterns match the value, in source order;
+# at most one branch executes, without fallthrough.
+match ready do
+    case starting pending do
+        echo initializing
+    end
+    case ready do
+        echo operational
+    end
+    default do
+        echo unreachable
+    end
+end
+stdout '^operational$'
+
+# Patterns are literal by default; --glob and --regexp select other
+# languages. The glob applies to the complete value and does not cross
+# slashes; the regexp is unanchored unless it anchors itself.
+match wg0 do
+    case --glob 'wg*' do
+        echo wireguard
+    end
+    case wg0 do
+        echo unreachable
+    end
+end
+stdout '^wireguard$'
+
+match 10.0.0.1 do
+    case --regexp '^10\.' do
+        echo private
+    end
+end
+stdout '^private$'
+
+match 'a*b' do
+    case a*b do
+        echo literal
+    end
+end
+stdout '^literal$'
+
+# No match and no default is a successful no-op: both streams are
+# preserved.
+echo kept
+match unknown do
+    case ready do
+        echo unreachable
+    end
+end
+stdout '^kept$'
+
+# The default branch runs when nothing matches, and only as the final
+# declaration.
+match unknown do
+    case ready do
+        echo unreachable
+    end
+    default do
+        echo fallback
+    end
+end
+stdout '^fallback$'
+
+# Patterns expand once, when the match statement runs. Quoted and expanded
+# arguments are always patterns: expanded data cannot become structure.
+env OPT=--glob
+match --glob do
+    case $OPT do
+        echo option-as-pattern
+    end
+    case '--glob' do
+        echo quoted
+    end
+end
+stdout '^option-as-pattern$'
+
+env EXPECTED=ready
+match ready do
+    case $EXPECTED do
+        echo expanded
+    end
+end
+stdout '^expanded$'
+
+# An empty value and an empty pattern match exactly.
+match '' do
+    case '' do
+        echo empty
+    end
+end
+stdout '^empty$'
+
+# An empty match block is a successful no-op.
+match x do
+end
+
+# Composition with iter: one match per iteration value.
+iter values STATE ready pending failed do
+    match $STATE do
+        case ready do
+            echo operational
+        end
+        case pending do
+            echo initializing
+        end
+        case failed do
+            echo unavailable
+        end
+    end
+end
+stdout '^unavailable$'
+
+# Nested match commands are ordinary structural composition.
+match production do
+    case production do
+        match tcp do
+            case tcp do
+                echo selected
+            end
+        end
+    end
+    default do
+        echo unreachable
+    end
+end
+stdout '^selected$'
+
+# A negated command inside a branch is handled by the branch itself.
+match ready do
+    case ready do
+        ! exists missing-ready.txt
+        echo still-ready
+    end
+end
+stdout '^still-ready$'
+
+# stop inside a branch ends the script cleanly.
+match ready do
+    case ready do
+        stop done
+    end
+end
