@@ -1,7 +1,7 @@
-// Composition tests for the built-in match command: the three matching
-// modes, structural validation, selection and execution semantics, output
-// preservation, and composition with iter, with, and background operations —
-// all through the public surface.
+// Composition tests for the built-in match command: the matching modes —
+// built-in and custom — structural validation, selection and execution
+// semantics, output preservation, and composition with iter, with, and
+// background operations — all through the public surface.
 
 package testscript_test
 
@@ -9,8 +9,11 @@ import (
 	"bufio"
 	"context"
 	"errors"
+	"fmt"
 	"slices"
+	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -695,5 +698,508 @@ func TestMatchHelp(t *testing.T) {
 	}
 	if !strings.Contains(out, "run the branch whose patterns match a value") {
 		t.Errorf("transcript:\n%s\nwant the match summary", out)
+	}
+}
+
+// rangeMatcher compiles a lo:hi numeric range pattern: a value within the
+// bounds, both included, matches, and a value that is not a number is a
+// non-match. It exercises the public matcher contract from outside the
+// engine package.
+func rangeMatcher(pattern string) (testscript.Predicate, error) {
+	lo, hi, found := strings.Cut(pattern, ":")
+	if !found {
+		return nil, fmt.Errorf("range %q: write lo:hi", pattern)
+	}
+	lower, err := strconv.Atoi(lo)
+	if err != nil {
+		return nil, fmt.Errorf("range %q: invalid lower bound: %v", pattern, err)
+	}
+	upper, err := strconv.Atoi(hi)
+	if err != nil {
+		return nil, fmt.Errorf("range %q: invalid upper bound: %v", pattern, err)
+	}
+	if lower > upper {
+		return nil, fmt.Errorf("range %q: lower bound above upper", pattern)
+	}
+	return func(_ context.Context, value string) (bool, error) {
+		n, err := strconv.Atoi(value)
+		if err != nil {
+			return false, nil
+		}
+		return n >= lower && n <= upper, nil
+	}, nil
+}
+
+// prefixMatcher compiles one literal prefix, as a second independent mode.
+func prefixMatcher(pattern string) (testscript.Predicate, error) {
+	return func(_ context.Context, value string) (bool, error) {
+		return strings.HasPrefix(value, pattern), nil
+	}, nil
+}
+
+// tracedMatcher reports every compilation and evaluation through the
+// harness log, so a test can pin the matcher lifecycle. The pattern "bad"
+// never compiles; the value "error" never evaluates.
+type tracedMatcher struct {
+	h *harness
+}
+
+func (m *tracedMatcher) compile(pattern string) (testscript.Predicate, error) {
+	m.h.appendLog("compile " + pattern)
+	if pattern == "bad" {
+		return nil, fmt.Errorf("pattern %q is bad", pattern)
+	}
+	return func(_ context.Context, value string) (bool, error) {
+		if value == "error" {
+			return false, fmt.Errorf("evaluation of %s failed", pattern)
+		}
+		m.h.appendLog("eval " + pattern + "=" + value)
+		return value == pattern, nil
+	}, nil
+}
+
+// TestMatchCustomMatcher pins that a matcher supplied through
+// MatchWithMatchers behaves like a built-in mode: the option selects it,
+// multiple patterns are a logical OR, a non-match falls through to later
+// cases and the default, and modes mix within one match block.
+func TestMatchCustomMatcher(t *testing.T) {
+	cmd, err := testscript.MatchWithMatchers(map[string]testscript.Matcher{"range": rangeMatcher})
+	if err != nil {
+		t.Fatal(err)
+	}
+	h := newHarness(t, context.Background(), nil, nil)
+	mustRegister(t, h, "onearg", &argRecorder{h: h})
+	mustRegister(t, h, "match", cmd)
+	h.run(t, `match 1400 do
+    case --range 1280:1500 do
+        onearg valid
+    end
+    case --range 0:100 do
+        onearg small
+    end
+end
+match 90 do
+    case --range 0:50 80:100 do
+        onearg or
+    end
+end
+match abc do
+    case --range 0:100 do
+        onearg never
+    end
+    default do
+        onearg fallback
+    end
+end
+match 1400 do
+    case ready do
+        onearg exact-unselected
+    end
+    case --range 1280:1500 do
+        onearg ranged
+    end
+end
+`)
+	want := argWant("valid", "or", "fallback", "ranged")
+	if !slices.Equal(h.log, want) {
+		t.Errorf("log = %q; want %q", h.log, want)
+	}
+}
+
+// TestMatchExactOption pins that the literal default is selectable
+// explicitly through the same table as the custom modes.
+func TestMatchExactOption(t *testing.T) {
+	h := newHarness(t, context.Background(), nil, nil)
+	mustRegister(t, h, "onearg", &argRecorder{h: h})
+	h.run(t, `match x do
+    case --exact x do
+        onearg exact
+    end
+end
+match 'a*b' do
+    case --exact a*b do
+        onearg literal
+    end
+end
+match x do
+    case --exact y do
+        onearg never
+    end
+    default do
+        onearg fallback
+    end
+end
+`)
+	want := argWant("exact", "literal", "fallback")
+	if !slices.Equal(h.log, want) {
+		t.Errorf("log = %q; want %q", h.log, want)
+	}
+}
+
+// TestMatchConstructorValidation pins the registry validation: invalid
+// names, nil matchers, and built-in collisions are configuration errors
+// reported before any script can run, and a registry of nothing but the
+// built-ins always constructs.
+func TestMatchConstructorValidation(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		matchers map[string]testscript.Matcher
+		wantErr  string
+	}{
+		{"uppercase", map[string]testscript.Matcher{"Range": rangeMatcher}, `invalid matcher name "Range"`},
+		{"empty name", map[string]testscript.Matcher{"": rangeMatcher}, `invalid matcher name ""`},
+		{"leading hyphen", map[string]testscript.Matcher{"-range": rangeMatcher}, `invalid matcher name "-range"`},
+		{"trailing hyphen", map[string]testscript.Matcher{"range-": rangeMatcher}, `invalid matcher name "range-"`},
+		{"double hyphen", map[string]testscript.Matcher{"a--b": rangeMatcher}, `invalid matcher name "a--b"`},
+		{"digit start", map[string]testscript.Matcher{"9range": rangeMatcher}, `invalid matcher name "9range"`},
+		{"stray character", map[string]testscript.Matcher{"a.b": rangeMatcher}, `invalid matcher name "a.b"`},
+		{"nil matcher", map[string]testscript.Matcher{"range": nil}, `nil matcher "range"`},
+		{"exact collision", map[string]testscript.Matcher{"exact": rangeMatcher}, `matcher "exact" collides with a built-in matching mode`},
+		{"glob collision", map[string]testscript.Matcher{"glob": rangeMatcher}, `matcher "glob" collides with a built-in matching mode`},
+		{"regexp collision", map[string]testscript.Matcher{"regexp": rangeMatcher}, `matcher "regexp" collides with a built-in matching mode`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			_, err := testscript.MatchWithMatchers(tc.matchers)
+			if err == nil || !strings.Contains(err.Error(), tc.wantErr) {
+				t.Fatalf("err = %v; want it to contain %q", err, tc.wantErr)
+			}
+		})
+	}
+	if _, err := testscript.MatchWithMatchers(nil); err != nil {
+		t.Errorf("nil registry: %v; want the built-in command", err)
+	}
+	if _, err := testscript.MatchWithMatchers(map[string]testscript.Matcher{}); err != nil {
+		t.Errorf("empty registry: %v; want the built-in command", err)
+	}
+}
+
+// TestMatchRegistryDefensiveCopy pins that the constructor copies the
+// supplied registry: edits after construction neither swap a matcher nor
+// add a mode.
+func TestMatchRegistryDefensiveCopy(t *testing.T) {
+	matchers := map[string]testscript.Matcher{"range": rangeMatcher}
+	cmd, err := testscript.MatchWithMatchers(matchers)
+	if err != nil {
+		t.Fatal(err)
+	}
+	matchers["range"] = func(string) (testscript.Predicate, error) {
+		return nil, errors.New("replaced matcher must be unreachable")
+	}
+	matchers["ghost"] = rangeMatcher
+
+	h := newHarness(t, context.Background(), nil, nil)
+	mustRegister(t, h, "onearg", &argRecorder{h: h})
+	mustRegister(t, h, "match", cmd)
+	h.run(t, `match 1400 do
+    case --range 1280:1500 do
+        onearg original-matcher
+    end
+end
+`)
+	want := argWant("original-matcher")
+	if !slices.Equal(h.log, want) {
+		t.Errorf("log = %q; want %q", h.log, want)
+	}
+	err = h.runErr(t, `match 1400 do
+    case --ghost 0:1500 do
+        onearg never
+    end
+end
+`)
+	if !errors.Is(err, testscript.ErrUsage) || !strings.Contains(err.Error(), `unknown option "--ghost"`) {
+		t.Fatalf("err = %v; want the unknown-option rejection", err)
+	}
+}
+
+// TestMatchIndependentMatcherSets pins that different command instances
+// carry different modes without interfering.
+func TestMatchIndependentMatcherSets(t *testing.T) {
+	rangeCmd, err := testscript.MatchWithMatchers(map[string]testscript.Matcher{"range": rangeMatcher})
+	if err != nil {
+		t.Fatal(err)
+	}
+	prefixCmd, err := testscript.MatchWithMatchers(map[string]testscript.Matcher{"prefix": prefixMatcher})
+	if err != nil {
+		t.Fatal(err)
+	}
+	h := newHarness(t, context.Background(), nil, nil)
+	mustRegister(t, h, "onearg", &argRecorder{h: h})
+	mustRegister(t, h, "matchr", rangeCmd)
+	mustRegister(t, h, "matchp", prefixCmd)
+	h.run(t, `matchr 1400 do
+    case --range 1280:1500 do
+        onearg ranged
+    end
+end
+matchp wireguard0 do
+    case --prefix wireguard do
+        onearg prefixed
+    end
+end
+`)
+	want := argWant("ranged", "prefixed")
+	if !slices.Equal(h.log, want) {
+		t.Errorf("log = %q; want %q", h.log, want)
+	}
+	// Each set knows only its own mode.
+	for _, tc := range []struct{ name, script string }{
+		{"range mode is not a prefix mode", "matchp wireguard0 do\ncase --range 0:10 do\nonearg never\nend\nend\n"},
+		{"prefix mode is not a range mode", "matchr 1400 do\ncase --prefix wireguard do\nonearg never\nend\nend\n"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h := newHarness(t, context.Background(), nil, nil)
+			mustRegister(t, h, "onearg", &argRecorder{h: h})
+			mustRegister(t, h, "matchr", rangeCmd)
+			mustRegister(t, h, "matchp", prefixCmd)
+			err := h.runErr(t, tc.script)
+			if !errors.Is(err, testscript.ErrUsage) || !strings.Contains(err.Error(), "unknown option") {
+				t.Fatalf("err = %v; want the unknown-option rejection", err)
+			}
+			if !strings.Contains(err.Error(), "the matching modes are") {
+				t.Errorf("err = %v; want the mode listing", err)
+			}
+		})
+	}
+}
+
+// TestMatchUnknownOptionListsModes pins that the unknown-option diagnostic
+// names every mode the command was built with, in sorted order.
+func TestMatchUnknownOptionListsModes(t *testing.T) {
+	cmd, err := testscript.MatchWithMatchers(map[string]testscript.Matcher{"trace": (&tracedMatcher{}).compile})
+	if err != nil {
+		t.Fatal(err)
+	}
+	h := newHarness(t, context.Background(), nil, nil)
+	mustRegister(t, h, "match", cmd)
+	err = h.runErr(t, "match x do\ncase --bogus x do\nend\nend\n")
+	if !errors.Is(err, testscript.ErrUsage) {
+		t.Fatalf("err = %v; want a usage failure", err)
+	}
+	want := `unknown option "--bogus"; the matching modes are --exact, --glob, --regexp, --trace`
+	if !strings.Contains(err.Error(), want) {
+		t.Errorf("err = %v; want it to contain %q", err, want)
+	}
+}
+
+// TestMatchCustomLifecycle pins the compilation and evaluation lifecycle
+// through an instrumented matcher: every pattern compiles exactly once per
+// invocation, unselected branches included; evaluation visits patterns in
+// argument order and cases in source order, short-circuiting on the first
+// match; and a second invocation compiles afresh — there is no
+// cross-invocation cache.
+func TestMatchCustomLifecycle(t *testing.T) {
+	h := newHarness(t, context.Background(), nil, nil)
+	cmd, err := testscript.MatchWithMatchers(map[string]testscript.Matcher{"trace": (&tracedMatcher{h: h}).compile})
+	if err != nil {
+		t.Fatal(err)
+	}
+	mustRegister(t, h, "onearg", &argRecorder{h: h})
+	mustRegister(t, h, "match", cmd)
+	h.run(t, `match b do
+    case --trace a b do
+        onearg first-pattern-matched
+    end
+    case --trace b do
+        onearg unreachable
+    end
+end
+match b do
+    case --trace b do
+        onearg second-invocation
+    end
+end
+`)
+	want := []string{
+		// Compilation: every pattern of every case, before evaluation.
+		"compile a", "compile b", "compile b",
+		// Evaluation: the first case's patterns in order, short-circuiting
+		// on the match; the second case compiled but never evaluated.
+		"eval a=b", "eval b=b",
+	}
+	want = append(want, argWant("first-pattern-matched")...)
+	// The second invocation compiles and evaluates afresh.
+	want = append(want, "compile b", "eval b=b")
+	want = append(want, argWant("second-invocation")...)
+	if !slices.Equal(h.log, want) {
+		t.Errorf("log = %q; want %q", h.log, want)
+	}
+}
+
+// TestMatchCustomCompileError pins that a pattern a custom mode cannot
+// compile is a usage failure naming the pattern's written location — in an
+// unselected branch too — and that it stays terminal under !.
+func TestMatchCustomCompileError(t *testing.T) {
+	build := func(t *testing.T) *harness {
+		t.Helper()
+		h := newHarness(t, context.Background(), nil, nil)
+		cmd, err := testscript.MatchWithMatchers(map[string]testscript.Matcher{"trace": (&tracedMatcher{h: h}).compile})
+		if err != nil {
+			t.Fatal(err)
+		}
+		mustRegister(t, h, "onearg", &argRecorder{h: h})
+		mustRegister(t, h, "match", cmd)
+		return h
+	}
+
+	h := build(t)
+	err := h.runErr(t, `match x do
+    case x do
+        onearg matched
+    end
+    case --trace bad do
+        onearg never
+    end
+end
+`)
+	if !errors.Is(err, testscript.ErrUsage) {
+		t.Fatalf("err = %v; want a usage failure", err)
+	}
+	// Line 5's "bad" argument spans columns 18-21; the exact case's
+	// pattern compiles without reaching the traced mode.
+	if want := `5:18-21: pattern "bad" is bad`; !strings.Contains(err.Error(), want) {
+		t.Errorf("err = %v; want it to contain %q", err, want)
+	}
+	if got, want := h.log, []string{"compile bad"}; !slices.Equal(got, want) {
+		t.Errorf("log = %q; want %q", got, want)
+	}
+
+	// A usage failure satisfies no negative assertion.
+	h2 := build(t)
+	err = h2.runErr(t, `! match x do
+    case --trace bad do
+        onearg never
+    end
+end
+`)
+	if !errors.Is(err, testscript.ErrUsage) {
+		t.Fatalf("err = %v; want the usage failure reported under !", err)
+	}
+}
+
+// TestMatchPredicateFailure pins that a predicate's evaluation failure is
+// an operation failure located at its pattern: it terminates the command,
+// never falls back to the default branch, and is tolerated only by an
+// explicit ?.
+func TestMatchPredicateFailure(t *testing.T) {
+	build := func(t *testing.T) *harness {
+		t.Helper()
+		h := newHarness(t, context.Background(), nil, nil)
+		cmd, err := testscript.MatchWithMatchers(map[string]testscript.Matcher{"trace": (&tracedMatcher{h: h}).compile})
+		if err != nil {
+			t.Fatal(err)
+		}
+		mustRegister(t, h, "onearg", &argRecorder{h: h})
+		mustRegister(t, h, "match", cmd)
+		return h
+	}
+
+	h := build(t)
+	err := h.runErr(t, `match error do
+    case --trace x do
+        onearg never
+    end
+    default do
+        onearg fallback-never
+    end
+end
+`)
+	if !errors.Is(err, testscript.ErrOperation) {
+		t.Fatalf("err = %v; want an operation failure", err)
+	}
+	// Line 2's "x" argument spans columns 18-19.
+	if want := `2:18-19: evaluation of x failed`; !strings.Contains(err.Error(), want) {
+		t.Errorf("err = %v; want it to contain %q", err, want)
+	}
+	if got, want := h.log, []string{"compile x"}; !slices.Equal(got, want) {
+		t.Errorf("log = %q; want the compile without any branch execution %q", got, want)
+	}
+
+	// The "?" prefix tolerates the classified failure.
+	h2 := build(t)
+	h2.run(t, `? match error do
+    case --trace x do
+        onearg never
+    end
+end
+`)
+}
+
+// TestMatchPredicateCancellation pins that a predicate's context is the
+// invocation's: cancellation spent inside a predicate propagates as the
+// context outcome, with no later branch or statement running.
+func TestMatchPredicateCancellation(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	h := newHarness(t, ctx, nil, nil)
+	started := make(chan struct{})
+	block := func(string) (testscript.Predicate, error) {
+		return func(ctx context.Context, _ string) (bool, error) {
+			close(started)
+			<-ctx.Done()
+			return false, ctx.Err()
+		}, nil
+	}
+	cmd, err := testscript.MatchWithMatchers(map[string]testscript.Matcher{"block": block})
+	if err != nil {
+		t.Fatal(err)
+	}
+	mustRegister(t, h, "match", cmd)
+
+	done := make(chan error, 1)
+	go func() {
+		var log strings.Builder
+		done <- h.engine.Execute(
+			h.state,
+			"testscript.txt",
+			bufio.NewReader(strings.NewReader(
+				"match v do\ncase zz do\nonearg never\nend\ncase --block v do\nonearg never\nend\nend\necho unreachable\n")),
+			&log,
+		)
+	}()
+	<-started
+	cancel()
+	if err := <-done; !errors.Is(err, context.Canceled) {
+		t.Fatalf("err = %v; want the context outcome propagated", err)
+	}
+	if slices.Contains(h.log, "unreachable") {
+		t.Errorf("log = %q; want no later statement", h.log)
+	}
+}
+
+// TestMatchConcurrentStates pins that one match command with a custom mode
+// serves concurrent executions on independent states.
+func TestMatchConcurrentStates(t *testing.T) {
+	cmd, err := testscript.MatchWithMatchers(map[string]testscript.Matcher{"range": rangeMatcher})
+	if err != nil {
+		t.Fatal(err)
+	}
+	h := newHarness(t, context.Background(), nil, nil)
+	mustRegister(t, h, "match-range", cmd)
+
+	script := "match-range 1400 do\ncase --range 1280:1500 do\nend\ncase --range 0:100 do\nend\nend\n"
+	const runs = 8
+	var wg sync.WaitGroup
+	errs := make([]error, runs)
+	for i := 0; i < runs; i++ {
+		wg.Add(1)
+		go func(i int) {
+			defer wg.Done()
+			state, err := testscript.NewState(context.Background(), h.dir, nil)
+			if err != nil {
+				errs[i] = err
+				return
+			}
+			var log strings.Builder
+			errs[i] = h.engine.Execute(state, "testscript.txt", bufio.NewReader(strings.NewReader(script)), &log)
+			if err := state.CloseAndWait(&log); err != nil && errs[i] == nil {
+				errs[i] = err
+			}
+		}(i)
+	}
+	wg.Wait()
+	for i, err := range errs {
+		if err != nil {
+			t.Errorf("run %d: %v", i, err)
+		}
 	}
 }
