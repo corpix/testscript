@@ -17,7 +17,7 @@ import (
 ```
 
 The engine ships a set of Unix-flavored commands (`exec`, `grep`, `cmp`,
-`capture`, `iter`, `mkdir`, `exists`, `wait`, `cancel`, …) and conditions
+`capture`, `iter`, `match`, `mkdir`, `exists`, `wait`, `cancel`, …) and conditions
 (`GOOS`, `exec:foo`, `root`, …). See [doc.go](doc.go) for the complete language reference and the
 extension contracts.
 

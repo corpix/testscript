@@ -122,6 +122,34 @@
 //	    inspect $IFACE
 //	end
 //
+// The built-in match command runs one branch of a block, selected by a
+// value:
+//
+//	match VALUE do
+//	    case [OPTIONS] PATTERN [PATTERN...] do
+//	        ...
+//	    end
+//
+//	    default do
+//	        ...
+//	    end
+//	end
+//
+// case and default are structural declarations interpreted by match — they
+// are not registered commands. Patterns are literal strings by default;
+// --glob applies Go path.Match semantics to the complete value, and
+// --regexp applies Go regexp matching, unanchored unless the pattern
+// anchors itself. Multiple patterns in one case are a logical OR, and the
+// modes are mutually exclusive. An unquoted argument that spells an option
+// selects the mode or terminates the options with --; quoted and expanded
+// arguments are always patterns. The complete structure is validated, and
+// every pattern compiled, before any branch executes — a pattern whose
+// glob or regular expression is invalid is a usage failure naming the
+// pattern's location, in unselected branches too. At most one branch
+// executes: the first matching case in source order, the default when
+// nothing matches, or none — which succeeds and preserves both captured
+// streams.
+//
 // Package testscript is particularly good for writing tests; its own execution
 // core is covered by characterization and composition tests.
 //
@@ -306,6 +334,55 @@
 // script. A command's usage declares whether it takes a block; a block
 // supplied to a command that declares none is rejected before the command
 // runs.
+//
+// # Structural Composition
+//
+// A block command may interpret its block instead of executing it as an
+// opaque program: the parsed statements are inspectable through an
+// immutable public view. [Block.Statements] and [Block.At] yield
+// [Statement] values — the command name, the unexpanded arguments, the
+// nested block, conditions, expectation, background intent, and exact
+// source locations — and [Block.Slice] selects a contiguous fragment of
+// the block for execution. Nothing in the view mutates the parsed
+// program: argument and condition views are copies, and a slice shares
+// the immutable statements with the original block.
+//
+// Positions are bytes: lines and columns are one-based, offsets are
+// zero-based from the start of the script, and ends are exclusive, so
+// src[loc.Start.Offset:loc.End.Offset] is the span itself. Statements
+// built programmatically carry no location; [SourceLocation.Valid]
+// distinguishes them.
+//
+// Parsed arguments expand through [Invocation.Expand], against the
+// invocation's current environment, without executing anything or
+// touching interpreter state — a structural command decides when
+// expansion happens, and the same parsed block can be interpreted
+// repeatedly against different live values. Errors produced outside a
+// command frame take a source location through [Locate], keeping their
+// classification intact.
+//
+// The built-in match is the reference consumer, and a third-party
+// structural command needs nothing more:
+//
+//	plan := testscript.Command(
+//	    testscript.CmdUsage{Summary: "run step declarations", Block: "<step declarations...>"},
+//	    testscript.Handlers{Foreground: testscript.Inline(func(inv *testscript.Invocation) error {
+//	        for st := range inv.Block().Statements() {
+//	            if st.Name() != "step" {
+//	                return testscript.Usage(testscript.Locate(st.HeaderLocation(),
+//	                    fmt.Errorf("unexpected %q declaration; write step", st.Name())))
+//	            }
+//	            names, err := inv.Expand(st.Args())
+//	            if err != nil {
+//	                return err
+//	            }
+//	            log.Println("run step " + names[0])
+//	            if err := inv.Invoke(testscript.Call{Block: st.Block()}).Err; err != nil {
+//	                return err
+//	            }
+//	        }
+//	        return nil
+//	    })}),
 //
 // # Lifetimes and Teardown
 //
