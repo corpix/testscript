@@ -963,19 +963,30 @@ end
 }
 
 // TestMatchUnknownOptionListsModes pins that the unknown-option diagnostic
-// names every mode the command was built with, in sorted order.
+// names every mode the command was built with, in sorted order — for the
+// default command too.
 func TestMatchUnknownOptionListsModes(t *testing.T) {
-	cmd, err := testscript.MatchWithMatchers(map[string]testscript.Matcher{"trace": (&tracedMatcher{}).compile})
+	h := newHarness(t, context.Background(), nil, nil)
+	cmd, err := testscript.MatchWithMatchers(map[string]testscript.Matcher{"trace": (&tracedMatcher{h: h}).compile})
 	if err != nil {
 		t.Fatal(err)
 	}
-	h := newHarness(t, context.Background(), nil, nil)
 	mustRegister(t, h, "match", cmd)
 	err = h.runErr(t, "match x do\ncase --bogus x do\nend\nend\n")
 	if !errors.Is(err, testscript.ErrUsage) {
 		t.Fatalf("err = %v; want a usage failure", err)
 	}
 	want := `unknown option "--bogus"; the matching modes are --exact, --glob, --regexp, --trace`
+	if !strings.Contains(err.Error(), want) {
+		t.Errorf("err = %v; want it to contain %q", err, want)
+	}
+
+	h2 := newHarness(t, context.Background(), nil, nil)
+	err = h2.runErr(t, "match x do\ncase --bogus x do\nend\nend\n")
+	if !errors.Is(err, testscript.ErrUsage) {
+		t.Fatalf("err = %v; want a usage failure", err)
+	}
+	want = `unknown option "--bogus"; the matching modes are --exact, --glob, --regexp`
 	if !strings.Contains(err.Error(), want) {
 		t.Errorf("err = %v; want it to contain %q", err, want)
 	}
@@ -1163,6 +1174,155 @@ func TestMatchPredicateCancellation(t *testing.T) {
 	}
 	if slices.Contains(h.log, "unreachable") {
 		t.Errorf("log = %q; want no later statement", h.log)
+	}
+}
+
+// TestMatchPredicateDeadline pins that a deadline a predicate reports keeps
+// its engine form: the outcome is the context outcome, not an operation
+// failure, so no expectation absorbs it.
+func TestMatchPredicateDeadline(t *testing.T) {
+	h := newHarness(t, context.Background(), nil, nil)
+	deadline := func(string) (testscript.Predicate, error) {
+		return func(context.Context, string) (bool, error) {
+			return false, context.DeadlineExceeded
+		}, nil
+	}
+	cmd, err := testscript.MatchWithMatchers(map[string]testscript.Matcher{"deadline": deadline})
+	if err != nil {
+		t.Fatal(err)
+	}
+	mustRegister(t, h, "match", cmd)
+	err = h.runErr(t, `match v do
+    case --deadline v do
+        onearg never
+    end
+end
+`)
+	if !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("err = %v; want the context outcome propagated", err)
+	}
+	if errors.Is(err, testscript.ErrOperation) {
+		t.Errorf("err = %v; want it classified as a context outcome, not an operation failure", err)
+	}
+
+	// No expectation absorbs a context outcome.
+	h2 := newHarness(t, context.Background(), nil, nil)
+	mustRegister(t, h2, "match", cmd)
+	err = h2.runErr(t, `? match v do
+    case --deadline v do
+        onearg never
+    end
+end
+`)
+	if !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("err = %v; want the deadline reported under ?", err)
+	}
+}
+
+// TestMatchCancellationBetweenCompilations pins the context check between
+// pattern compilations: cancellation spent while one pattern compiles ends
+// the command before the next pattern compiles or any predicate runs.
+func TestMatchCancellationBetweenCompilations(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	h := newHarness(t, ctx, nil, nil)
+	started := make(chan struct{})
+	gate := make(chan struct{})
+	compile := func(pattern string) (testscript.Predicate, error) {
+		if pattern == "gate" {
+			close(started)
+			<-gate
+		}
+		return func(context.Context, string) (bool, error) { return false, nil }, nil
+	}
+	cmd, err := testscript.MatchWithMatchers(map[string]testscript.Matcher{"gate": compile})
+	if err != nil {
+		t.Fatal(err)
+	}
+	mustRegister(t, h, "match", cmd)
+
+	done := make(chan error, 1)
+	go func() {
+		var log strings.Builder
+		done <- h.engine.Execute(
+			h.state,
+			"testscript.txt",
+			bufio.NewReader(strings.NewReader(
+				"match v do\ncase --gate a gate b do\nonearg never\nend\nend\n")),
+			&log,
+		)
+	}()
+	<-started // the "gate" pattern is compiling
+	cancel()
+	close(gate)
+	if err := <-done; !errors.Is(err, context.Canceled) {
+		t.Fatalf("err = %v; want the context outcome propagated", err)
+	}
+}
+
+// TestMatchSpentContextBeforeCompile pins that the context check precedes
+// compilation: under an already-expired deadline an invalid pattern is
+// never compiled or reported — the context outcome propagates.
+func TestMatchSpentContextBeforeCompile(t *testing.T) {
+	h := newHarness(t, context.Background(), nil, nil)
+	traced := &tracedMatcher{h: h}
+	cmd, err := testscript.MatchWithMatchers(map[string]testscript.Matcher{"trace": traced.compile})
+	if err != nil {
+		t.Fatal(err)
+	}
+	mustRegister(t, h, "match", cmd)
+	mustRegister(t, h, "spentmatch", testscript.Command(
+		testscript.CmdUsage{Summary: "match under an already-expired context", Block: "<case declarations...>"},
+		testscript.Handlers{Foreground: testscript.Inline(func(inv *testscript.Invocation) error {
+			return inv.Invoke(testscript.Call{
+				Name:  "match",
+				Args:  []testscript.Arg{testscript.Literal("x")},
+				Block: inv.Block(),
+				Derive: func(p context.Context) (context.Context, context.CancelFunc) {
+					return context.WithDeadline(p, time.Now().Add(-time.Second))
+				},
+			}).Err
+		})}))
+	err = h.runErr(t, `spentmatch do
+    case --trace bad do
+        onearg never
+    end
+end
+`)
+	if !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("err = %v; want the context outcome propagated", err)
+	}
+	if len(h.log) != 0 {
+		t.Errorf("log = %q; want no compilation under the spent context", h.log)
+	}
+}
+
+// TestMatchCustomOptionSafety pins that quoted and expanded arguments are
+// always patterns, for a custom mode's option too: expanded data can never
+// select a mode.
+func TestMatchCustomOptionSafety(t *testing.T) {
+	cmd, err := testscript.MatchWithMatchers(map[string]testscript.Matcher{"prefix": prefixMatcher})
+	if err != nil {
+		t.Fatal(err)
+	}
+	h := newHarness(t, context.Background(), nil, nil)
+	mustRegister(t, h, "onearg", &argRecorder{h: h})
+	mustRegister(t, h, "match", cmd)
+	h.run(t, `env OPT=--prefix
+match --prefix do
+    case $OPT do
+        onearg expanded-is-pattern
+    end
+end
+match --prefix do
+    case '--prefix' do
+        onearg quoted-is-pattern
+    end
+end
+`)
+	want := argWant("expanded-is-pattern", "quoted-is-pattern")
+	if !slices.Equal(h.log, want) {
+		t.Errorf("log = %q; want %q", h.log, want)
 	}
 }
 

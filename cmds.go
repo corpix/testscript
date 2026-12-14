@@ -928,7 +928,7 @@ func iterate(inv *Invocation, name string, values iter.Seq[string]) (err error) 
 }
 
 // Match returns the match command with the built-in matching modes: exact
-// matching by default, plus the --glob and --regexp options.
+// matching by default, plus the --exact, --glob, and --regexp options.
 //
 //	match VALUE do
 //	    case [OPTIONS] PATTERN [PATTERN...] do
@@ -958,9 +958,9 @@ func Match() Cmd {
 // is validated and defensively copied at construction, so configuration
 // errors surface before any script runs, later edits to the map leave the
 // command untouched, and different commands may carry different modes. Mode
-// names are lowercase letters, digits, and separating hyphens; nil matchers
-// and collisions with the built-in exact, glob, and regexp names are
-// rejected.
+// names are lowercase letters and digits with single separating hyphens,
+// starting with a letter; nil matchers and collisions with the built-in
+// exact, glob, and regexp names are rejected.
 //
 // A [Matcher] compiles one written pattern into a [Predicate]; both types'
 // documentation state the contract a custom mode must uphold. Modes are a
@@ -978,7 +978,7 @@ func MatchWithMatchers(matchers map[string]Matcher) (Cmd, error) {
 			Block:   "<case|default declarations...>",
 			Detail: []string{
 				"Patterns are literal strings by default. --glob applies Go path.Match semantics to the complete value — the pattern must match all of it, and it does not cross slashes; --regexp applies Go regexp matching, unanchored unless the pattern anchors itself; --exact selects the literal default explicitly. The modes are mutually exclusive, and multiple patterns in one case are a logical OR.",
-				"A match command built through MatchWithMatchers recognizes additional modes: a mode registered under a name is selected with the option that name spells — jq through case --jq. An unquoted argument that spells an option selects the mode or terminates the options with --; quoted and expanded arguments are always patterns, so expanded data can never become structure. Patterns expand once, when the match statement runs.",
+				fmt.Sprintf("This command's matching modes are %s; exact applies when a case writes no mode option. An unquoted argument that spells an option selects the mode or terminates the options with --; quoted and expanded arguments are always patterns, so expanded data can never become structure. Patterns expand once, when the match statement runs.", set.options()),
 				"The complete structure is validated, and every case's patterns compiled, before any branch executes: every immediate statement must be a case or a default with a nested block, a case needs at least one pattern, at most one default is permitted and only as the final declaration, and conditions, expectations, and background markers on declarations are rejected. A pattern its mode cannot compile is a usage failure naming the pattern's location — in unselected branches too. Unselected branch bodies are never inspected beyond their headers.",
 				"At most one branch executes: evaluation visits the cases in source order and each case's patterns in argument order, stopping at the first match; then the first matching case, the default when nothing matches, or — without a default — no branch at all runs, which succeeds and preserves both captured streams. A pattern whose evaluation fails is an operation failure located at its pattern: it terminates the command and is never a non-match. No fallthrough, no implicit scope, context, or operation.",
 				"The command cannot run in the background.",
@@ -1154,21 +1154,13 @@ func validMatcherName(name string) bool {
 	return true
 }
 
-// A matchMode is one resolved matching mode: the name that selected it —
-// exact also when no option did — and the matcher that compiles its
-// patterns.
-type matchMode struct {
-	matcher Matcher
-	name    string
-}
-
-// A matchCase is one validated case declaration: the resolved mode, the
-// expanded patterns with their written locations, and the branch to
-// execute on a match. compile fills one predicate per pattern before any
-// case is evaluated.
+// A matchCase is one validated case declaration: the matcher that compiles
+// its patterns, the expanded patterns with their written locations, and
+// the branch to execute on a match. compile fills one predicate per
+// pattern before any case is evaluated.
 type matchCase struct {
 	block      *Block
-	mode       matchMode
+	matcher    Matcher
 	patterns   []string
 	locations  []SourceLocation
 	predicates []Predicate
@@ -1184,7 +1176,7 @@ func (c *matchCase) compile(ctx context.Context) error {
 		if err := ctx.Err(); err != nil {
 			return err
 		}
-		predicate, err := c.mode.matcher(pattern)
+		predicate, err := c.matcher(pattern)
 		if err != nil {
 			return Usage(Locate(c.locations[i], err))
 		}
@@ -1205,7 +1197,7 @@ func (c *matchCase) match(ctx context.Context, value string) (bool, error) {
 		}
 		ok, err := predicate(ctx, value)
 		if err != nil {
-			return false, predicateFailure(c.locations[i], err)
+			return false, c.failure(i, err)
 		}
 		if ok {
 			return true, nil
@@ -1214,15 +1206,15 @@ func (c *matchCase) match(ctx context.Context, value string) (bool, error) {
 	return false, nil
 }
 
-// predicateFailure locates a predicate's evaluation failure at the pattern
-// that produced it, keeping the engine's classification: cancellation,
+// failure locates a predicate's evaluation failure at the pattern that
+// produced it, keeping the engine's classification: cancellation,
 // deadlines, and explicitly classified failures propagate in their engine
 // form, and an ordinary evaluation failure becomes an operation failure.
-func predicateFailure(loc SourceLocation, err error) error {
+func (c *matchCase) failure(i int, err error) error {
 	if classify(err) == outcomeUnknown {
 		err = OperationFailed(err)
 	}
-	return Locate(loc, err)
+	return Locate(c.locations[i], err)
 }
 
 // matchBranches validates the immediate structure of a match block,
@@ -1256,7 +1248,8 @@ func matchBranches(inv *Invocation, set *matcherSet, block *Block) ([]matchCase,
 			}
 
 			var (
-				mode       = matchMode{name: "exact", matcher: set.byName["exact"]}
+				// Exact is the default when no option selects a mode.
+				matcher    = set.byName["exact"]
 				modeSeen   bool
 				terminated bool
 				optCount   int
@@ -1276,7 +1269,7 @@ func matchBranches(inv *Invocation, set *matcherSet, block *Block) ([]matchCase,
 						continue
 					case strings.HasPrefix(text, "--"):
 						name := text[2:]
-						matcher, known := set.byName[name]
+						resolved, known := set.byName[name]
 						if !known {
 							return nil, nil, Usage(Locate(arg.Location(),
 								fmt.Errorf("unknown option %q; the matching modes are %s",
@@ -1287,7 +1280,7 @@ func matchBranches(inv *Invocation, set *matcherSet, block *Block) ([]matchCase,
 								fmt.Errorf("repeated matching mode %q", text)))
 						}
 						modeSeen = true
-						mode = matchMode{name: name, matcher: matcher}
+						matcher = resolved
 						optCount++
 						continue
 					}
@@ -1309,7 +1302,7 @@ func matchBranches(inv *Invocation, set *matcherSet, block *Block) ([]matchCase,
 				locations[i] = st.ArgLocation(i + optCount)
 			}
 			cases = append(cases, matchCase{
-				mode:      mode,
+				matcher:   matcher,
 				patterns:  patterns,
 				locations: locations,
 				block:     body,
