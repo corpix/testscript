@@ -155,10 +155,11 @@
 // option that name spells. A matcher compiles one written pattern into a
 // [Predicate], which evaluates it against the matched value — true for a
 // match, false for a non-match, and an error for a failure of the
-// evaluation itself, which terminates the command as an operation failure
-// located at the pattern and never falls back to a later pattern or the
-// default branch. Matchers and predicates see no interpreter state, so
-// matching stays independent of script execution.
+// evaluation itself, which terminates the command — an ordinary failure as
+// an operation failure located at the pattern, the context's cancellation
+// or deadline in its engine form — and never falls back to a later pattern
+// or the default branch. Matchers and predicates see no interpreter state,
+// so matching stays independent of script execution.
 //
 // Package testscript is particularly good for writing tests; its own execution
 // core is covered by characterization and composition tests.

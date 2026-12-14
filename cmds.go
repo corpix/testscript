@@ -978,7 +978,10 @@ func MatchWithMatchers(matchers map[string]Matcher) (Cmd, error) {
 			Block:   "<case|default declarations...>",
 			Detail: []string{
 				"Patterns are literal strings by default. --glob applies Go path.Match semantics to the complete value — the pattern must match all of it, and it does not cross slashes; --regexp applies Go regexp matching, unanchored unless the pattern anchors itself; --exact selects the literal default explicitly. The modes are mutually exclusive, and multiple patterns in one case are a logical OR.",
-				fmt.Sprintf("This command's matching modes are %s; exact applies when a case writes no mode option. An unquoted argument that spells an option selects the mode or terminates the options with --; quoted and expanded arguments are always patterns, so expanded data can never become structure. Patterns expand once, when the match statement runs.", set.options()),
+				fmt.Sprintf(
+					"This command's matching modes are %s; exact applies when a case writes no mode option. An unquoted argument that spells an option selects the mode or terminates the options with --; quoted and expanded arguments are always patterns, so expanded data can never become structure. Patterns expand once, when the match statement runs.",
+					set.options(),
+				),
 				"The complete structure is validated, and every case's patterns compiled, before any branch executes: every immediate statement must be a case or a default with a nested block, a case needs at least one pattern, at most one default is permitted and only as the final declaration, and conditions, expectations, and background markers on declarations are rejected. A pattern its mode cannot compile is a usage failure naming the pattern's location — in unselected branches too. Unselected branch bodies are never inspected beyond their headers.",
 				"At most one branch executes: evaluation visits the cases in source order and each case's patterns in argument order, stopping at the first match; then the first matching case, the default when nothing matches, or — without a default — no branch at all runs, which succeeds and preserves both captured streams. A pattern whose evaluation fails is an operation failure located at its pattern: it terminates the command and is never a non-match. No fallthrough, no implicit scope, context, or operation.",
 				"The command cannot run in the background.",
@@ -1032,7 +1035,10 @@ func MatchWithMatchers(matchers map[string]Matcher) (Cmd, error) {
 // command reports it as a usage failure naming the pattern's written
 // location — before any branch executes, unselected cases included.
 // Compilation must be bounded and non-blocking: it runs on the goroutine
-// executing the match statement, between context checks.
+// executing the match statement, between context checks. A matcher that
+// reports success must return a non-nil predicate; returning neither an
+// error nor a predicate is a defect the command reports as an
+// engine-classified failure.
 //
 // A matcher must not inspect or modify interpreter state: its inputs are
 // the pattern and, later through its predicates, the values the match
@@ -1042,8 +1048,10 @@ type Matcher func(pattern string) (Predicate, error)
 // A Predicate evaluates one compiled pattern against one value: true
 // reports a match, false a non-match, and an error a failure of the
 // evaluation itself. An error is never a non-match: it terminates the
-// command as an operation failure located at the pattern, and it never
-// falls back to a later pattern, a later case, or the default branch.
+// command — an ordinary evaluation failure as an operation failure located
+// at the pattern, the context's cancellation or deadline in its engine
+// form, where no expectation absorbs it — and it never falls back to a
+// later pattern, a later case, or the default branch.
 //
 // The context is the invocation's: evaluation that can run long must honor
 // its cancellation and deadlines.
@@ -1126,7 +1134,7 @@ func newMatcherSet(matchers map[string]Matcher) (*matcherSet, error) {
 }
 
 // options renders the set's mode names as the case options that select
-// them, for diagnostics.
+// them, for the unknown-option diagnostic and the command's help.
 func (s *matcherSet) options() string {
 	options := make([]string, len(s.names))
 	for i, name := range s.names {
@@ -1169,7 +1177,8 @@ type matchCase struct {
 // compile compiles the case's patterns once per invocation, checking the
 // context between patterns. A pattern its mode cannot compile is a usage
 // failure naming the pattern's written location — in an unselected branch
-// too.
+// too — and a matcher that reports success without a predicate is an
+// engine-classified failure at the same location.
 func (c *matchCase) compile(ctx context.Context) error {
 	c.predicates = make([]Predicate, len(c.patterns))
 	for i, pattern := range c.patterns {
@@ -1179,6 +1188,10 @@ func (c *matchCase) compile(ctx context.Context) error {
 		predicate, err := c.matcher(pattern)
 		if err != nil {
 			return Usage(Locate(c.locations[i], err))
+		}
+		if predicate == nil {
+			return Locate(c.locations[i],
+				internal(errors.New("matcher returned a nil predicate")))
 		}
 		c.predicates[i] = predicate
 	}

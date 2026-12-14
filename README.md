@@ -107,9 +107,10 @@ command that recognizes additional modes as `case --NAME` options alongside
 the built-in `--glob`, `--regexp`, and `--exact` modes. A `Matcher` compiles
 one written pattern into a `Predicate`, which the command evaluates against
 the matched value — `true` for a match, `false` for a non-match, and an
-error for a failure of the evaluation itself, which terminates the command
-as an operation failure located at the pattern. Matchers see no interpreter
-state, so matching stays independent of script execution:
+error for a failure of the evaluation itself, which terminates the command:
+an ordinary failure as an operation failure located at the pattern, the
+context's cancellation or deadline in its engine form. Matchers see no
+interpreter state, so matching stays independent of script execution:
 
 ```go
 cmds["match"], err = testscript.MatchWithMatchers(

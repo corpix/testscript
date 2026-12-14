@@ -1229,11 +1229,15 @@ func TestMatchCancellationBetweenCompilations(t *testing.T) {
 	started := make(chan struct{})
 	gate := make(chan struct{})
 	compile := func(pattern string) (testscript.Predicate, error) {
+		h.appendLog("compile " + pattern)
 		if pattern == "gate" {
 			close(started)
 			<-gate
 		}
-		return func(context.Context, string) (bool, error) { return false, nil }, nil
+		return func(_ context.Context, _ string) (bool, error) {
+			h.appendLog("eval " + pattern)
+			return false, nil
+		}, nil
 	}
 	cmd, err := testscript.MatchWithMatchers(map[string]testscript.Matcher{"gate": compile})
 	if err != nil {
@@ -1257,6 +1261,12 @@ func TestMatchCancellationBetweenCompilations(t *testing.T) {
 	close(gate)
 	if err := <-done; !errors.Is(err, context.Canceled) {
 		t.Fatalf("err = %v; want the context outcome propagated", err)
+	}
+	// The context check between compilations stopped the loop after the
+	// gated pattern: "b" never compiled and no predicate ran.
+	want := []string{"compile a", "compile gate"}
+	if !slices.Equal(h.log, want) {
+		t.Errorf("log = %q; want %q", h.log, want)
 	}
 }
 
@@ -1294,6 +1304,54 @@ end
 	}
 	if len(h.log) != 0 {
 		t.Errorf("log = %q; want no compilation under the spent context", h.log)
+	}
+}
+
+// TestMatchNilPredicate pins that a matcher reporting success without a
+// predicate is an engine-classified failure located at its pattern, not a
+// crash — and that no expectation absorbs it.
+func TestMatchNilPredicate(t *testing.T) {
+	newH := func(t *testing.T) *harness {
+		t.Helper()
+		h := newHarness(t, context.Background(), nil, nil)
+		broken := func(string) (testscript.Predicate, error) { return nil, nil }
+		cmd, err := testscript.MatchWithMatchers(map[string]testscript.Matcher{"broken": broken})
+		if err != nil {
+			t.Fatal(err)
+		}
+		mustRegister(t, h, "match", cmd)
+		return h
+	}
+
+	err := newH(t).runErr(t, "match v do\ncase --broken v do\nend\nend\n")
+	if !strings.Contains(err.Error(), "matcher returned a nil predicate") {
+		t.Fatalf("err = %v; want the nil-predicate internal error", err)
+	}
+	if want := "2:15-16: matcher returned a nil predicate"; !strings.Contains(err.Error(), want) {
+		t.Errorf("err = %v; want it located at the pattern %q", err, want)
+	}
+
+	// No expectation absorbs an engine-classified failure.
+	err = newH(t).runErr(t, "! match v do\ncase --broken v do\nend\nend\n")
+	if !strings.Contains(err.Error(), "matcher returned a nil predicate") {
+		t.Fatalf("err = %v; want the failure reported under !", err)
+	}
+}
+
+// TestMatchHelpListsModes pins that a command's help names the modes it
+// carries.
+func TestMatchHelpListsModes(t *testing.T) {
+	h := newHarness(t, context.Background(), nil, nil)
+	cmd, err := testscript.MatchWithMatchers(map[string]testscript.Matcher{"trace": (&tracedMatcher{h: h}).compile})
+	if err != nil {
+		t.Fatal(err)
+	}
+	mustRegister(t, h, "match", cmd)
+	out := h.run(t, "help -v match\n")
+	collapsed := strings.Join(strings.Fields(out), " ")
+	want := "This command's matching modes are --exact, --glob, --regexp, --trace;"
+	if !strings.Contains(collapsed, want) {
+		t.Errorf("transcript:\n%s\nwant the mode listing %q", out, want)
 	}
 }
 
