@@ -8,44 +8,22 @@
   };
 
   outputs =
-    inputs@{
+    {
       self,
       omnixiah,
       overlay,
     }:
     let
       inherit (omnixiah.inputs) flake-utils treefmt-nix;
+      inherit (omnixiah.lib.flakes) inputSources;
       inherit (omnixiah.lib)
         composeManyExtensions
         ;
       inherit (flake-utils.lib) eachDefaultSystem;
       inherit (builtins)
-        attrNames
-        concatMap
         concatStringsSep
-        fromJSON
-        isList
-        readFile
+        tail
         ;
-
-      flakeInputs =
-        let
-          lock = fromJSON (readFile ./flake.lock);
-          walk =
-            node: inputs:
-            concatMap (
-              name:
-              let
-                edge = lock.nodes.${node}.inputs.${name};
-                input = inputs.${name};
-              in
-              if isList edge then
-                [ ]
-              else
-                [ "${input.sourceInfo.outPath or input.outPath}" ] ++ walk edge (input.inputs or { })
-            ) (attrNames (lock.nodes.${node}.inputs or { }));
-        in
-        walk lock.root inputs;
     in
     eachDefaultSystem (
       system:
@@ -133,7 +111,7 @@
             ]
             ++ [ treefmtEval.config.build.wrapper ];
 
-          FLAKE_INPUTS = concatStringsSep " " flakeInputs;
+          FLAKE_INPUTS = concatStringsSep " " (tail (inputSources self));
 
           # never fetch a toolchain: the compiler must come from nixpkgs
           GOTOOLCHAIN = "local";

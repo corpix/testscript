@@ -411,11 +411,11 @@
         "xlibre": "xlibre"
       },
       "locked": {
-        "lastModified": 1796726453,
-        "narHash": "sha256-ef4cRwEdTCaPivybHn6Z8jAzkX2l1F4TlQNnuwcKFnY=",
-        "rev": "95e333803f1282c23a9ae34f2d230f56c5e4de0b",
+        "lastModified": 1797250271,
+        "narHash": "sha256-KYyg4OUTUh6BMGdi3+Km8d+SIROM9oTwY3J1H5eXvKo=",
+        "rev": "24f2deaeeca2e2705ea17ed3e2273ae5c938abd2",
         "type": "tarball",
-        "url": "https://git.tatikoma.dev/api/v1/repos/omnixiah/omnixiah/archive/95e333803f1282c23a9ae34f2d230f56c5e4de0b.tar.gz"
+        "url": "https://git.tatikoma.dev/api/v1/repos/omnixiah/omnixiah/archive/24f2deaeeca2e2705ea17ed3e2273ae5c938abd2.tar.gz"
       },
       "original": {
         "type": "tarball",
