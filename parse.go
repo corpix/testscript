@@ -347,7 +347,7 @@ func (s Statement) ArgLocation(i int) SourceLocation {
 			fmt.Sprintf(
 				"testscript: statement argument index %d out of range for %d arguments",
 				i,
-				len(s.stmt.argLocs),
+				n,
 			),
 		)
 	}

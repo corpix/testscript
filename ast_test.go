@@ -564,6 +564,26 @@ func TestSliceOutOfRangePins(t *testing.T) {
 	}
 }
 
+// TestNilStatementViewsAreSafe pins that the zero Statement reports
+// empty metadata and panics with the formatted message, not a nil
+// dereference, on an out-of-range argument index.
+func TestNilStatementViewsAreSafe(t *testing.T) {
+	var st testscript.Statement
+	if st.Name() != "" || len(st.Args()) != 0 || st.Location().Valid() {
+		t.Errorf("zero statement = %+v; want empty metadata and no location", st)
+	}
+	defer func() {
+		r := recover()
+		if r == nil {
+			t.Fatal("ArgLocation on the zero statement did not panic")
+		}
+		if want := "testscript: statement argument index 0 out of range for 0 arguments"; fmt.Sprint(r) != want {
+			t.Errorf("panic = %v; want %q", r, want)
+		}
+	}()
+	st.ArgLocation(0)
+}
+
 // TestNilBlockSlice pins that a nil block slices like an empty one: only
 // its [0, 0) range is valid, yielding an empty block.
 func TestNilBlockSlice(t *testing.T) {
