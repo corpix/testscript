@@ -139,16 +139,26 @@
 // are not registered commands. Patterns are literal strings by default;
 // --glob applies Go path.Match semantics to the complete value, and
 // --regexp applies Go regexp matching, unanchored unless the pattern
-// anchors itself. Multiple patterns in one case are a logical OR, and the
-// modes are mutually exclusive. An unquoted argument that spells an option
-// selects the mode or terminates the options with --; quoted and expanded
-// arguments are always patterns. The complete structure is validated, and
-// every pattern compiled, before any branch executes — a pattern whose
-// glob or regular expression is invalid is a usage failure naming the
-// pattern's location, in unselected branches too. At most one branch
-// executes: the first matching case in source order, the default when
-// nothing matches, or none — which succeeds and preserves both captured
-// streams.
+// anchors itself; --exact selects the literal default explicitly. Multiple
+// patterns in one case are a logical OR, and the modes are mutually
+// exclusive. An unquoted argument that spells an option selects the mode
+// or terminates the options with --; quoted and expanded arguments are
+// always patterns. The complete structure is validated, and every pattern
+// compiled, before any branch executes — a pattern its mode cannot compile
+// is a usage failure naming the pattern's location, in unselected branches
+// too. At most one branch executes: the first matching case in source
+// order, the default when nothing matches, or none — which succeeds and
+// preserves both captured streams.
+//
+// A match command built with [MatchWithMatchers] recognizes additional
+// matching modes: a [Matcher] supplied under a name is selected with the
+// option that name spells. A matcher compiles one written pattern into a
+// [Predicate], which evaluates it against the matched value — true for a
+// match, false for a non-match, and an error for a failure of the
+// evaluation itself, which terminates the command as an operation failure
+// located at the pattern and never falls back to a later pattern or the
+// default branch. Matchers and predicates see no interpreter state, so
+// matching stays independent of script execution.
 //
 // Package testscript is particularly good for writing tests; its own execution
 // core is covered by characterization and composition tests.

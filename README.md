@@ -100,6 +100,59 @@ only classified failures satisfy; `&name` reserves a background operation that
 `cancel` and `wait` collect; `do`/`end` blocks are executed by user-defined
 handlers through the same dispatcher as every other statement.
 
+## Custom matching modes
+
+`match` is extensible at construction: `MatchWithMatchers` builds a match
+command that recognizes additional modes as `case --NAME` options alongside
+the built-in `--glob`, `--regexp`, and `--exact` modes. A `Matcher` compiles
+one written pattern into a `Predicate`, which the command evaluates against
+the matched value — `true` for a match, `false` for a non-match, and an
+error for a failure of the evaluation itself, which terminates the command
+as an operation failure located at the pattern. Matchers see no interpreter
+state, so matching stays independent of script execution:
+
+```go
+cmds["match"], err = testscript.MatchWithMatchers(
+    map[string]testscript.Matcher{
+        "range": func(pattern string) (testscript.Predicate, error) {
+            lo, hi, found := strings.Cut(pattern, ":")
+            if !found {
+                return nil, fmt.Errorf("range %q: write lo:hi", pattern)
+            }
+            lower, err := strconv.Atoi(lo)
+            if err != nil {
+                return nil, fmt.Errorf("range %q: invalid lower bound: %v", pattern, err)
+            }
+            upper, err := strconv.Atoi(hi)
+            if err != nil {
+                return nil, fmt.Errorf("range %q: invalid upper bound: %v", pattern, err)
+            }
+            return func(ctx context.Context, value string) (bool, error) {
+                n, err := strconv.Atoi(value)
+                if err != nil {
+                    return false, nil // not a number: a non-match, not a failure
+                }
+                return n >= lower && n <= upper, nil
+            }, nil
+        },
+    })
+```
+
+```text
+match 1400 do
+    case --range 1280:1500 do
+        echo valid-mtu
+    end
+    default do
+        echo invalid-mtu
+    end
+end
+```
+
+The registry is validated and copied at construction — names are lowercase
+identifiers, nil matchers and built-in names are rejected — and every
+pattern compiles before any branch executes, unselected branches included.
+
 ## Status
 
 Stable for downstream test-harness development. The execution model,
