@@ -973,11 +973,7 @@ func Match() Cmd {
 				return err
 			}
 			for i := range cases {
-				ok, err := cases[i].matches(args[0])
-				if err != nil {
-					return err
-				}
-				if ok {
+				if cases[i].matches(args[0]) {
 					return inv.Invoke(Call{Block: cases[i].block}).Err
 				}
 			}
@@ -1008,50 +1004,34 @@ func (m matchMode) String() string {
 	}
 }
 
-// matchModeFor returns the mode a mode option selects.
-func matchModeFor(option string) matchMode {
-	switch option {
-	case "--glob":
-		return matchGlob
-	case "--regexp":
-		return matchRegexp
-	default:
-		return matchExact
-	}
-}
-
 // A matchCase is one validated case declaration: the expanded patterns with
 // their compiled forms, and the branch to execute on a match.
 type matchCase struct {
-	mode     matchMode
+	block    *Block
 	patterns []string
 	res      []*regexp.Regexp
-	block    *Block
+	mode     matchMode
 }
 
-// matches reports whether value matches any of the case's patterns.
-func (c *matchCase) matches(value string) (bool, error) {
+// matches reports whether value matches any of the case's patterns. The
+// patterns were validated when the case was compiled, so a malformed glob
+// cannot reach path.Match.
+func (c *matchCase) matches(value string) bool {
 	for i, pattern := range c.patterns {
 		var ok bool
 		switch c.mode {
 		case matchExact:
 			ok = pattern == value
 		case matchGlob:
-			var err error
-			ok, err = path.Match(pattern, value)
-			if err != nil {
-				// The patterns were validated before any branch ran; a
-				// malformed one cannot reach the match.
-				return false, internal(fmt.Errorf("match: %w", err))
-			}
+			ok, _ = path.Match(pattern, value)
 		case matchRegexp:
 			ok = c.res[i].MatchString(value)
 		}
 		if ok {
-			return true, nil
+			return true
 		}
 	}
-	return false, nil
+	return false
 }
 
 // matchBranches validates the immediate structure of a match block and
@@ -1087,26 +1067,43 @@ func matchBranches(inv *Invocation, block *Block) ([]matchCase, *Block, error) {
 				mode       = matchExact
 				modeSeen   bool
 				terminated bool
+				optCount   int
 				patternAs  []Arg
 			)
+			// Options precede patterns: only leading unquoted arguments
+			// select the mode or terminate the options. Once a pattern is
+			// seen, every remaining argument — however it spells — is a
+			// pattern too.
 			for _, arg := range st.Args() {
-				if !terminated && len(arg) == 1 && !arg[0].Quoted {
+				if !terminated && len(patternAs) == 0 && len(arg) == 1 && !arg[0].Quoted {
 					switch arg.Text() {
-					case "--glob", "--regexp":
+					case "--glob":
 						if modeSeen {
 							return nil, nil, Usage(Locate(arg.Location(),
 								fmt.Errorf("repeated matching mode %q", arg.Text())))
 						}
 						modeSeen = true
-						mode = matchModeFor(arg.Text())
+						mode = matchGlob
+						optCount++
+						continue
+					case "--regexp":
+						if modeSeen {
+							return nil, nil, Usage(Locate(arg.Location(),
+								fmt.Errorf("repeated matching mode %q", arg.Text())))
+						}
+						modeSeen = true
+						mode = matchRegexp
+						optCount++
 						continue
 					case "--":
 						terminated = true
+						optCount++
 						continue
 					}
 					if strings.HasPrefix(arg.Text(), "--") {
 						return nil, nil, Usage(Locate(arg.Location(),
-							fmt.Errorf("unknown option %q; the matching modes are --glob and --regexp", arg.Text())))
+							fmt.Errorf("unknown option %q; the matching modes are %s and %s",
+								arg.Text(), matchGlob, matchRegexp)))
 					}
 				}
 				patternAs = append(patternAs, arg)
@@ -1121,16 +1118,19 @@ func matchBranches(inv *Invocation, block *Block) ([]matchCase, *Block, error) {
 			}
 			c := matchCase{mode: mode, patterns: patterns, block: body}
 			for i, pattern := range patterns {
+				// The pattern's index skips the leading options consumed
+				// before it.
+				patLoc := st.ArgLocation(i + optCount)
 				switch mode {
 				case matchGlob:
 					if _, err := path.Match(pattern, ""); err != nil {
-						return nil, nil, Usage(Locate(patternAs[i].Location(),
+						return nil, nil, Usage(Locate(patLoc,
 							fmt.Errorf("invalid glob pattern %q: %v", pattern, err)))
 					}
 				case matchRegexp:
 					re, err := regexp.Compile(pattern)
 					if err != nil {
-						return nil, nil, Usage(Locate(patternAs[i].Location(),
+						return nil, nil, Usage(Locate(patLoc,
 							fmt.Errorf("invalid regular expression %q: %v", pattern, err)))
 					}
 					c.res = append(c.res, re)

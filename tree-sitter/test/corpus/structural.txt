@@ -1,0 +1,309 @@
+==================
+iter values block
+==================
+iter values HOST router1 router2 do
+echo $HOST
+end
+
+---
+
+(source_file
+  (block_statement
+    (statement
+      command: (unquoted_fragment)
+      argument: (argument
+        (unquoted_fragment))
+      argument: (argument
+        (unquoted_fragment))
+      argument: (argument
+        (unquoted_fragment))
+      argument: (argument
+        (unquoted_fragment)))
+    (block_opener)
+    (statement
+      command: (unquoted_fragment)
+      argument: (argument
+        (unquoted_fragment
+          (env_ref))))
+    (block_end)))
+
+==================
+iter lines block
+==================
+iter lines IFACE do
+inspect $IFACE
+end
+
+---
+
+(source_file
+  (block_statement
+    (statement
+      command: (unquoted_fragment)
+      argument: (argument
+        (unquoted_fragment))
+      argument: (argument
+        (unquoted_fragment)))
+    (block_opener)
+    (statement
+      command: (unquoted_fragment)
+      argument: (argument
+        (unquoted_fragment
+          (env_ref))))
+    (block_end)))
+
+==================
+iter with background marker stays an argument
+==================
+iter values ITEM 'a &b' do
+echo $ITEM
+end
+
+---
+
+(source_file
+  (block_statement
+    (statement
+      command: (unquoted_fragment)
+      argument: (argument
+        (unquoted_fragment))
+      argument: (argument
+        (unquoted_fragment))
+      argument: (argument
+        (quoted_fragment)))
+    (block_opener)
+    (statement
+      command: (unquoted_fragment)
+      argument: (argument
+        (unquoted_fragment
+          (env_ref))))
+    (block_end)))
+
+==================
+match with case and default branches
+==================
+match $STATE do
+case ready do
+echo operational
+end
+default do
+echo fallback
+end
+end
+
+---
+
+(source_file
+  (block_statement
+    (statement
+      command: (unquoted_fragment)
+      argument: (argument
+        (unquoted_fragment
+          (env_ref))))
+    (block_opener)
+    (block_statement
+      (statement
+        command: (unquoted_fragment)
+        argument: (argument
+          (unquoted_fragment)))
+      (block_opener)
+      (statement
+        command: (unquoted_fragment)
+        argument: (argument
+          (unquoted_fragment)))
+      (block_end))
+    (block_statement
+      (statement
+        command: (unquoted_fragment))
+      (block_opener)
+      (statement
+        command: (unquoted_fragment)
+        argument: (argument
+          (unquoted_fragment)))
+      (block_end))
+    (block_end)))
+
+==================
+match glob and regexp modes
+==================
+match wg0 do
+case --glob 'wg*' do
+echo wireguard
+end
+case --regexp '^10\.' do
+echo private
+end
+end
+
+---
+
+(source_file
+  (block_statement
+    (statement
+      command: (unquoted_fragment)
+      argument: (argument
+        (unquoted_fragment)))
+    (block_opener)
+    (block_statement
+      (statement
+        command: (unquoted_fragment)
+        argument: (argument
+          (unquoted_fragment))
+        argument: (argument
+          (quoted_fragment)))
+      (block_opener)
+      (statement
+        command: (unquoted_fragment)
+        argument: (argument
+          (unquoted_fragment)))
+      (block_end))
+    (block_statement
+      (statement
+        command: (unquoted_fragment)
+        argument: (argument
+          (unquoted_fragment))
+        argument: (argument
+          (quoted_fragment)))
+      (block_opener)
+      (statement
+        command: (unquoted_fragment)
+        argument: (argument
+          (unquoted_fragment)))
+      (block_end))
+    (block_end)))
+
+==================
+match option terminator: quoted and expanded data stay patterns
+==================
+env OPT=--glob
+match --glob do
+case $OPT '--glob' do
+echo pattern
+end
+end
+
+---
+
+(source_file
+  (statement
+    command: (unquoted_fragment)
+    argument: (argument
+      (unquoted_fragment)))
+  (block_statement
+    (statement
+      command: (unquoted_fragment)
+      argument: (argument
+        (unquoted_fragment)))
+    (block_opener)
+    (block_statement
+      (statement
+        command: (unquoted_fragment)
+        argument: (argument
+          (unquoted_fragment
+            (env_ref)))
+        argument: (argument
+          (quoted_fragment)))
+      (block_opener)
+      (statement
+        command: (unquoted_fragment)
+        argument: (argument
+          (unquoted_fragment)))
+      (block_end))
+    (block_end)))
+
+==================
+match inside iter inside match
+==================
+match production do
+case production do
+iter values T tcp udp do
+match $T do
+case tcp do
+echo selected
+end
+end
+end
+end
+end
+
+---
+
+(source_file
+  (block_statement
+    (statement
+      command: (unquoted_fragment)
+      argument: (argument
+        (unquoted_fragment)))
+    (block_opener)
+    (block_statement
+      (statement
+        command: (unquoted_fragment)
+        argument: (argument
+          (unquoted_fragment)))
+      (block_opener)
+      (block_statement
+        (statement
+          command: (unquoted_fragment)
+          argument: (argument
+            (unquoted_fragment))
+          argument: (argument
+            (unquoted_fragment))
+          argument: (argument
+            (unquoted_fragment))
+          argument: (argument
+            (unquoted_fragment)))
+        (block_opener)
+        (block_statement
+          (statement
+            command: (unquoted_fragment)
+            argument: (argument
+              (unquoted_fragment
+                (env_ref))))
+          (block_opener)
+          (block_statement
+            (statement
+              command: (unquoted_fragment)
+              argument: (argument
+                (unquoted_fragment)))
+            (block_opener)
+            (statement
+              command: (unquoted_fragment)
+              argument: (argument
+                (unquoted_fragment)))
+            (block_end))
+          (block_end))
+        (block_end))
+      (block_end))
+    (block_end)))
+
+==================
+negated match statement with expectation
+==================
+! match ready do
+case ready do
+echo never
+end
+end
+
+---
+
+(source_file
+  (block_statement
+    (statement
+      (outcome_prefix)
+      command: (unquoted_fragment)
+      argument: (argument
+        (unquoted_fragment)))
+    (block_opener)
+    (block_statement
+      (statement
+        command: (unquoted_fragment)
+        argument: (argument
+          (unquoted_fragment)))
+      (block_opener)
+      (statement
+        command: (unquoted_fragment)
+        argument: (argument
+          (unquoted_fragment)))
+      (block_end))
+    (block_end)))

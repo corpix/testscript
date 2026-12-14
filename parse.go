@@ -76,9 +76,11 @@ func Literal(text string) Arg {
 	return Arg{{Text: text, Quoted: true}}
 }
 
-// Location returns the span the argument was written at: from the first
-// located fragment's start to the last located fragment's end. An argument
-// without recorded fragments reports an invalid location.
+// Location returns the span covered by the argument's recorded fragments,
+// from the first located fragment's start to the last located fragment's
+// end. An argument without recorded fragments reports an invalid location.
+// The written span of an argument — including its quotes — is the
+// statement's [Statement.ArgLocation].
 func (arg Arg) Location() SourceLocation {
 	var loc SourceLocation
 	for _, frag := range arg {
@@ -282,9 +284,10 @@ func (s Statement) OperationName() string {
 	return s.stmt.opName
 }
 
-// Location returns the span of the whole statement: from its first token —
-// a prefix, a condition, or the command name — through its last argument
-// or, for a block header, through the matching end delimiter.
+// Location returns the span of the whole statement as written: from its
+// first token — a prefix, a condition, or the command name — through its
+// last argument or trailing marker and, for a block header, through the
+// matching end delimiter.
 func (s Statement) Location() SourceLocation {
 	if s.stmt == nil {
 		return SourceLocation{}
@@ -327,7 +330,24 @@ func (s Statement) Text() string {
 	if s.stmt == nil {
 		return ""
 	}
-	return s.stmt.text
+	return strings.TrimSuffix(s.stmt.text, "\r")
+}
+
+// ArgLocation returns the written span of the argument at index i,
+// including its quotes: from the argument's first written byte to one past
+// its last. An index outside the statement's arguments panics, like a
+// slice index.
+func (s Statement) ArgLocation(i int) SourceLocation {
+	if s.stmt == nil || i < 0 || i >= len(s.stmt.argLocs) {
+		panic(
+			fmt.Sprintf(
+				"testscript: statement argument index %d out of range for %d arguments",
+				i,
+				len(s.stmt.argLocs),
+			),
+		)
+	}
+	return s.stmt.argLocs[i]
 }
 
 // A stmt is a parsed statement: everything about one script line except the
@@ -344,6 +364,8 @@ type stmt struct {
 	opName string      // operation name from a trailing &name marker; empty for anonymous
 	conds  []CondGuard // all must be satisfied
 	args   []Arg       // arguments following name, unexpanded
+
+	argLocs []SourceLocation // the written span of each argument, quotes included
 
 	// loc is the whole statement's span: from the first token through the
 	// last argument, or through the matching end for a block header.
@@ -390,6 +412,18 @@ func parseStmt(filename string, lineno, offset int, line string) (st *stmt, err 
 			st.loc.Start = span.Start
 		}
 		st.loc.End = span.End
+	}
+	// prefixExpectation reads the expectation a bare first word declares:
+	// the '!' or '?' prefix, or the default for any other word.
+	prefixExpectation := func(arg string) Expectation {
+		switch arg {
+		case "!":
+			return ExpectFailure
+		case "?":
+			return ExpectEither
+		default:
+			return ExpectSuccess
+		}
 	}
 	var (
 		rawArg []Fragment // text fragments of current arg so far (need to add line[start:i])
@@ -456,6 +490,7 @@ func parseStmt(filename string, lineno, offset int, line string) (st *stmt, err 
 		}
 
 		st.args = append(st.args, Arg(rawArg))
+		st.argLocs = append(st.argLocs, span)
 		mark(span)
 		return nil
 	}
@@ -538,8 +573,10 @@ func parseStmt(filename string, lineno, offset int, line string) (st *stmt, err 
 
 	// Trailing markers strip from the end, at most one of each, in either
 	// order (`worker &first do`): a `do` that becomes trailing after the
-	// background marker still opens the block.
+	// background marker still opens the block. The whole statement's span
+	// keeps the stripped markers: it covers the statement as written.
 	sawDo, sawBackground := false, false
+	var markerEnd SourcePosition
 	for n := len(st.args); n > 0; n = len(st.args) {
 		last := st.args[n-1]
 		if !sawDo && len(last) == 1 && !last[0].Quoted && last[0].Text == "do" {
@@ -549,6 +586,7 @@ func parseStmt(filename string, lineno, offset int, line string) (st *stmt, err 
 			sawDo = true
 			st.opensBlock = true
 			st.open = last.Location()
+			markerEnd = last.Location().End
 			st.args = st.args[:n-1]
 			continue
 		}
@@ -563,6 +601,9 @@ func parseStmt(filename string, lineno, offset int, line string) (st *stmt, err 
 				if name != "" {
 					st.opName = name
 				}
+				if end := last.Location().End; !markerEnd.Valid() || end.Offset > markerEnd.Offset {
+					markerEnd = end
+				}
 				st.args = st.args[:n-1]
 				continue
 			}
@@ -570,9 +611,16 @@ func parseStmt(filename string, lineno, offset int, line string) (st *stmt, err 
 		break
 	}
 
+	// The stripped markers' spans leave argLocs with the surviving
+	// arguments only: ArgLocation pairs with Args.
+	if n := len(st.argLocs) - len(st.args); n > 0 {
+		st.argLocs = st.argLocs[:len(st.argLocs)-n]
+	}
+
 	// The header spans the command words: everything the statement wrote
-	// except the trailing block and background markers. For a block header
-	// parseHeader extends loc past the matching `end`.
+	// except the trailing block and background markers. The whole
+	// statement's span keeps them, and for a block header parseHeader
+	// extends it past the matching `end`.
 	st.header = st.loc
 	if n := len(st.args); n > 0 {
 		st.header.End = st.args[n-1].Location().End
@@ -580,21 +628,10 @@ func parseStmt(filename string, lineno, offset int, line string) (st *stmt, err 
 		st.header.End = nameLoc.End
 	}
 	st.loc.End = st.header.End
-	return st, nil
-}
-
-// prefixExpectation returns the expectation a bare first word declares:
-// the '!' prefix expects failure, the '?' prefix tolerates either outcome,
-// and any other word is an ordinary command name expecting success.
-func prefixExpectation(arg string) Expectation {
-	switch arg {
-	case "!":
-		return ExpectFailure
-	case "?":
-		return ExpectEither
-	default:
-		return ExpectSuccess
+	if markerEnd.Valid() && markerEnd.Offset > st.loc.End.Offset {
+		st.loc.End = markerEnd
 	}
+	return st, nil
 }
 
 // Errors reported by parseStmt. They carry no location: callers add one.
@@ -666,14 +703,17 @@ func (b *Block) Statements() iter.Seq[Statement] {
 // locations. The selected block shares the immutable statements with the
 // original: slicing neither copies nor mutates them, and executing a slice
 // never affects the original block. An empty range is a valid empty block.
-// A range outside the block panics, like a slice expression.
+// A range outside the block panics, like a slice expression; a nil block
+// slices like an empty one, so only its [0, 0) range is valid.
 func (b *Block) Slice(start, end int) *Block {
 	n := b.Len()
 	if start < 0 || end < start || end > n {
 		panic(fmt.Sprintf("testscript: block slice [%d:%d] out of range for %d statements", start, end, n))
 	}
 	stmts := make([]*stmt, end-start)
-	copy(stmts, b.stmts[start:end])
+	if b != nil {
+		copy(stmts, b.stmts[start:end])
+	}
 	return &Block{stmts: stmts}
 }
 
@@ -749,9 +789,6 @@ func (p *blockParser) parseBody(depth int) ([]*stmt, SourceLocation, error) {
 		p.lineno++
 		st, perr := parseStmt(p.file, p.lineno, lineOffset, line)
 		if perr == errEndBlock {
-			if st == nil {
-				return nil, SourceLocation{}, errEndBlock
-			}
 			return body, st.header, nil
 		}
 		if perr != nil {

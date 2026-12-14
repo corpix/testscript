@@ -10,6 +10,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"testing"
 
@@ -34,18 +35,6 @@ func mustSucceed(t *testing.T, h *harness, script string) []string {
 	t.Helper()
 	h.run(t, script)
 	return h.log
-}
-
-func slicesEqual(got, want []string) bool {
-	if len(got) != len(want) {
-		return false
-	}
-	for i := range got {
-		if got[i] != want[i] {
-			return false
-		}
-	}
-	return true
 }
 
 // TestProbeStatementMetadata pins the metadata a structural command sees:
@@ -78,7 +67,7 @@ end
 		`plain raw=[] conds=[] want=success bg=false op="" ` +
 			`loc=testscript.txt:5:1-6 header=testscript.txt:5:1-6 open=? close=?`,
 	}
-	if !slicesEqual(h.log, want) {
+	if !slices.Equal(h.log, want) {
 		t.Errorf("log:\n got %q\nwant %q", h.log, want)
 	}
 }
@@ -111,17 +100,21 @@ func TestSourceOffsets(t *testing.T) {
 					for st := range inv.Block().Statements() {
 						loc := st.Location()
 						// The offsets round-trip against the statements'
-						// script, with the CRLF terminator excluded from
-						// the text.
-						want := strings.TrimSuffix(st.Text(), "\r")
-						if src := tc.script[loc.Start.Offset-9 : loc.End.Offset-9]; src != want {
-							t.Errorf("offsets %d:%d cover %q; want %q", loc.Start.Offset, loc.End.Offset, src, want)
+						// script.
+						if src := tc.script[loc.Start.Offset-9 : loc.End.Offset-9]; src != st.Text() {
+							t.Errorf(
+								"offsets %d:%d cover %q; want %q",
+								loc.Start.Offset,
+								loc.End.Offset,
+								src,
+								st.Text(),
+							)
 						}
 						h.appendLog(fmt.Sprintf("%s loc=%v", st.Name(), loc))
 					}
 					return nil
 				})}))
-			if got := mustSucceed(t, h, "probe do\n"+tc.script+"end\n"); !slicesEqual(got, tc.want) {
+			if got := mustSucceed(t, h, "probe do\n"+tc.script+"end\n"); !slices.Equal(got, tc.want) {
 				t.Errorf("log:\n got %q\nwant %q", got, tc.want)
 			}
 		})
@@ -149,7 +142,7 @@ func TestUnicodePositions(t *testing.T) {
 		`arg0.frag0 "é" quoted=false testscript.txt:2:10-12`,
 		`arg1.frag0 "中" quoted=false testscript.txt:2:13-16`,
 	}
-	if !slicesEqual(h.log, want) {
+	if !slices.Equal(h.log, want) {
 		t.Errorf("log:\n got %q\nwant %q", h.log, want)
 	}
 }
@@ -171,7 +164,7 @@ func TestBlockShape(t *testing.T) {
 		})}))
 	mustSucceed(t, h, "count do\nend\ncount do\n    echo x\nend\n")
 	want := []string{"len=0 valid=false stmts=[]", "len=1 valid=true stmts=[\"echo\"]"}
-	if !slicesEqual(h.log, want) {
+	if !slices.Equal(h.log, want) {
 		t.Errorf("log:\n got %q\nwant %q", h.log, want)
 	}
 
@@ -187,7 +180,7 @@ func TestBlockShape(t *testing.T) {
 		})}))
 	mustSucceed(t, h2, "shape\nshape do\nend\n")
 	want2 := []string{"nil=true empty=true", "nil=false empty=true"}
-	if !slicesEqual(h2.log, want2) {
+	if !slices.Equal(h2.log, want2) {
 		t.Errorf("log:\n got %q\nwant %q", h2.log, want2)
 	}
 }
@@ -218,7 +211,7 @@ func TestStatementViewsAreImmutable(t *testing.T) {
 		})}))
 	mustSucceed(t, h, "mutate do\n    note $V\nend\n")
 	want := []string{`after: ["$V"] []`, `again: ["$V"]`}
-	if !slicesEqual(h.log, want) {
+	if !slices.Equal(h.log, want) {
 		t.Errorf("log:\n got %q\nwant %q", h.log, want)
 	}
 }
@@ -256,7 +249,7 @@ expandtwice do
 end
 `)
 	want := []string{"expanded first", "first", "expanded changed", "changed"}
-	if !slicesEqual(h.log, want) {
+	if !slices.Equal(h.log, want) {
 		t.Errorf("log:\n got %q\nwant %q", h.log, want)
 	}
 	if v, _ := h.state.LookupEnv("V"); v != "changed" {
@@ -432,7 +425,7 @@ func TestPlanStructuralCommand(t *testing.T) {
 end
 `)
 	want := []string{"plan prepare", "plan verify"}
-	if !slicesEqual(h.log, want) {
+	if !slices.Equal(h.log, want) {
 		t.Fatalf("log:\n got %q\nwant %q", h.log, want)
 	}
 	if got := h.state.Stdout(); got != "verifying\n" {
@@ -457,7 +450,7 @@ end
 end
 `)
 	want2 := []string{"plan second", "second", "plan third", "third"}
-	if !slicesEqual(h2.log, want2) {
+	if !slices.Equal(h2.log, want2) {
 		t.Errorf("log:\n got %q\nwant %q", h2.log, want2)
 	}
 
@@ -568,6 +561,41 @@ func TestSliceOutOfRangePins(t *testing.T) {
 			var log strings.Builder
 			_ = h.engine.Execute(h.state, "testscript.txt", bufio.NewReader(strings.NewReader(script)), &log)
 		}()
+	}
+}
+
+// TestNilBlockSlice pins that a nil block slices like an empty one: only
+// its [0, 0) range is valid, yielding an empty block.
+func TestNilBlockSlice(t *testing.T) {
+	var b *testscript.Block
+	empty := b.Slice(0, 0)
+	if empty == nil || empty.Len() != 0 {
+		t.Fatalf("nil.Slice(0, 0) = %v; want an empty block", empty)
+	}
+	defer func() {
+		if recover() == nil {
+			t.Error("nil.Slice(0, 1) did not panic")
+		}
+	}()
+	b.Slice(0, 1)
+}
+
+// TestSliceEmptyExecution pins that an empty selection is a valid empty
+// block: executing it runs nothing and preserves the streams.
+func TestSliceEmptyExecution(t *testing.T) {
+	h := newHarness(t, context.Background(), nil, nil)
+	mustRegister(t, h, "tail", testscript.Command(
+		testscript.CmdUsage{Summary: "execute the statements after the first", Block: "<statements...>"},
+		testscript.Handlers{Foreground: testscript.Inline(func(inv *testscript.Invocation) error {
+			blk := inv.Block()
+			return inv.Invoke(testscript.Call{Block: blk.Slice(blk.Len(), blk.Len())}).Err
+		})}))
+	h.run(t, "tail do\n    echo unreachable\nend\necho after\n")
+	if len(h.log) != 0 {
+		t.Errorf("log = %q; want no execution", h.log)
+	}
+	if got := h.state.Stdout(); got != "after\n" {
+		t.Errorf("stdout = %q; want the streams preserved by the empty slice", got)
 	}
 }
 

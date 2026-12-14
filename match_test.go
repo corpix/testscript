@@ -9,8 +9,10 @@ import (
 	"bufio"
 	"context"
 	"errors"
+	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"git.tatikoma.dev/corpix/testscript"
 )
@@ -31,7 +33,7 @@ func TestMatchExactFirstMatch(t *testing.T) {
 end
 `)
 	want := argWant("ready")
-	if !slicesEqual(h.log, want) {
+	if !slices.Equal(h.log, want) {
 		t.Errorf("log = %q; want only the first matching branch (%q)", h.log, want)
 	}
 }
@@ -72,7 +74,7 @@ match --weird do
 end
 `)
 	want := argWant("wireguard", "no-cross", "unanchored", "literal-star", "terminator")
-	if !slicesEqual(h.log, want) {
+	if !slices.Equal(h.log, want) {
 		t.Errorf("log = %q; want %q", h.log, want)
 	}
 }
@@ -92,7 +94,7 @@ match '' do
 end
 `)
 	want := argWant("exact", "regexp")
-	if !slicesEqual(h.log, want) {
+	if !slices.Equal(h.log, want) {
 		t.Errorf("log = %q; want %q", h.log, want)
 	}
 }
@@ -120,7 +122,7 @@ match --glob do
 end
 `)
 	want := argWant("expanded", "option-as-pattern")
-	if !slicesEqual(h.log, want) {
+	if !slices.Equal(h.log, want) {
 		t.Errorf("log = %q; want %q", h.log, want)
 	}
 }
@@ -139,7 +141,7 @@ match unknown do
     end
 end
 `)
-	if want := []string(nil); !slicesEqual(h.log, want) {
+	if want := []string(nil); !slices.Equal(h.log, want) {
 		t.Errorf("log = %q; want no branch execution", h.log)
 	}
 	if got, want := h.state.Stdout(), "kept\n"; got != want {
@@ -159,7 +161,7 @@ end
 end
 `)
 	want := argWant("fallback")
-	if !slicesEqual(h.log, want) {
+	if !slices.Equal(h.log, want) {
 		t.Errorf("log = %q; want the default branch (%q)", h.log, want)
 	}
 }
@@ -172,6 +174,37 @@ func TestMatchEmptyBlocks(t *testing.T) {
 	h.run(t, "match x do\nend\nmatch x do\n    case x do\n    end\nend\n")
 	if len(h.log) != 0 {
 		t.Errorf("log = %q; want no execution", h.log)
+	}
+}
+
+// TestMatchOptionsPrecedePatterns pins that options are recognized only in
+// the leading position: once a pattern is seen, every remaining argument —
+// however it spells — is a literal pattern.
+func TestMatchOptionsPrecedePatterns(t *testing.T) {
+	h := newHarness(t, context.Background(), nil, nil)
+	mustRegister(t, h, "onearg", &argRecorder{h: h})
+	h.run(t, `match --glob do
+    case x --glob do
+        onearg trailing-option-is-pattern
+    end
+    default do
+        onearg unreachable
+    end
+end
+match -- do
+    case foo -- do
+        onearg terminator-is-pattern
+    end
+end
+match --weird do
+    case x --weird do
+        onearg unknown-shape-is-pattern
+    end
+end
+`)
+	want := argWant("trailing-option-is-pattern", "terminator-is-pattern", "unknown-shape-is-pattern")
+	if !slices.Equal(h.log, want) {
+		t.Errorf("log = %q; want %q", h.log, want)
 	}
 }
 
@@ -190,7 +223,7 @@ func TestMatchUnselectedInvalidPatterns(t *testing.T) {
     end
 end
 `,
-			wantErr: `2:20-22: invalid regular expression`,
+			wantErr: `2:19-22: invalid regular expression`,
 		},
 		{
 			name: "invalid glob",
@@ -200,7 +233,7 @@ end
     end
 end
 `,
-			wantErr: `2:18-20: invalid glob pattern`,
+			wantErr: `2:17-20: invalid glob pattern`,
 		},
 		{
 			name: "invalid pattern after a matching case",
@@ -506,7 +539,7 @@ func TestMatchCompositionIter(t *testing.T) {
 end
 `)
 	want := argWant("operational", "initializing", "unavailable")
-	if !slicesEqual(h.log, want) {
+	if !slices.Equal(h.log, want) {
 		t.Errorf("log = %q; want %q", h.log, want)
 	}
 }
@@ -530,7 +563,7 @@ func TestMatchNested(t *testing.T) {
 end
 `)
 	want := argWant("selected")
-	if !slicesEqual(h.log, want) {
+	if !slices.Equal(h.log, want) {
 		t.Errorf("log = %q; want %q", h.log, want)
 	}
 }
@@ -549,7 +582,7 @@ func TestMatchWithComposition(t *testing.T) {
 end
 `)
 	want := []string{"use db", "close db"}
-	if !slicesEqual(h.log, want) {
+	if !slices.Equal(h.log, want) {
 		t.Errorf("log = %q; want %q", h.log, want)
 	}
 }
@@ -569,7 +602,7 @@ end
 cancel *w
 wait *w
 `)
-	if !slicesEqual(h.log, []string{"start w", "cause canceled by request"}) {
+	if !slices.Equal(h.log, []string{"start w", "cause canceled by request"}) {
 		t.Errorf("log = %q; want the worker started and collected", h.log)
 	}
 }
@@ -609,6 +642,48 @@ func TestMatchCancellationDuringBranch(t *testing.T) {
 	close(release)
 	if err := <-done; !errors.Is(err, context.Canceled) {
 		t.Fatalf("err = %v; want the context outcome propagated", err)
+	}
+}
+
+// TestMatchCanceledBeforeBegin pins the cancellation check before branch
+// selection: nothing executes, and the context outcome propagates.
+func TestMatchCanceledBeforeBegin(t *testing.T) {
+	h := newHarness(t, context.Background(), nil, nil)
+	mustRegister(t, h, "onearg", &argRecorder{h: h})
+	mustRegister(t, h, "spentmatch", testscript.Command(
+		testscript.CmdUsage{Summary: "match under an already-expired context", Block: "<case declarations...>"},
+		testscript.Handlers{Foreground: testscript.Inline(func(inv *testscript.Invocation) error {
+			return inv.Invoke(testscript.Call{
+				Name:  "match",
+				Args:  []testscript.Arg{testscript.Literal("x")},
+				Block: inv.Block(),
+				Derive: func(p context.Context) (context.Context, context.CancelFunc) {
+					return context.WithDeadline(p, time.Now().Add(-time.Second))
+				},
+			}).Err
+		})}))
+	err := h.runErr(t, "spentmatch do\ncase x do\nonearg never\nend\nend\n")
+	if !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("err = %v; want the context outcome propagated", err)
+	}
+	if len(h.log) != 0 {
+		t.Errorf("log = %q; want no branch execution", h.log)
+	}
+}
+
+// TestMatchEnvironmentPersists pins that environment mutations inside the
+// selected branch persist, like any block execution — match adds no
+// isolation of its own.
+func TestMatchEnvironmentPersists(t *testing.T) {
+	h := newHarness(t, context.Background(), nil, nil)
+	h.run(t, `match ready do
+    case ready do
+        env PERSISTED=yes
+    end
+end
+`)
+	if v, ok := h.state.LookupEnv("PERSISTED"); !ok || v != "yes" {
+		t.Errorf("PERSISTED = %q, %v; want the branch's mutation to persist", v, ok)
 	}
 }
 
