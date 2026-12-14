@@ -614,9 +614,6 @@ func (inv *Invocation) fail(err error) *CommandError {
 	return cmdError(inv, err)
 }
 
-// locate adds the statement's source location to an error produced outside a
-// command frame, such as a condition evaluation error. Statements parsed from
-// a script always have a location; statements built programmatically may not.
 // Publish makes value available to consumers that resolve this statement's
 // operation — through [Invocation.ResolveRef], [Invocation.Operation], or
 // [Operation.Resource]. It must be called from a background statement's
@@ -860,6 +857,9 @@ func (inv *Invocation) InScope(fn func(*Scope) error) (err error) {
 	return fn(s)
 }
 
+// locate adds the statement's source location to an error produced outside a
+// command frame, such as a condition evaluation error. Statements parsed from
+// a script always have a location; statements built programmatically may not.
 func (st *stmt) locate(err error) error {
 	if st.file == "" {
 		return err

@@ -120,6 +120,16 @@ func TestParse(t *testing.T) {
 			background: true,
 			loc:        span(0, 7), header: span(0, 5),
 		}},
+		{line: "worker do &first", want: &stmt{
+			name:       "worker",
+			args:       []Arg{},
+			argLocs:    []SourceLocation{},
+			background: true,
+			opName:     "first",
+			opensBlock: true,
+			open:       span(7, 9),
+			loc:        span(0, 16), header: span(0, 6),
+		}},
 		{line: "echo\ttabbed", want: &stmt{
 			name:    "echo",
 			args:    []Arg{{{Text: "tabbed", Location: span(5, 11)}}},

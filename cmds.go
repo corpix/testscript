@@ -1147,7 +1147,7 @@ func matchBranches(inv *Invocation, block *Block) ([]matchCase, *Block, error) {
 					errors.New("default declarations take no conditions, expectations, or background markers")))
 			}
 			if len(st.Args()) > 0 {
-				return nil, nil, Usage(Locate(st.Args()[0].Location(),
+				return nil, nil, Usage(Locate(st.ArgLocation(0),
 					errors.New("a default declaration takes no arguments")))
 			}
 			body := st.Block()

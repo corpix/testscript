@@ -584,18 +584,27 @@ func TestNilBlockSlice(t *testing.T) {
 // block: executing it runs nothing and preserves the streams.
 func TestSliceEmptyExecution(t *testing.T) {
 	h := newHarness(t, context.Background(), nil, nil)
+	mustRegister(t, h, "emit", emitter("kept\n", "diag\n"))
+	mustRegister(t, h, "note", h.noteCmd())
 	mustRegister(t, h, "tail", testscript.Command(
 		testscript.CmdUsage{Summary: "execute the statements after the first", Block: "<statements...>"},
 		testscript.Handlers{Foreground: testscript.Inline(func(inv *testscript.Invocation) error {
 			blk := inv.Block()
 			return inv.Invoke(testscript.Call{Block: blk.Slice(blk.Len(), blk.Len())}).Err
 		})}))
-	h.run(t, "tail do\n    echo unreachable\nend\necho after\n")
+	h.run(t, `emit
+tail do
+    note unreachable
+end
+`)
 	if len(h.log) != 0 {
 		t.Errorf("log = %q; want no execution", h.log)
 	}
-	if got := h.state.Stdout(); got != "after\n" {
-		t.Errorf("stdout = %q; want the streams preserved by the empty slice", got)
+	if got, want := h.state.Stdout(), "kept\n"; got != want {
+		t.Errorf("stdout = %q; want %q preserved", got, want)
+	}
+	if got, want := h.state.Stderr(), "diag\n"; got != want {
+		t.Errorf("stderr = %q; want %q preserved", got, want)
 	}
 }
 

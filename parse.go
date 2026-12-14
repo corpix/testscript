@@ -338,7 +338,11 @@ func (s Statement) Text() string {
 // its last. An index outside the statement's arguments panics, like a
 // slice index.
 func (s Statement) ArgLocation(i int) SourceLocation {
-	if s.stmt == nil || i < 0 || i >= len(s.stmt.argLocs) {
+	var n int
+	if s.stmt != nil {
+		n = len(s.stmt.argLocs)
+	}
+	if i < 0 || i >= n {
 		panic(
 			fmt.Sprintf(
 				"testscript: statement argument index %d out of range for %d arguments",
@@ -586,7 +590,9 @@ func parseStmt(filename string, lineno, offset int, line string) (st *stmt, err 
 			sawDo = true
 			st.opensBlock = true
 			st.open = last.Location()
-			markerEnd = last.Location().End
+			if end := last.Location().End; !markerEnd.Valid() || end.Offset > markerEnd.Offset {
+				markerEnd = end
+			}
 			st.args = st.args[:n-1]
 			continue
 		}
