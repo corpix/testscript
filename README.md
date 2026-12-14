@@ -150,8 +150,9 @@ end
 ```
 
 The registry is validated and copied at construction — names are lowercase
-identifiers, nil matchers and built-in names are rejected — and every
-pattern compiles before any branch executes, unselected branches included.
+identifiers starting with a letter, nil matchers and built-in names are
+rejected — and every pattern compiles before any branch executes,
+unselected branches included.
 
 ## Status
 
