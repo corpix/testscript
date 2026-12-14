@@ -33,7 +33,7 @@ func TestDispatchWithoutLocation(t *testing.T) {
 	}
 
 	// A condition evaluation error from a location-less statement.
-	res = e.dispatch(s, &stmt{name: "echo", conds: []condition{{tag: "nosuch"}}}, &frame{})
+	res = e.dispatch(s, &stmt{name: "echo", conds: []CondGuard{{Tag: "nosuch"}}}, &frame{})
 	if res.Err == nil {
 		t.Fatal("expected a condition error")
 	}

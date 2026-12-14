@@ -364,7 +364,7 @@ func (s *Scope) usableBy(state *State) error {
 // reserved in the scope immediately — a later claim of it collides before
 // any handler side effect — and the operation stays reserved until its task
 // is started or the reservation is released.
-func (s *Scope) reserve(name string, want expectedStatus, inv *Invocation) (*Operation, error) {
+func (s *Scope) reserve(name string, want Expectation, inv *Invocation) (*Operation, error) {
 	if err := s.live(); err != nil {
 		// A stale retained invocation must not reserve work into a scope
 		// that is closing or disposed: the disposal would neither cancel

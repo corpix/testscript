@@ -67,7 +67,7 @@ func walkGoLines(lines []string, depth int, i *int, out *[]string) {
 			*out = append(*out, "SEC "+line)
 			continue
 		}
-		st, err := parseStmt("fixture", *i, line)
+		st, err := parseStmt("fixture", *i, 0, line)
 		if err == errEndBlock {
 			if depth == 0 {
 				*out = append(*out, fmt.Sprintf("ERR %d: %v", *i, err))
@@ -95,7 +95,7 @@ func walkGoLines(lines []string, depth int, i *int, out *[]string) {
 		*out = append(*out, fmt.Sprintf(
 			"%sS want=%q conds=%q cmd=%q args=%q tail=%q",
 			strings.Repeat("  ", depth),
-			string(st.want), condField(st.conds), st.name,
+			st.want.prefix(), condField(st.conds), st.name,
 			fmt.Sprintf("%q", argTexts(st.args)), strings.Join(tail, "+")))
 		if st.opensBlock {
 			walkGoLines(lines, depth+1, i, out)
@@ -103,11 +103,11 @@ func walkGoLines(lines []string, depth int, i *int, out *[]string) {
 	}
 }
 
-func condField(conds []condition) string {
+func condField(conds []CondGuard) string {
 	var parts []string
 	for _, c := range conds {
-		s := c.tag
-		if !c.want {
+		s := c.Tag
+		if c.Negated {
 			s = "!" + s
 		}
 		parts = append(parts, s)
@@ -605,7 +605,7 @@ func TestTreeSitterCompatCombos(t *testing.T) {
 						for _, cm := range comments {
 							line := p + " " + c + " " + l + b + tl + cm
 							line = strings.Join(strings.Fields(line), " ")
-							st, err := parseStmt("sweep", accepted+1, line)
+							st, err := parseStmt("sweep", accepted+1, 0, line)
 							if err != nil {
 								// Runtime-rejected combinations are the
 								// divergence suite's business.
@@ -754,7 +754,7 @@ end
 	goLines := strings.Split(strings.TrimSuffix(script, "\n"), "\n")
 	for i, line := range goLines {
 		lineno := i + 1
-		_, err := parseStmt("divergences", lineno, line)
+		_, err := parseStmt("divergences", lineno, 0, line)
 		var goShape string
 		switch {
 		case err == errEndBlock:

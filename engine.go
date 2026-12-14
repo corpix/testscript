@@ -322,6 +322,9 @@ func (e *Engine) ExecuteWith(
 	var sawStatement, ranStatement bool
 
 	var lineno int
+	// offset is the byte offset of the line being parsed: the source of
+	// every location parseStmt records.
+	var offset int
 	lineErr := func(err error) error {
 		if errors.As(err, new(*CommandError)) {
 			return err
@@ -356,6 +359,8 @@ func (e *Engine) ExecuteWith(
 		} else if err != nil {
 			return out, lineErr(err)
 		}
+		lineOffset := offset
+		offset += len(line)
 		line = strings.TrimSuffix(line, "\n")
 		lineno++
 
@@ -382,7 +387,7 @@ func (e *Engine) ExecuteWith(
 			continue
 		}
 
-		cmd, err := parseStmt(file, lineno, line)
+		cmd, err := parseStmt(file, lineno, lineOffset, line)
 		if err == errEndBlock {
 			// A bare `end` with no open block: report the line.
 			return out, lineErr(err)
@@ -399,9 +404,10 @@ func (e *Engine) ExecuteWith(
 		// statements in between are the command's body, parsed once and
 		// executed by the command's handler.
 		if cmd.opensBlock {
-			p := &blockParser{file: file, script: script, lineno: lineno, headerLine: lineno}
+			p := &blockParser{file: file, script: script, lineno: lineno, headerLine: lineno, offset: offset}
 			err := p.parseHeader(cmd)
 			lineno = p.lineno
+			offset = p.offset
 			if err != nil {
 				s.Logf("> %s\n", line)
 				return out, lineErr(err)
@@ -436,10 +442,10 @@ func (e *Engine) ExecuteWith(
 	return out, nil
 }
 
-func (e *Engine) conditionsActive(s *State, conds []condition) (bool, error) {
+func (e *Engine) conditionsActive(s *State, conds []CondGuard) (bool, error) {
 	for _, cond := range conds {
 		var impl Cond
-		prefix, suffix, ok := strings.Cut(cond.tag, ":")
+		prefix, suffix, ok := strings.Cut(cond.Tag, ":")
 		if ok {
 			impl = e.lookupCond(prefix)
 			if impl == nil {
@@ -449,19 +455,19 @@ func (e *Engine) conditionsActive(s *State, conds []condition) (bool, error) {
 				return false, fmt.Errorf("condition %q cannot be used with a suffix", prefix)
 			}
 		} else {
-			impl = e.lookupCond(cond.tag)
+			impl = e.lookupCond(cond.Tag)
 			if impl == nil {
-				return false, fmt.Errorf("unknown condition %q", cond.tag)
+				return false, fmt.Errorf("unknown condition %q", cond.Tag)
 			}
 			if impl.Usage().Prefix {
-				return false, fmt.Errorf("condition %q requires a suffix", cond.tag)
+				return false, fmt.Errorf("condition %q requires a suffix", cond.Tag)
 			}
 		}
 		active, err := impl.Eval(s, suffix)
 		if err != nil {
-			return false, fmt.Errorf("evaluating condition %q: %w", cond.tag, err)
+			return false, fmt.Errorf("evaluating condition %q: %w", cond.Tag, err)
 		}
-		if active != cond.want {
+		if active == cond.Negated {
 			return false, nil
 		}
 	}

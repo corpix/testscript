@@ -96,18 +96,19 @@ type Operation struct {
 	// completed by the operation goroutine when the task returns
 	stdout, stderr string
 
-	// want is the expectation the outcome is evaluated under: the one that
-	// accompanied the background intent, fixed by the statement that
-	// reserved the operation.
-	want expectedStatus
-
 	// cleanups are the functions the producing handler registered to run
 	// when the operation ends; cleanupsRun marks them as run — exactly
 	// once. cleanupErr holds the failure of a cleanup that returned an
 	// error or panicked: it surfaces when the operation's outcome is
 	// evaluated, and no expectation absorbs it. Guarded by mu.
 	cleanups []func(context.Context) error
-	state    opState
+
+	// want is the expectation the outcome is evaluated under: the one that
+	// accompanied the background intent, fixed by the statement that
+	// reserved the operation.
+	want Expectation
+
+	state opState
 
 	elapsed time.Duration
 

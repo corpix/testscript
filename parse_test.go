@@ -14,76 +14,121 @@ import (
 )
 
 func TestParse(t *testing.T) {
+	// span is the location a token occupies on line 1 at offset 0.
+	span := func(from, to int) SourceLocation {
+		return SourceLocation{
+			File:  "testscript.txt",
+			Start: SourcePosition{Line: 1, Column: from + 1, Offset: from},
+			End:   SourcePosition{Line: 1, Column: to + 1, Offset: to},
+		}
+	}
 	tests := []struct {
 		line string
 		want *stmt
 	}{
 		{line: "echo hello world", want: &stmt{
 			name: "echo",
-			args: []Arg{{{Text: "hello"}}, {{Text: "world"}}},
+			args: []Arg{{{Text: "hello", Location: span(5, 10)}}, {{Text: "world", Location: span(11, 16)}}},
+			loc:  span(0, 16), header: span(0, 16),
 		}},
 		{line: "echo 'hello  world'", want: &stmt{
 			name: "echo",
 			// an argument ending in a quoted chunk is closed by an empty
 			// unquoted fragment
-			args: []Arg{{{Text: "hello  world", Quoted: true}, {Text: ""}}},
+			args: []Arg{
+				{{Text: "hello  world", Quoted: true, Location: span(6, 18)}, {Text: "", Location: span(19, 19)}},
+			},
+			loc:    span(0, 19),
+			header: span(0, 19),
 		}},
 		{line: `echo 'Don''t'`, want: &stmt{
 			// the escaped quote lands at the start of the following fragment
 			name: "echo",
-			args: []Arg{{{Text: "Don", Quoted: true}, {Text: "'t", Quoted: true}, {Text: ""}}},
+			args: []Arg{
+				{
+					{Text: "Don", Quoted: true, Location: span(6, 9)},
+					{Text: "'t", Quoted: true, Location: span(10, 12)},
+					{Text: "", Location: span(13, 13)},
+				},
+			},
+			loc:    span(0, 13),
+			header: span(0, 13),
 		}},
 		{line: `echo pre'$V'post`, want: &stmt{
 			// an argument ending unquoted gets no trailing fragment
 			name: "echo",
-			args: []Arg{{{Text: "pre"}, {Text: "$V", Quoted: true}, {Text: "post"}}},
+			args: []Arg{
+				{
+					{Text: "pre", Location: span(5, 8)},
+					{Text: "$V", Quoted: true, Location: span(9, 11)},
+					{Text: "post", Location: span(12, 16)},
+				},
+			},
+			loc:    span(0, 16),
+			header: span(0, 16),
 		}},
 		{line: "! echo x", want: &stmt{
-			want: failure,
+			want: ExpectFailure,
 			name: "echo",
-			args: []Arg{{{Text: "x"}}},
+			args: []Arg{{{Text: "x", Location: span(7, 8)}}},
+			loc:  span(0, 8), header: span(0, 8),
 		}},
 		{line: "? echo x", want: &stmt{
-			want: successOrFailure,
+			want: ExpectEither,
 			name: "echo",
-			args: []Arg{{{Text: "x"}}},
+			args: []Arg{{{Text: "x", Location: span(7, 8)}}},
+			loc:  span(0, 8), header: span(0, 8),
 		}},
 		{line: "[root] [!GOOS:plan9] echo x", want: &stmt{
-			conds: []condition{{want: true, tag: "root"}, {want: false, tag: "GOOS:plan9"}},
-			name:  "echo",
-			args:  []Arg{{{Text: "x"}}},
+			conds: []CondGuard{
+				{Location: span(0, 6), Tag: "root"},
+				{Location: span(7, 20), Tag: "GOOS:plan9", Negated: true},
+			},
+			name: "echo",
+			args: []Arg{{{Text: "x", Location: span(26, 27)}}},
+			loc:  span(0, 27), header: span(0, 27),
 		}},
 		{line: "echo x &", want: &stmt{
 			name:       "echo",
-			args:       []Arg{{{Text: "x"}}},
+			args:       []Arg{{{Text: "x", Location: span(5, 6)}}},
 			background: true,
+			loc:        span(0, 6), header: span(0, 6),
 		}},
 		{line: "echo '&' x &", want: &stmt{
-			name:       "echo",
-			args:       []Arg{{{Text: "&", Quoted: true}, {Text: ""}}, {{Text: "x"}}},
+			name: "echo",
+			args: []Arg{
+				{{Text: "&", Quoted: true, Location: span(6, 7)}, {Text: "", Location: span(8, 8)}},
+				{{Text: "x", Location: span(9, 10)}},
+			},
 			background: true,
+			loc:        span(0, 10),
+			header:     span(0, 10),
 		}},
 		{line: "cmd & &", want: &stmt{
 			name:       "cmd",
-			args:       []Arg{{{Text: "&"}}},
+			args:       []Arg{{{Text: "&", Location: span(4, 5)}}},
 			background: true,
+			loc:        span(0, 5), header: span(0, 5),
 		}},
 		{line: "echo\ttabbed", want: &stmt{
 			name: "echo",
-			args: []Arg{{{Text: "tabbed"}}},
+			args: []Arg{{{Text: "tabbed", Location: span(5, 11)}}},
+			loc:  span(0, 11), header: span(0, 11),
 		}},
 		{line: "echo x # trailing comment", want: &stmt{
 			name: "echo",
-			args: []Arg{{{Text: "x"}}},
+			args: []Arg{{{Text: "x", Location: span(5, 6)}}},
+			loc:  span(0, 6), header: span(0, 6),
 		}},
 		{line: "?cmd", want: &stmt{
 			// prefixes are only recognized when separated from the command name
 			name: "?cmd",
+			loc:  span(0, 4), header: span(0, 4),
 		}},
 	}
 
 	for _, tt := range tests {
-		cmd, err := parseStmt("testscript.txt", 1, tt.line)
+		cmd, err := parseStmt("testscript.txt", 1, 0, tt.line)
 		if err != nil {
 			t.Errorf("parseStmt(%q): unexpected error %v", tt.line, err)
 			continue
@@ -99,7 +144,7 @@ func TestParse(t *testing.T) {
 
 func TestParseBlankLines(t *testing.T) {
 	for _, line := range []string{"", "   ", "\t", "# a comment", "   # indented comment"} {
-		cmd, err := parseStmt("testscript.txt", 1, line)
+		cmd, err := parseStmt("testscript.txt", 1, 0, line)
 		if cmd != nil || err != nil {
 			t.Errorf("parseStmt(%q) = (%+v, %v); want (nil, nil)", line, cmd, err)
 		}
@@ -126,7 +171,7 @@ func TestParseErrors(t *testing.T) {
 	}
 
 	for _, tt := range tests {
-		cmd, err := parseStmt("testscript.txt", 7, tt.line)
+		cmd, err := parseStmt("testscript.txt", 7, 0, tt.line)
 		if tt.wantErr == "" {
 			if err != nil {
 				t.Errorf("parseStmt(%q): unexpected error %v", tt.line, err)
@@ -152,11 +197,11 @@ func TestStmtExecutableRepeatedly(t *testing.T) {
 		t.Fatal(err)
 	}
 	line := "! [GOOS:plan9] echo $A 'x  y' &"
-	first, err := parseStmt("testscript.txt", 1, line)
+	first, err := parseStmt("testscript.txt", 1, 0, line)
 	if err != nil {
 		t.Fatal(err)
 	}
-	second, err := parseStmt("testscript.txt", 1, line)
+	second, err := parseStmt("testscript.txt", 1, 0, line)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -209,7 +254,7 @@ func FuzzQuoteParseRoundTrip(f *testing.F) {
 		}
 
 		line := "echo " + quoteArgs(args)
-		cmd, err := parseStmt("fuzz.txt", 1, line)
+		cmd, err := parseStmt("fuzz.txt", 1, 0, line)
 		if err != nil {
 			t.Fatalf("parseStmt(%q): %v", line, err)
 		}
@@ -233,7 +278,8 @@ func parseBlockLines(t *testing.T, file string, headerLine int, lines []string) 
 		lineno:     headerLine,
 		headerLine: headerLine,
 	}
-	return p.parseBody(0)
+	stmts, _, err := p.parseBody(0)
+	return stmts, err
 }
 
 // TestParseBlock pins the block syntax: the trailing unquoted `do` opens a
@@ -281,7 +327,7 @@ func TestParseBlock(t *testing.T) {
 	})
 
 	t.Run("header markers before do", func(t *testing.T) {
-		st, err := parseStmt("testscript.txt", 1, "worker &first do")
+		st, err := parseStmt("testscript.txt", 1, 0, "worker &first do")
 		if err != nil {
 			t.Fatalf("parse: %v", err)
 		}
@@ -362,13 +408,13 @@ func TestParseBlock(t *testing.T) {
 // closer (an unexpected statement outside a block), anything around it is
 // malformed.
 func TestParseStmtEnd(t *testing.T) {
-	if _, err := parseStmt("testscript.txt", 1, "end"); err != errEndBlock {
+	if _, err := parseStmt("testscript.txt", 1, 0, "end"); err != errEndBlock {
 		t.Errorf("parseStmt(end) = %v; want errEndBlock", err)
 	}
-	if _, err := parseStmt("testscript.txt", 1, "end extra"); err == nil || err == errEndBlock {
+	if _, err := parseStmt("testscript.txt", 1, 0, "end extra"); err == nil || err == errEndBlock {
 		t.Errorf("parseStmt(end extra) = %v; want a malformed-end error", err)
 	}
-	if st, err := parseStmt("testscript.txt", 1, "noop do"); err != nil || !st.opensBlock || st.text != "noop do" {
+	if st, err := parseStmt("testscript.txt", 1, 0, "noop do"); err != nil || !st.opensBlock || st.text != "noop do" {
 		t.Errorf("parseStmt(noop do) = %v, %v; want an opensBlock header carrying its text", st, err)
 	}
 }
@@ -389,6 +435,6 @@ func FuzzParseBlock(f *testing.F) {
 			lineno:     0,
 			headerLine: 0,
 		}
-		_, _ = p.parseBody(0)
+		_, _, _ = p.parseBody(0)
 	})
 }

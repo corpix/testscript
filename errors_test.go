@@ -74,47 +74,47 @@ func TestEvaluate(t *testing.T) {
 	stop := stopError{}
 	aggregate := internal(errors.Join(&CommandError{Op: "exec", Err: op}))
 
-	mk := func(want expectedStatus) *Invocation {
+	mk := func(want Expectation) *Invocation {
 		return &Invocation{stmt: &stmt{want: want, name: "x"}}
 	}
 
 	tests := []struct {
 		name      string
-		want      expectedStatus
+		want      Expectation
 		err       error
 		expectErr bool
 	}{
-		{name: "success under success", want: success, err: nil, expectErr: false},
-		{name: "success under negation", want: failure, err: nil, expectErr: true},
-		{name: "success under tolerance", want: successOrFailure, err: nil, expectErr: false},
+		{name: "success under success", want: ExpectSuccess, err: nil, expectErr: false},
+		{name: "success under negation", want: ExpectFailure, err: nil, expectErr: true},
+		{name: "success under tolerance", want: ExpectEither, err: nil, expectErr: false},
 
-		{name: "operation under success", want: success, err: op, expectErr: true},
-		{name: "operation under negation", want: failure, err: op, expectErr: false},
-		{name: "operation under tolerance", want: successOrFailure, err: op, expectErr: false},
+		{name: "operation under success", want: ExpectSuccess, err: op, expectErr: true},
+		{name: "operation under negation", want: ExpectFailure, err: op, expectErr: false},
+		{name: "operation under tolerance", want: ExpectEither, err: op, expectErr: false},
 
-		{name: "assertion under success", want: success, err: assert, expectErr: true},
-		{name: "assertion under negation", want: failure, err: assert, expectErr: false},
-		{name: "assertion under tolerance", want: successOrFailure, err: assert, expectErr: false},
+		{name: "assertion under success", want: ExpectSuccess, err: assert, expectErr: true},
+		{name: "assertion under negation", want: ExpectFailure, err: assert, expectErr: false},
+		{name: "assertion under tolerance", want: ExpectEither, err: assert, expectErr: false},
 
-		{name: "usage under success", want: success, err: usage, expectErr: true},
-		{name: "usage under negation", want: failure, err: usage, expectErr: true},
-		{name: "usage under tolerance", want: successOrFailure, err: usage, expectErr: true},
+		{name: "usage under success", want: ExpectSuccess, err: usage, expectErr: true},
+		{name: "usage under negation", want: ExpectFailure, err: usage, expectErr: true},
+		{name: "usage under tolerance", want: ExpectEither, err: usage, expectErr: true},
 
-		{name: "cancellation under success", want: success, err: canceled, expectErr: true},
-		{name: "cancellation under negation", want: failure, err: canceled, expectErr: true},
-		{name: "cancellation under tolerance", want: successOrFailure, err: canceled, expectErr: true},
+		{name: "cancellation under success", want: ExpectSuccess, err: canceled, expectErr: true},
+		{name: "cancellation under negation", want: ExpectFailure, err: canceled, expectErr: true},
+		{name: "cancellation under tolerance", want: ExpectEither, err: canceled, expectErr: true},
 
-		{name: "unclassified under success", want: success, err: errBoom, expectErr: true},
-		{name: "unclassified under negation", want: failure, err: errBoom, expectErr: true},
-		{name: "unclassified under tolerance", want: successOrFailure, err: errBoom, expectErr: true},
+		{name: "unclassified under success", want: ExpectSuccess, err: errBoom, expectErr: true},
+		{name: "unclassified under negation", want: ExpectFailure, err: errBoom, expectErr: true},
+		{name: "unclassified under tolerance", want: ExpectEither, err: errBoom, expectErr: true},
 
-		{name: "control under success", want: success, err: stop, expectErr: true},
-		{name: "control under negation", want: failure, err: stop, expectErr: true},
-		{name: "control under tolerance", want: successOrFailure, err: stop, expectErr: true},
+		{name: "control under success", want: ExpectSuccess, err: stop, expectErr: true},
+		{name: "control under negation", want: ExpectFailure, err: stop, expectErr: true},
+		{name: "control under tolerance", want: ExpectEither, err: stop, expectErr: true},
 
-		{name: "wait aggregate under success", want: success, err: aggregate, expectErr: true},
-		{name: "wait aggregate under negation", want: failure, err: aggregate, expectErr: true},
-		{name: "wait aggregate under tolerance", want: successOrFailure, err: aggregate, expectErr: true},
+		{name: "wait aggregate under success", want: ExpectSuccess, err: aggregate, expectErr: true},
+		{name: "wait aggregate under negation", want: ExpectFailure, err: aggregate, expectErr: true},
+		{name: "wait aggregate under tolerance", want: ExpectEither, err: aggregate, expectErr: true},
 	}
 
 	for _, tt := range tests {

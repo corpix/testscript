@@ -327,6 +327,25 @@ func (inv *Invocation) InvokeBlock() Result {
 	return inv.invoke(Call{Block: inv.block}, modeInvoke, "")
 }
 
+// Expand expands parsed arguments against the invocation's current
+// environment, exactly as the dispatcher would expand a statement's
+// arguments: quoted fragments stay literal, unquoted fragments expand, and
+// each argument keeps its boundaries — expansion introduces no word
+// splitting, no recursive expansion, and no reinterpretation of the
+// resulting strings.
+//
+// Expansion has no side effects: it executes no command, evaluates no
+// condition or expectation, and touches no interpreter state or captured
+// output. A structural command that inspects parsed declarations decides
+// itself when expansion happens, so one parsed block can be interpreted
+// repeatedly against different live values.
+func (inv *Invocation) Expand(args []Arg) ([]string, error) {
+	if inv == nil || inv.State == nil {
+		return nil, internal(errors.New("no state configured"))
+	}
+	return expandArgs(inv.State, args, nil), nil
+}
+
 // InvokeScopedBlock acquires the block's resources and executes the block: it
 // runs setup in a fresh child scope of the invocation's scope and, when
 // setup succeeds, executes the invocation's own block once inside that scope.
@@ -768,7 +787,7 @@ func (inv *Invocation) collectOperation(op *Operation, waitCtx context.Context) 
 		outcome = "fail"
 	case op.Canceled():
 		outcome = "canceled"
-	case res.Err != nil && op.want == failure:
+	case res.Err != nil && op.want == ExpectFailure:
 		outcome = "expected failure"
 	case res.Err != nil:
 		outcome = "tolerated failure"

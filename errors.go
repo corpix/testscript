@@ -163,6 +163,35 @@ func (e *CommandError) Error() string {
 
 func (e *CommandError) Unwrap() error { return e.Err }
 
+// A SourceError attaches a source location to an error produced outside a
+// command frame — a structural command validating a declaration it parsed,
+// for one — so the diagnostic names the exact span that caused it while the
+// error's classification and identity stay untouched. Locate builds one.
+type SourceError struct {
+	Err      error
+	Location SourceLocation
+}
+
+func (e *SourceError) Error() string {
+	if !e.Location.Valid() {
+		return e.Err.Error()
+	}
+	return e.Location.String() + ": " + e.Err.Error()
+}
+
+func (e *SourceError) Unwrap() error { return e.Err }
+
+// Locate attaches loc to err when both are reportable: a nil error stays
+// nil, and an invalid location returns err unchanged. The classification is
+// the caller's to give, on either side of the call: Usage(Locate(loc, err))
+// and Locate(loc, Usage(err)) carry the same chain.
+func Locate(loc SourceLocation, err error) error {
+	if err == nil || !loc.Valid() {
+		return err
+	}
+	return &SourceError{Err: err, Location: loc}
+}
+
 // evaluate applies a statement's expectation to the outcome of its command.
 //
 // Only explicitly classified operation and assertion failures can satisfy a
@@ -178,7 +207,7 @@ func evaluateLogged(inv *Invocation, err error) error {
 	result := evaluate(inv, err)
 	if result == nil && err != nil {
 		label := "expected failure"
-		if inv.stmt.want != failure {
+		if inv.stmt.want != ExpectFailure {
 			label = "tolerated failure"
 		}
 		inv.State.Logf("[%s] %v\n", label, err)
@@ -186,9 +215,9 @@ func evaluateLogged(inv *Invocation, err error) error {
 	return result
 }
 
-func evaluateWant(want expectedStatus, inv *Invocation, err error) error {
+func evaluateWant(want Expectation, inv *Invocation, err error) error {
 	if err == nil {
-		if want == failure {
+		if want == ExpectFailure {
 			return cmdError(inv, ErrUnexpectedSuccess)
 		}
 		return nil
@@ -200,7 +229,7 @@ func evaluateWant(want expectedStatus, inv *Invocation, err error) error {
 		// statement loop can interpret them.
 		return cmdError(inv, err)
 	case outcomeOperation, outcomeAssertion:
-		if want == success {
+		if want == ExpectSuccess {
 			return cmdError(inv, err)
 		}
 		return nil
